@@ -17,6 +17,24 @@ prereleases follow the Java development line (`0.7.0-alpha.N` alongside `0.7.0-S
 
 ## [Unreleased]
 
+## [0.8.0] - 2026-12-05
+
+A release of maintenance, matching easyssf for Java 0.8.0: the dependencies are current, the
+protocol behaviour, the API, the options and the database tables are those of 0.7.0. The packages
+still target .NET 10.
+
+### Changed
+
+- `EasySsf.Receiver` and `EasySsf.Receiver.Hosting` depend on the 11.0.0 packages of
+  `Microsoft.Extensions` (`Logging.Abstractions`, `Hosting.Abstractions`, `Http`,
+  `Diagnostics.HealthChecks`, `Options.ConfigurationExtensions`; they were 10.0.14). An application
+  on .NET 10 gets these versions with the packages and raises its own references to
+  `Microsoft.Extensions` packages to 11.0.0 where it pins lower ones.
+- `EasySsf.Receiver.AspNetCore` depends on `Microsoft.AspNetCore.Authentication.JwtBearer` 10.0.15
+  (was 10.0.14).
+- The ADO.NET stores are tested with Npgsql 11.0.0 and `Microsoft.Data.Sqlite` 11.0.0 (were 10.0.3
+  and 10.0.14); the packages reference neither, an application brings its own provider.
+
 ## [0.7.0] - 2026-10-30
 
 A release of hardening, matching easyssf for Java 0.7.0. The poll endpoint is held to the URI
@@ -124,7 +142,8 @@ an in-process test transmitter. Six packages under the reserved prefix `EasySsf`
   conformance suite with push and poll delivery. Both are built with the solution and not
   published.
 
-[Unreleased]: https://github.com/easyssf/easyssf-dotnet/compare/v0.7.0...HEAD
+[Unreleased]: https://github.com/easyssf/easyssf-dotnet/compare/v0.8.0...HEAD
+[0.8.0]: https://github.com/easyssf/easyssf-dotnet/compare/v0.7.0...v0.8.0
 [0.7.0]: https://github.com/easyssf/easyssf-dotnet/compare/v0.6.0...v0.7.0
 [0.6.0]: https://github.com/easyssf/easyssf-dotnet/compare/v0.6.0-alpha.1...v0.6.0
 [0.6.0-alpha.1]: https://github.com/easyssf/easyssf-dotnet/releases/tag/v0.6.0-alpha.1
