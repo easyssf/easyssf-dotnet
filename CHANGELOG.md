@@ -17,6 +17,20 @@ prereleases follow the Java development line (`0.7.0-alpha.N` alongside `0.7.0-S
 
 ## [Unreleased]
 
+### Security
+
+- `EasySsf.Receiver` references `Microsoft.Bcl.Cryptography` 10.0.16 itself.
+  `Microsoft.IdentityModel.Tokens` 8.25.0 asks for 10.0.2, which is affected by the .NET denial of
+  service vulnerability [GHSA-jhxf-6qff-p2jg](https://github.com/advisories/GHSA-jhxf-6qff-p2jg);
+  an application gets the fixed version with the package instead of an `NU1903` warning at restore.
+
+### Changed
+
+- `EasySsf.Receiver` and `EasySsf.Receiver.Hosting` depend on the 11.0.1 packages of
+  `Microsoft.Extensions` (were 11.0.0), `EasySsf.Receiver.AspNetCore` on
+  `Microsoft.AspNetCore.Authentication.JwtBearer` 10.0.16 (was 10.0.15): the patch releases that
+  fix the same advisory.
+
 ## [0.8.0] - 2026-12-05
 
 A release of maintenance, matching easyssf for Java 0.8.0: the dependencies are current, the
