@@ -521,7 +521,7 @@ public sealed class TestTransmitter : IDisposable
     /// Signs the claims as a JWS in compact serialization.
     /// </summary>
     /// <param name="key">the key to sign with, its <c>kid</c> goes into the header</param>
-    /// <param name="algorithm">an RSA algorithm of RFC 7518: <c>RS256</c>, <c>RS384</c>, <c>RS512</c>, <c>PS256</c>, <c>PS384</c> or <c>PS512</c></param>
+    /// <param name="algorithm">an RSA algorithm of RFC 7518 (<c>RS256</c>, <c>RS384</c>, <c>RS512</c>, <c>PS256</c>, <c>PS384</c>, <c>PS512</c>) for an RSA key, <c>ES256</c>, <c>ES384</c> or <c>ES512</c> for an elliptic curve key</param>
     /// <param name="type">the <c>typ</c> header, left out if <see langword="null"/></param>
     /// <param name="claims">the payload</param>
     public static string Sign(TestSigningKey key, string algorithm, string? type, JsonObject claims)
@@ -540,8 +540,15 @@ public sealed class TestTransmitter : IDisposable
             "256" => HashAlgorithmName.SHA256,
             "384" => HashAlgorithmName.SHA384,
             "512" => HashAlgorithmName.SHA512,
-            _ => throw new ArgumentException("Not an RSA signature algorithm: " + algorithm, nameof(algorithm)),
+            _ => throw new ArgumentException("Not an RSA or ECDSA signature algorithm: " + algorithm, nameof(algorithm)),
         };
+        if (algorithm.StartsWith("ES", StringComparison.Ordinal))
+        {
+            ECDsa ec = key.Ec ?? throw new ArgumentException(algorithm + " needs an elliptic curve key", nameof(key));
+            // the signature of a JWS is R and S concatenated (RFC 7518, section 3.4), not DER
+            byte[] ecSignature = ec.SignData(Encoding.ASCII.GetBytes(signingInput), hash, DSASignatureFormat.IeeeP1363FixedFieldConcatenation);
+            return signingInput + "." + Base64Url.EncodeToString(ecSignature);
+        }
         RSASignaturePadding padding = algorithm.StartsWith("PS", StringComparison.Ordinal) ? RSASignaturePadding.Pss
             : algorithm.StartsWith("RS", StringComparison.Ordinal) ? RSASignaturePadding.Pkcs1
             : throw new ArgumentException("Not an RSA signature algorithm: " + algorithm, nameof(algorithm));

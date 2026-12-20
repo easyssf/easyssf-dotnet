@@ -68,9 +68,62 @@ public sealed class JwtSsfSetVerifierTests : IClassFixture<TestTransmitter>, IDi
     public async Task RejectsAlgorithmThatIsNotAccepted()
     {
         string set = TestTransmitter.Sign(_transmitter.Key, "RS512", TestTransmitter.SecEventJwtType, SessionRevoked());
+        _verifier = Verifier(_transmitter.JwksUri, options =>
+        {
+            options.AcceptedAlgorithms.Clear();
+            options.AcceptedAlgorithms.Add("RS256");
+        });
         await AssertRejectedAsync(set, SsfSetVerificationException.InvalidKey);
         _verifier = Verifier(_transmitter.JwksUri, options => options.AcceptedAlgorithms.Add("RS512"));
         Assert.NotNull(await _verifier.VerifyAsync(set));
+    }
+
+    [Fact]
+    public async Task RejectsAlgorithmOn256BitCurveUnlessItIsAskedFor()
+    {
+        // draft-jones-jose-update-alg-recommendations-00, section 3.1: ES256 is deprecated
+        using TestSigningKey key = TestSigningKey.GenerateEc("P-256", "p-256");
+        _transmitter.PublishJwks(key);
+        string set = TestTransmitter.Sign(key, "ES256", TestTransmitter.SecEventJwtType, SessionRevoked());
+        await AssertRejectedAsync(set, SsfSetVerificationException.InvalidKey);
+        RecordingLogger<JwtSsfSetVerifier> log = new();
+        SsfSetVerifierOptions options = new();
+        options.ExpectedAudiences.Add(TestTransmitter.Audience);
+        options.AcceptedAlgorithms.Add("ES256");
+        using JwtSsfSetVerifier verifier = new(_transmitter.Issuer, new Uri(_transmitter.JwksUri), _http, options, log);
+        Assert.NotNull(await verifier.VerifyAsync(set));
+        // and is warned about
+        string warning = Assert.Single(log.Warnings);
+        Assert.Contains("ES256", warning);
+        Assert.Contains("256-bit elliptic curves", warning);
+    }
+
+    [Fact]
+    public void DoesNotWarnAboutTheDefaultAlgorithms()
+    {
+        RecordingLogger<JwtSsfSetVerifier> log = new();
+        using JwtSsfSetVerifier verifier = new(_transmitter.Issuer, new Uri(_transmitter.JwksUri), _http, null, log);
+        Assert.Empty(log.Warnings);
+    }
+
+    [Fact]
+    public async Task AcceptsRsaAndTheLargerCurvesByDefault()
+    {
+        Assert.Equal(["RS256", "RS384", "RS512", "PS256", "PS384", "PS512", "ES384", "ES512"], SsfSetVerifierOptions.DefaultAcceptedAlgorithms);
+        foreach (string algorithm in new[] { "RS256", "RS384", "RS512", "PS256", "PS384", "PS512" })
+        {
+            string set = TestTransmitter.Sign(_transmitter.Key, algorithm, TestTransmitter.SecEventJwtType, SessionRevoked());
+            Assert.NotNull(await _verifier.VerifyAsync(set));
+        }
+        using TestSigningKey p384 = TestSigningKey.GenerateEc("P-384", "p-384");
+        using TestSigningKey p521 = TestSigningKey.GenerateEc("P-521", "p-521");
+        _transmitter.PublishJwks(p384, p521);
+        _verifier = Verifier(_transmitter.JwksUri);
+        Assert.NotNull(await _verifier.VerifyAsync(TestTransmitter.Sign(p384, "ES384", TestTransmitter.SecEventJwtType, SessionRevoked())));
+        Assert.NotNull(await _verifier.VerifyAsync(TestTransmitter.Sign(p521, "ES512", TestTransmitter.SecEventJwtType, SessionRevoked())));
+        // the curve has to be the one of the algorithm (RFC 7518, section 3.4)
+        await AssertRejectedAsync(TestTransmitter.Sign(p384, "ES512", TestTransmitter.SecEventJwtType, SessionRevoked()),
+            SsfSetVerificationException.InvalidKey);
     }
 
     [Fact]
@@ -234,6 +287,89 @@ public sealed class JwtSsfSetVerifierTests : IClassFixture<TestTransmitter>, IDi
     }
 
     [Fact]
+    public async Task RejectsSetWithAJtiTheStoresCannotKeep()
+    {
+        JsonObject claims = SessionRevoked();
+        claims["jti"] = new string('j', 256);
+        await AssertRejectedAsync(_transmitter.SignSet(claims), SsfSetVerificationException.InvalidRequest);
+        claims["jti"] = " ";
+        await AssertRejectedAsync(_transmitter.SignSet(claims), SsfSetVerificationException.InvalidRequest);
+        claims["jti"] = new string('j', 255);
+        Assert.NotNull(await _verifier.VerifyAsync(_transmitter.SignSet(claims)));
+    }
+
+    [Fact]
+    public void KnowsItsIssuerOnly()
+    {
+        Assert.True(_verifier.KnowsIssuer(_transmitter.Issuer));
+        Assert.False(_verifier.KnowsIssuer("https://made-up.example"));
+        Assert.False(_verifier.KnowsIssuer(null));
+    }
+
+    [Fact]
+    public async Task SetsAreNotRejectedWhileTheJwkSetCannotBeRetrieved()
+    {
+        // an outage says nothing about the key of the SET
+        TestClock clock = new();
+        CountingHandler handler = new(HttpStatusCode.ServiceUnavailable);
+        using HttpClient failing = new(handler);
+        SsfSetVerifierOptions options = new() { TimeProvider = clock };
+        using JwtSsfSetVerifier verifier = new(_transmitter.Issuer, new Uri(_transmitter.JwksUri), failing, options);
+        string set = _transmitter.SignSet(SessionRevoked());
+        for (int i = 0; i < 5; i++)
+        {
+            await Assert.ThrowsAsync<SsfTransmitterUnavailableException>(() => verifier.VerifyAsync(set));
+        }
+        // the outage does not make the receiver flood the transmitter either
+        Assert.Equal(2, handler.Requests);
+        clock.Advance(TimeSpan.FromSeconds(6));
+        await Assert.ThrowsAsync<SsfTransmitterUnavailableException>(() => verifier.VerifyAsync(set));
+        Assert.Equal(3, handler.Requests);
+    }
+
+    [Fact]
+    public async Task SetSignedWithUnknownKeyIsLeftForRedeliveryWhileTheJwkSetCannotBeRefetched()
+    {
+        // the JWK Set was fetched, the transmitter rotates its key and is not reachable: the SET
+        // with the new key is not to blame, and SETs with the known key are still verified
+        TestClock clock = new();
+        SwitchableHandler handler = new(_transmitter.Handler);
+        using HttpClient http = new(handler);
+        SsfSetVerifierOptions options = new() { TimeProvider = clock };
+        using JwtSsfSetVerifier verifier = new(_transmitter.Issuer, new Uri(_transmitter.JwksUri), http, options);
+        string known = _transmitter.SignSet(SessionRevoked());
+        Assert.NotNull(await verifier.VerifyAsync(known));
+        using TestSigningKey rotated = TestSigningKey.Generate(2048, "rotated-key");
+        string set = TestTransmitter.Sign(rotated, TestTransmitter.SecEventJwtType, SessionRevoked());
+        clock.Advance(TimeSpan.FromSeconds(31));
+        handler.Failing = true;
+        for (int i = 0; i < 3; i++)
+        {
+            await Assert.ThrowsAsync<SsfTransmitterUnavailableException>(() => verifier.VerifyAsync(set));
+            Assert.NotNull(await verifier.VerifyAsync(known));
+        }
+        Assert.Equal(2, handler.Failures);
+        // back again, with the new key
+        handler.Failing = false;
+        _transmitter.PublishJwks(_transmitter.Key, rotated);
+        clock.Advance(TimeSpan.FromSeconds(6));
+        Assert.NotNull(await verifier.VerifyAsync(set));
+    }
+
+    [Fact]
+    public async Task SetSignedWithUnknownKeyIsStillRejectedOnceTheJwkSetWasRefetched()
+    {
+        // the counterpart: here the rate limit means the key is not in a JWK Set that was fetched
+        // a moment ago
+        for (int i = 0; i < 5; i++)
+        {
+            using TestSigningKey otherKey = TestSigningKey.Generate(2048, "unknown-" + i);
+            await AssertRejectedAsync(TestTransmitter.Sign(otherKey, TestTransmitter.SecEventJwtType, SessionRevoked()),
+                SsfSetVerificationException.InvalidKey);
+        }
+    }
+
+    [Fact]
     public async Task JwkSetLocationIsResolvedOnFirstUse()
     {
         int resolutions = 0;
@@ -320,8 +456,6 @@ public sealed class JwtSsfSetVerifierTests : IClassFixture<TestTransmitter>, IDi
     public async Task VerifiesSetSignedWithRsaPss()
     {
         string set = TestTransmitter.Sign(_transmitter.Key, "PS256", TestTransmitter.SecEventJwtType, SessionRevoked());
-        await AssertRejectedAsync(set, SsfSetVerificationException.InvalidKey);
-        _verifier = Verifier(_transmitter.JwksUri, options => options.AcceptedAlgorithms.Add("PS256"));
         Assert.NotNull(await _verifier.VerifyAsync(set));
     }
 
@@ -334,6 +468,37 @@ public sealed class JwtSsfSetVerifierTests : IClassFixture<TestTransmitter>, IDi
     private JsonObject SessionRevoked()
     {
         return _transmitter.SetClaims("CaepSessionRevoked", Complex(IssSub(_transmitter.Issuer, "alice"), Opaque("session-1")));
+    }
+
+    private sealed class CountingHandler(HttpStatusCode status) : HttpMessageHandler
+    {
+        public int Requests { get; private set; }
+
+        protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken)
+        {
+            Requests++;
+            return Task.FromResult(new HttpResponseMessage(status));
+        }
+    }
+
+    /// <summary>
+    /// Passes requests on to the transmitter, or fails them while <see cref="Failing"/> is set.
+    /// </summary>
+    private sealed class SwitchableHandler(HttpMessageHandler inner) : DelegatingHandler(inner)
+    {
+        public bool Failing { get; set; }
+
+        public int Failures { get; private set; }
+
+        protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken)
+        {
+            if (Failing)
+            {
+                Failures++;
+                throw new HttpRequestException("connection refused");
+            }
+            return base.SendAsync(request, cancellationToken);
+        }
     }
 
     private sealed class FailingHandler : HttpMessageHandler

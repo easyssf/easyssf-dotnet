@@ -293,6 +293,12 @@ public static class SsfReceiverServiceCollectionExtensions
             _transmitters ??= provider.GetRequiredService<SsfTransmitters>();
             return _transmitters.Verifier.VerifyAsync(encodedSet, cancellationToken);
         }
+
+        public bool KnowsIssuer(string? issuer)
+        {
+            _transmitters ??= provider.GetRequiredService<SsfTransmitters>();
+            return _transmitters.Verifier.KnowsIssuer(issuer);
+        }
     }
 }
 

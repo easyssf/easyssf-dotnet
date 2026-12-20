@@ -136,7 +136,8 @@ public static class SsfTransmitterFactory
         }
         try
         {
-            return new JwtSsfSetVerifier(Issuer(name, options), JwkSetUri(name, options, metadataResolver), httpClient, verifierOptions);
+            return new JwtSsfSetVerifier(Issuer(name, options), JwkSetUri(name, options, metadataResolver), httpClient, verifierOptions,
+                loggerFactory?.CreateLogger<JwtSsfSetVerifier>());
         }
         catch (ArgumentException ex)
         {

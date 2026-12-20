@@ -10,9 +10,22 @@ namespace EasySsf.Receiver.Set;
 public sealed class SsfSetVerifierOptions
 {
     /// <summary>
-    /// The JWS algorithms the verifier accepts by default: <c>RS256</c>.
+    /// The JWS algorithms a SET may be signed with unless <see cref="AcceptedAlgorithms"/> says
+    /// otherwise: RSA with PKCS #1 v1.5 or PSS padding and ECDSA on the curves P-384 and P-521.
+    /// Neither SSF 1.0 nor the CAEP Interoperability Profile prescribes an algorithm; the profile
+    /// required <c>RS256</c> in earlier drafts. <c>ES256</c>, on a 256-bit elliptic curve, is left
+    /// out, as draft-jones-jose-update-alg-recommendations deprecates such algorithms.
     /// </summary>
-    public static readonly IReadOnlySet<string> DefaultAcceptedAlgorithms = new HashSet<string>(StringComparer.Ordinal) { "RS256" };
+    public static readonly IReadOnlyList<string> DefaultAcceptedAlgorithms =
+        ["RS256", "RS384", "RS512", "PS256", "PS384", "PS512", "ES384", "ES512"];
+
+    /// <summary>
+    /// The longest <c>jti</c> a SET may have, in characters. RFC 7519 sets no limit, but the
+    /// <c>jti</c> is what the receiver remembers a SET by, and the database stores keep it in a
+    /// column of this length: a SET with a longer one could neither be recorded as processed nor be
+    /// acknowledged, and would be delivered again for good.
+    /// </summary>
+    public const int MaxJtiLength = 255;
 
     /// <summary>
     /// The asymmetric signature algorithms SETs may be signed with: the RSA, RSA-PSS and ECDSA
@@ -38,13 +51,17 @@ public sealed class SsfSetVerifierOptions
     public Func<IReadOnlyCollection<string>>? ExpectedAudiencesProvider { get; set; }
 
     /// <summary>
-    /// The JWS algorithms SETs may be signed with, for example <c>RS256</c>. Only the asymmetric
-    /// signature algorithms of <see cref="SupportedAlgorithms"/> are allowed.
+    /// The JWS algorithms SETs may be signed with, <see cref="DefaultAcceptedAlgorithms"/> by
+    /// default. Only the asymmetric signature algorithms of <see cref="SupportedAlgorithms"/> are
+    /// allowed. <c>ES256</c>, on a 256-bit elliptic curve, is accepted when asked for; the verifier
+    /// warns about it when it is created.
     /// </summary>
     public ISet<string> AcceptedAlgorithms { get; } = new HashSet<string>(DefaultAcceptedAlgorithms, StringComparer.Ordinal);
 
     /// <summary>
-    /// The minimum size of RSA signing keys in bits, <c>0</c> to accept any. 2048 by default.
+    /// The minimum size of RSA signing keys in bits, 2048 by default, <c>0</c> to accept any.
+    /// Neither SSF 1.0 nor the CAEP Interoperability Profile prescribes a size; set 3072 where the
+    /// transmitter signs with such a key.
     /// </summary>
     public int MinRsaKeySize { get; set; } = 2048;
 
@@ -80,6 +97,15 @@ public sealed class SsfSetVerifierOptions
     /// default.
     /// </summary>
     public TimeSpan JwkSetRefreshRateLimit { get; set; } = TimeSpan.FromSeconds(30);
+
+    /// <summary>
+    /// How soon the JWK Set is fetched again after two fetches in a row failed; the fetch after a
+    /// first failure is not held back, so that a redelivery right after a hiccup succeeds. SETs
+    /// that need the JWK Set within that interval are left for a redelivery
+    /// (<c>SsfTransmitterUnavailableException</c>) without a fetch, so that an outage of the
+    /// transmitter does not turn every SET into a request to it. 5 seconds by default.
+    /// </summary>
+    public TimeSpan JwkSetRetryInterval { get; set; } = TimeSpan.FromSeconds(5);
 
     /// <summary>
     /// The clock the verifier checks <c>iat</c> against and ages the JWK Set cache by.

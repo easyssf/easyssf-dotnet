@@ -6,6 +6,7 @@ using EasySsf.Core.Event;
 using EasySsf.Core.Support;
 using EasySsf.Receiver.Transmitter;
 
+using Microsoft.Extensions.Logging;
 using Microsoft.IdentityModel.JsonWebTokens;
 using Microsoft.IdentityModel.Tokens;
 
@@ -18,7 +19,9 @@ namespace EasySsf.Receiver.Set;
 /// The JWK Set location is resolved on first use, so a transmitter that is not reachable does not
 /// prevent the receiver from starting. The JWK Set is cached and fetched again when a SET is
 /// signed with a key that is not in it, at most once per
-/// <see cref="SsfSetVerifierOptions.JwkSetRefreshRateLimit"/>.
+/// <see cref="SsfSetVerifierOptions.JwkSetRefreshRateLimit"/>. While the JWK Set cannot be fetched,
+/// SETs that need it are left for a redelivery and never rejected: an outage says nothing about the
+/// key of a SET.
 /// </para>
 /// <para>
 /// <see cref="JsonWebTokenHandler"/> checks the signature and the algorithm only. The claims are
@@ -33,6 +36,10 @@ public sealed class JwtSsfSetVerifier : ISsfSetVerifier, IDisposable
     /// The media type a SET must be explicitly typed with (RFC 8417, section 2.3).
     /// </summary>
     public const string SecEventJwtType = "secevent+jwt";
+
+    // draft-jones-jose-update-alg-recommendations-00, section 3: deprecated. ES256K and EdDSA,
+    // which the draft names as well, are not among the supported algorithms
+    private static readonly HashSet<string> AlgorithmsOn256BitCurves = new(StringComparer.Ordinal) { "ES256" };
 
     private static readonly MediaTypeWithQualityHeaderValue JsonMediaType = new("application/json");
 
@@ -52,12 +59,20 @@ public sealed class JwtSsfSetVerifier : ISsfSetVerifier, IDisposable
 
     private volatile JwkSetSnapshot? _jwkSet;
 
+    /// <summary>
+    /// The last attempt to fetch the JWK Set if it failed, with the number of failures in a row;
+    /// <see langword="null"/> once a fetch succeeded.
+    /// </summary>
+    private volatile FetchFailure? _fetchFailure;
+
     /// <param name="issuer">the issuer every SET must be issued by</param>
     /// <param name="jwkSetUri">the location of the transmitter's JWK Set</param>
     /// <param name="httpClient">used to fetch the JWK Set</param>
     /// <param name="options">how SETs are verified, the defaults if <see langword="null"/></param>
-    public JwtSsfSetVerifier(string issuer, Uri jwkSetUri, HttpClient httpClient, SsfSetVerifierOptions? options = null)
-        : this(issuer, Resolved(jwkSetUri), httpClient, options)
+    /// <param name="logger">warns about accepted algorithms that are being deprecated, nothing if <see langword="null"/></param>
+    public JwtSsfSetVerifier(string issuer, Uri jwkSetUri, HttpClient httpClient, SsfSetVerifierOptions? options = null,
+            ILogger<JwtSsfSetVerifier>? logger = null)
+        : this(issuer, Resolved(jwkSetUri), httpClient, options, logger)
     {
     }
 
@@ -68,8 +83,9 @@ public sealed class JwtSsfSetVerifier : ISsfSetVerifier, IDisposable
     /// </param>
     /// <param name="httpClient">used to fetch the JWK Set</param>
     /// <param name="options">how SETs are verified, the defaults if <see langword="null"/></param>
+    /// <param name="logger">warns about accepted algorithms that are being deprecated, nothing if <see langword="null"/></param>
     public JwtSsfSetVerifier(string issuer, Func<CancellationToken, ValueTask<Uri>> jwkSetUri, HttpClient httpClient,
-            SsfSetVerifierOptions? options = null)
+            SsfSetVerifierOptions? options = null, ILogger<JwtSsfSetVerifier>? logger = null)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(issuer);
         ArgumentNullException.ThrowIfNull(jwkSetUri);
@@ -78,7 +94,12 @@ public sealed class JwtSsfSetVerifier : ISsfSetVerifier, IDisposable
         _jwkSetUri = jwkSetUri;
         _httpClient = httpClient;
         _options = options ?? new SsfSetVerifierOptions();
-        _ = AcceptedAlgorithms();
+        List<string> deprecated = AcceptedAlgorithms().Where(AlgorithmsOn256BitCurves.Contains).Order(StringComparer.Ordinal).ToList();
+        if (deprecated.Count > 0)
+        {
+            logger?.LogWarning("SETs of {Issuer} may be signed with {Algorithms}: algorithms on 256-bit elliptic curves are being deprecated"
+                + " for JOSE, ask the transmitter for RSA with 3072 bits or more, ES384 or ES512", issuer, string.Join(", ", deprecated));
+        }
     }
 
     /// <summary>
@@ -95,6 +116,11 @@ public sealed class JwtSsfSetVerifier : ISsfSetVerifier, IDisposable
     {
         ArgumentNullException.ThrowIfNull(jwkSetUri);
         return _ => ValueTask.FromResult(jwkSetUri);
+    }
+
+    public bool KnowsIssuer(string? issuer)
+    {
+        return _issuer == issuer;
     }
 
     public async Task<SsfEventToken> VerifyAsync(string encodedSet, CancellationToken cancellationToken = default)
@@ -221,9 +247,14 @@ public sealed class JwtSsfSetVerifier : ISsfSetVerifier, IDisposable
         {
             throw Invalid(SsfSetVerificationException.InvalidAudience, "The SET is not addressed to this receiver");
         }
-        if (claims.StringMember("jti") is null)
+        if (claims.StringMember("jti") is not { } jti || string.IsNullOrWhiteSpace(jti))
         {
             throw Invalid(SsfSetVerificationException.InvalidRequest, "The SET has no jti claim");
+        }
+        if (jti.Length > SsfSetVerifierOptions.MaxJtiLength)
+        {
+            throw Invalid(SsfSetVerificationException.InvalidRequest,
+                $"The jti claim of the SET is longer than {SsfSetVerifierOptions.MaxJtiLength} characters");
         }
         DateTimeOffset? issuedAt = IssuedAt(claims);
         if (issuedAt is null)
@@ -353,6 +384,11 @@ public sealed class JwtSsfSetVerifier : ISsfSetVerifier, IDisposable
             {
                 continue;
             }
+            // an ECDSA algorithm is bound to its curve (RFC 7518, section 3.4)
+            if (key.Kty == JsonWebAlgorithmsKeyTypes.EllipticCurve && key.Crv != Curve(jws.Algorithm))
+            {
+                continue;
+            }
             if (key.Kty == JsonWebAlgorithmsKeyTypes.RSA && _options.MinRsaKeySize > 0 && key.KeySize < _options.MinRsaKeySize)
             {
                 continue;
@@ -366,6 +402,17 @@ public sealed class JwtSsfSetVerifier : ISsfSetVerifier, IDisposable
     {
         return algorithm.StartsWith("ES", StringComparison.Ordinal) ? JsonWebAlgorithmsKeyTypes.EllipticCurve
             : JsonWebAlgorithmsKeyTypes.RSA;
+    }
+
+    private static string? Curve(string algorithm)
+    {
+        return algorithm switch
+        {
+            "ES256" => "P-256",
+            "ES384" => "P-384",
+            "ES512" => "P-521",
+            _ => null,
+        };
     }
 
     private async ValueTask<JwkSetSnapshot> GetJwkSetAsync(bool refresh, CancellationToken cancellationToken)
@@ -384,9 +431,26 @@ public sealed class JwtSsfSetVerifier : ISsfSetVerifier, IDisposable
             {
                 return jwkSet;
             }
+            FetchFailure? failure = _fetchFailure;
+            if (failure is { Count: >= 2 } && now - failure.At < _options.JwkSetRetryInterval)
+            {
+                // the JWK Set could not be fetched a moment ago, twice: the SET is as little to
+                // blame as the ones before, and the transmitter is not asked again for each of them
+                throw new SsfTransmitterUnavailableException(failure.Cause.Message, failure.Cause);
+            }
             Uri uri = jwkSet?.Uri ?? await _jwkSetUri(cancellationToken).ConfigureAwait(false);
-            jwkSet = new JwkSetSnapshot(uri, await FetchJwkSetAsync(uri, cancellationToken).ConfigureAwait(false),
-                _options.TimeProvider.GetUtcNow());
+            IReadOnlyList<JsonWebKey> keys;
+            try
+            {
+                keys = await FetchJwkSetAsync(uri, cancellationToken).ConfigureAwait(false);
+            }
+            catch (SsfTransmitterUnavailableException ex)
+            {
+                _fetchFailure = new FetchFailure(_options.TimeProvider.GetUtcNow(), ex, (failure?.Count ?? 0) + 1);
+                throw;
+            }
+            _fetchFailure = null;
+            jwkSet = new JwkSetSnapshot(uri, keys, _options.TimeProvider.GetUtcNow());
             _jwkSet = jwkSet;
             return jwkSet;
         }
@@ -449,6 +513,8 @@ public sealed class JwtSsfSetVerifier : ISsfSetVerifier, IDisposable
     }
 
     private sealed record ParsedJws(JsonElement Header, JsonElement Claims, string Algorithm, string? KeyId);
+
+    private sealed record FetchFailure(DateTimeOffset At, SsfTransmitterUnavailableException Cause, int Count);
 
     private sealed record JwkSetSnapshot(Uri Uri, IReadOnlyList<JsonWebKey> Keys, DateTimeOffset FetchedAt);
 }

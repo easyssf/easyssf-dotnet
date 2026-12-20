@@ -87,12 +87,12 @@ public sealed class SsfSetProcessor
         }
         catch (SsfSetVerificationException)
         {
-            metrics.SetReceived(issuer, deliveryMethod, SsfSetOutcome.Invalid);
+            metrics.SetReceived(KnownIssuer(issuer), deliveryMethod, SsfSetOutcome.Invalid);
             throw;
         }
         catch (SsfTransmitterUnavailableException)
         {
-            metrics.SetReceived(issuer, deliveryMethod, SsfSetOutcome.Unavailable);
+            metrics.SetReceived(KnownIssuer(issuer), deliveryMethod, SsfSetOutcome.Unavailable);
             throw;
         }
         issuer = eventToken.Iss;
@@ -258,6 +258,16 @@ public sealed class SsfSetProcessor
                 // stopped
             }
         }
+    }
+
+    /// <summary>
+    /// The issuer of a SET that was not verified, for the metrics: anyone who reaches the push
+    /// endpoint chooses it, so only the issuer of a transmitter of this receiver is passed on, and
+    /// every other SET counts as one of no known transmitter.
+    /// </summary>
+    private string? KnownIssuer(string? unverifiedIssuer)
+    {
+        return _verifier.KnowsIssuer(unverifiedIssuer) ? unverifiedIssuer : null;
     }
 
     private void CheckCriticalSubjectMembers(SsfEventContext eventContext)

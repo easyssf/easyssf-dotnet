@@ -124,18 +124,35 @@ public class SsfSetProcessorTests
     }
 
     [Fact]
-    public async Task InvalidSetAndUnavailableTransmitterAreCountedByTheUnverifiedIssuer()
+    public async Task IssuerOfARejectedSetIsOnlyReportedIfItIsATransmitterOfTheReceiver()
     {
-        DelegateVerifier rejecting = new(_ => throw new SsfSetVerificationException(SsfSetVerificationException.InvalidKey, "bad key"));
+        // the iss of a SET that does not verify is whatever its sender put there
+        DelegateVerifier rejecting = new(_ => throw new SsfSetVerificationException(SsfSetVerificationException.InvalidKey, "not signed"),
+            "https://idp.example");
         SsfSetProcessor processor = new(rejecting, null, [_recordingHandler], Options());
-        string set = Testing.TestTransmitter.Unsigned(new JsonObject { ["iss"] = "https://unverified.example" });
-        await Assert.ThrowsAsync<SsfSetVerificationException>(() => processor.ProcessAsync(set));
-        Assert.Equal(("https://unverified.example", SsfDeliveryMethod.Push, SsfSetOutcome.Invalid), _metrics.Sets[0]);
+        foreach (string issuer in new[] { "https://idp.example", "https://made-up-1.example", "https://made-up-2.example" })
+        {
+            string set = Testing.TestTransmitter.Unsigned(new JsonObject { ["iss"] = issuer });
+            await Assert.ThrowsAsync<SsfSetVerificationException>(() => processor.ProcessAsync(set));
+        }
+        Assert.Equal([("https://idp.example", SsfDeliveryMethod.Push, SsfSetOutcome.Invalid), (null, SsfDeliveryMethod.Push, SsfSetOutcome.Invalid),
+            (null, SsfDeliveryMethod.Push, SsfSetOutcome.Invalid)], _metrics.Sets);
+        Assert.Empty(_handled);
+    }
 
-        DelegateVerifier unavailable = new(_ => throw new EasySsf.Receiver.Transmitter.SsfTransmitterUnavailableException("no keys"));
-        processor = new SsfSetProcessor(unavailable, null, [_recordingHandler], Options());
+    [Fact]
+    public async Task UnavailableTransmitterIsCountedByItsIssuerIfItIsATransmitterOfTheReceiver()
+    {
+        DelegateVerifier unavailable = new(_ => throw new EasySsf.Receiver.Transmitter.SsfTransmitterUnavailableException("no keys"),
+            "https://idp.example");
+        SsfSetProcessor processor = new(unavailable, null, [_recordingHandler], Options());
+        await Assert.ThrowsAsync<EasySsf.Receiver.Transmitter.SsfTransmitterUnavailableException>(
+            () => processor.ProcessAsync(Testing.TestTransmitter.Unsigned(new JsonObject { ["iss"] = "https://idp.example" })));
+        await Assert.ThrowsAsync<EasySsf.Receiver.Transmitter.SsfTransmitterUnavailableException>(
+            () => processor.ProcessAsync(Testing.TestTransmitter.Unsigned(new JsonObject { ["iss"] = "https://made-up.example" })));
         await Assert.ThrowsAsync<EasySsf.Receiver.Transmitter.SsfTransmitterUnavailableException>(() => processor.ProcessAsync("not-a-set"));
-        Assert.Equal((null, SsfDeliveryMethod.Push, SsfSetOutcome.Unavailable), _metrics.Sets[1]);
+        Assert.Equal([("https://idp.example", SsfDeliveryMethod.Push, SsfSetOutcome.Unavailable), (null, SsfDeliveryMethod.Push, SsfSetOutcome.Unavailable),
+            (null, SsfDeliveryMethod.Push, SsfSetOutcome.Unavailable)], _metrics.Sets);
         Assert.Empty(_handled);
     }
 
