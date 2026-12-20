@@ -28,6 +28,11 @@ public sealed class IssuerRoutingSsfSetVerifier : ISsfSetVerifier
     /// </summary>
     public IReadOnlyDictionary<string, ISsfSetVerifier> Verifiers { get; }
 
+    public bool KnowsIssuer(string? issuer)
+    {
+        return issuer is not null && Verifiers.ContainsKey(issuer);
+    }
+
     public Task<SsfEventToken> VerifyAsync(string encodedSet, CancellationToken cancellationToken = default)
     {
         string? issuer = SsfSetClaims.UnverifiedIssuer(encodedSet);

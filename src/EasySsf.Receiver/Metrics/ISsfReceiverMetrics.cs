@@ -11,7 +11,7 @@ public interface ISsfReceiverMetrics
     /// <summary>
     /// A SET was received from a transmitter.
     /// </summary>
-    /// <param name="transmitter">the issuer of the transmitter, <see langword="null"/> if the SET did not tell</param>
+    /// <param name="transmitter">the issuer of the transmitter; <see langword="null"/> if the SET did not tell, or was rejected and names an issuer that is not a transmitter of the receiver (<see cref="Set.ISsfSetVerifier.KnowsIssuer"/>)</param>
     /// <param name="deliveryMethod">how the SET was delivered</param>
     /// <param name="outcome">what happened to it</param>
     void SetReceived(string? transmitter, SsfDeliveryMethod deliveryMethod, SsfSetOutcome outcome);

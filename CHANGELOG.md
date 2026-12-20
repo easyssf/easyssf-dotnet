@@ -56,10 +56,51 @@ prereleases follow the Java development line (`0.7.0-alpha.N` alongside `0.7.0-S
 
 ### Changed
 
+- The default of the JWS algorithms accepted for SETs is `RS256`, `RS384`, `RS512`, `PS256`, `PS384`,
+  `PS512`, `ES384` and `ES512` (was `RS256` only): the CAEP Interoperability Profile no longer asks
+  for `RS256` and 2048-bit keys, so a transmitter may sign with another algorithm. The keys still
+  come from the JWK Set of the transmitter only. The default is
+  `SsfSetVerifierOptions.DefaultAcceptedAlgorithms`, now a list in that order (was a set). Set
+  `EasySsf:Receiver:SetValidation:AcceptedAlgorithms:0` to `RS256`
+  (`SsfSetVerifierOptions.AcceptedAlgorithms`) for the former behaviour. The minimum RSA key size
+  stays at 2048 bits.
+- `ES256`, on a 256-bit elliptic curve, which draft-jones-jose-update-alg-recommendations deprecates
+  for JOSE, still has to be configured and is logged with a warning when the verifier is created.
+  `JwtSsfSetVerifier` takes an optional logger for it.
+- A SET signed with an ECDSA algorithm is only verified with a key on the curve of that algorithm
+  (RFC 7518, section 3.4): `ES384` with P-384, `ES512` with P-521. A key on another curve is no
+  key for the SET, `invalid_key`; before, the signature library decided.
+- A SET whose `jti` is longer than 255 characters is rejected as `invalid_request`
+  (`SsfSetVerifierOptions.MaxJtiLength`), and so is one whose `jti` is blank. The database stores
+  keep the `jti` in a column of that length, so such a SET could neither be remembered nor
+  acknowledged and was delivered again for good.
+- A rejected SET counts in `easyssf.receiver.sets` with the `transmitter` tag `unknown` unless its
+  `iss` is a transmitter of the receiver, see Fixed. `ISsfReceiverMetrics.SetReceived` is called
+  with `null` for the transmitter then. `ISsfSetVerifier` has a new default interface method
+  `KnowsIssuer(string?)`, which `JwtSsfSetVerifier` and `IssuerRoutingSsfSetVerifier` implement; a
+  verifier of one's own that wraps one of them should pass it on, or all rejected SETs count as
+  `unknown`.
+- After two fetches of the JWK Set failed in a row, `JwtSsfSetVerifier` tries again only after
+  `SsfSetVerifierOptions.JwkSetRetryInterval`, 5 seconds by default, and leaves the SETs that need
+  the keys meanwhile for a redelivery without a request. Every SET made a request to the
+  transmitter during an outage before. Java's fix for SETs rejected with `invalid_key` during such
+  an outage needed no counterpart, .NET never took a failed fetch for a missing key; tests pin it.
 - `EasySsf.Receiver` and `EasySsf.Receiver.Hosting` depend on the 11.0.1 packages of
   `Microsoft.Extensions` (were 11.0.0), `EasySsf.Receiver.AspNetCore` on
   `Microsoft.AspNetCore.Authentication.JwtBearer` 10.0.16 (was 10.0.15): the patch releases that
   fix the same advisory.
+
+### Added
+
+- `TestSigningKey.GenerateEc(curve, keyId)` generates a key on P-256, P-384 or P-521, and
+  `TestTransmitter.Sign` signs with `ES256`, `ES384` and `ES512`, for tests with a transmitter that
+  does not sign with RSA. `TestSigningKey.Rsa` throws for such a key, `Ec` and `Curve` describe it.
+
+### Fixed
+
+- The `transmitter` tag of `easyssf.receiver.sets` took the `iss` of a rejected SET as it was, which
+  is not verified at that point: whoever could reach the push endpoint could create a time series
+  per request with made-up issuers.
 
 ## [0.8.0] - 2026-12-05
 

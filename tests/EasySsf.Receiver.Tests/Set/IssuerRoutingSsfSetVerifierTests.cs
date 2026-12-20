@@ -68,6 +68,16 @@ public sealed class IssuerRoutingSsfSetVerifierTests : IClassFixture<TestTransmi
         Assert.Null(SsfSetClaims.UnverifiedIssuer("a.b"));
     }
 
+    [Fact]
+    public void KnowsTheIssuersOfItsVerifiers()
+    {
+        Assert.True(_verifier.KnowsIssuer(_transmitter.Issuer));
+        Assert.False(_verifier.KnowsIssuer("https://made-up.example"));
+        Assert.False(_verifier.KnowsIssuer(null));
+        // a verifier that does not tell knows none
+        Assert.False(((ISsfSetVerifier)_recording).KnowsIssuer(_transmitter.Issuer));
+    }
+
     private JsonObject SessionRevoked()
     {
         return _transmitter.SetClaims("CaepSessionRevoked", Complex(IssSub(_transmitter.Issuer, "alice"), Opaque("session-1")));

@@ -179,6 +179,50 @@ public sealed class SsfReceiverServiceCollectionExtensionsTests : IDisposable
         Assert.Same(store, provider.GetRequiredService<ISsfJtiDedupStore>());
     }
 
+    /// <summary>
+    /// The <c>iss</c> of a SET that does not verify is whatever its sender put there: it only becomes
+    /// a <c>transmitter</c> tag if it is the issuer of a transmitter of the receiver.
+    /// </summary>
+    [Fact]
+    public async Task RejectedSetsOfUnknownIssuersAreNotCountedByTheirIssuer()
+    {
+        ServiceCollection services = new();
+        services.AddReceiver(ReceiverServices.Settings(_keycloak), _keycloak);
+        using ServiceProvider provider = services.BuildServiceProvider();
+        List<string?> transmitters = [];
+        using System.Diagnostics.Metrics.MeterListener listener = new();
+        listener.InstrumentPublished = (instrument, meterListener) =>
+        {
+            if (instrument.Meter.Name == MeterSsfReceiverMetrics.MeterName && instrument.Name == "easyssf.receiver.sets")
+            {
+                meterListener.EnableMeasurementEvents(instrument);
+            }
+        };
+        listener.SetMeasurementEventCallback<long>((_, _, tags, _) =>
+        {
+            foreach (KeyValuePair<string, object?> tag in tags)
+            {
+                if (tag.Key == "transmitter")
+                {
+                    transmitters.Add(tag.Value as string);
+                }
+            }
+        });
+        SsfPushHandler pushHandler = provider.GetRequiredService<SsfPushHandler>();
+        listener.Start();
+        using TestSigningKey otherKey = TestSigningKey.Generate(2048, _keycloak.Key.KeyId);
+        JsonObject claims = _keycloak.SetClaims("CaepSessionRevoked", Opaque("session-1"));
+        string forged = TestTransmitter.Sign(otherKey, TestTransmitter.SecEventJwtType, claims);
+        Assert.Equal(400, (await pushHandler.HandleAsync(null, Encoding.UTF8.GetBytes(forged))).Status);
+        foreach (string issuer in new[] { "https://made-up-1.example", "https://made-up-2.example" })
+        {
+            claims["iss"] = issuer;
+            string set = TestTransmitter.Sign(otherKey, TestTransmitter.SecEventJwtType, claims);
+            Assert.Equal(400, (await pushHandler.HandleAsync(null, Encoding.UTF8.GetBytes(set))).Status);
+        }
+        Assert.Equal(["default", "unknown", "unknown"], transmitters);
+    }
+
     [Fact]
     public void MetricsCanBeSwitchedOff()
     {

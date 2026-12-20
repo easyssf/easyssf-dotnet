@@ -60,8 +60,8 @@ behaviour; the two share their test suites, their database tables and their Keyc
   separately, as a temporary condition.
 - **Caches the JWK Set** and fetches it again when a SET names a key it does not know, rate
   limited so that bogus SETs cannot make the receiver flood the transmitter.
-- Accepts only asymmetric signature algorithms (`RS256` by default) and RSA keys of at least 2048
-  bits, both configurable.
+- Accepts only asymmetric signature algorithms (by default RSA with PKCS #1 v1.5 or PSS padding,
+  `ES384` and `ES512`) and RSA keys of at least 2048 bits, both configurable.
 - Resolves **subjects** (RFC 9493): simple identifiers of every format, complex subjects with
   `user`, `session`, `device`, `tenant` and other members, aliases, the `scim` format of SCIM
   Events, and the conventions of early SSF drafts and of Keycloak behind explicit modes.
@@ -363,8 +363,8 @@ it.
 | `Poll:RateLimit:FallbackBackoff` | | Pause after a `429` without `Retry-After`; unset, the next poll comes at the regular interval. |
 | `Poll:RateLimit:MaxBackoff` | `00:05:00` | Longest pause a `Retry-After` header or the fallback can cause. |
 | `Metrics:Enabled` | `true` | Record `easyssf.receiver.*` meters with `System.Diagnostics.Metrics`. |
-| `SetValidation:AcceptedAlgorithms` | `RS256` | JWS algorithms accepted for SETs. |
-| `SetValidation:MinRsaKeySize` | `2048` | `0` disables the check. |
+| `SetValidation:AcceptedAlgorithms` | `RS256, RS384, RS512, PS256, PS384, PS512, ES384, ES512` | JWS algorithms accepted for SETs. Neither SSF 1.0 nor the CAEP Interoperability Profile prescribes one. `ES256`, on a 256-bit elliptic curve, has to be listed and is logged with a warning, as draft-jones-jose-update-alg-recommendations deprecates such algorithms. List `RS256` alone for the behaviour before 0.9.0. |
+| `SetValidation:MinRsaKeySize` | `2048` | `0` disables the check. Set `3072` where the transmitter signs with such a key. |
 | `SetValidation:RequireTypeHeader` | `true` | Requires `typ: secevent+jwt`. |
 | `SetValidation:SubjectCompatibility` | `Strict` | Requires the top-level `sub_id` claim of SSF 1.0. `Legacy` accepts SETs of transmitters following earlier drafts, which put the subject into the event. |
 | `SetValidation:ClockSkew` | `00:01:00` | Tolerance for `iat` in the future. |
@@ -407,7 +407,7 @@ The meter `EasySsf.Receiver` records, under the names of the Java library:
 
 | Instrument | Type | Tags |
 |---|---|---|
-| `easyssf.receiver.sets` | counter | `transmitter` (the name of the transmitter, `default` for the one at `EasySsf:Receiver`), `delivery` (`push`, `poll`), `outcome` (`handled`, `duplicate`, `invalid`, `unauthenticated`, `unavailable`, `failed`, `in_progress`) |
+| `easyssf.receiver.sets` | counter | `transmitter` (the name of the transmitter, `default` for the one at `EasySsf:Receiver`), `delivery` (`push`, `poll`), `outcome` (`handled`, `duplicate`, `invalid`, `unauthenticated`, `unavailable`, `failed`, `in_progress`). A rejected SET counts with the `transmitter` tag `unknown` unless its `iss` is a transmitter of the receiver: the issuer of a SET that did not verify is whatever its sender wrote. |
 | `easyssf.receiver.events` | counter | `transmitter`, `delivery`, `event` (for example `CaepSessionRevoked`) |
 | `easyssf.receiver.poll` | histogram, seconds | `transmitter`, `outcome` (`success`, `failure`) |
 | `easyssf.receiver.poll.pending-acks` | gauge | `transmitter`; acknowledgements and error reports waiting for the next poll request |
@@ -456,8 +456,17 @@ The JWK Set location can also be supplied lazily, as a `Func<CancellationToken, 
 so that it is discovered from the transmitter's metadata on first use. `SsfSetVerifierOptions`
 holds the accepted algorithms, the minimum RSA key size, the clock skew, the subject compatibility
 mode (`Strict` for SSF 1.0, `Legacy` for transmitters that put the subject into the event payload)
-and the `TimeProvider`. For several transmitters, `IssuerRoutingSsfSetVerifier` picks the verifier
-by the `iss` claim.
+and the `TimeProvider`. By default a SET may be signed with `RS256`, `RS384`, `RS512`, `PS256`,
+`PS384`, `PS512`, `ES384` or `ES512` (`SsfSetVerifierOptions.DefaultAcceptedAlgorithms`), an ECDSA
+algorithm only with a key on its curve; a `jti` longer than 255 characters
+(`SsfSetVerifierOptions.MaxJtiLength`), which the database stores could not keep, is
+`invalid_request`. While the JWK Set cannot be fetched, a SET is never rejected for its key but left
+for a redelivery, and after two failed fetches in a row the next one waits for
+`JwkSetRetryInterval`, 5 seconds, so that an outage does not turn every SET into a request to the
+transmitter. For several transmitters, `IssuerRoutingSsfSetVerifier` picks the verifier by the
+`iss` claim. A verifier of your own that wraps one of the two should pass `KnowsIssuer` on: the
+`SsfSetProcessor` asks it before the issuer of a rejected SET becomes a metric tag, and counts the
+SET as `unknown` otherwise.
 
 ## Receiving pushed SETs
 
@@ -648,7 +657,8 @@ string encodedSet = transmitter.SignSet(claims);
 The claims are a `JsonObject`, so a test removes or changes what it wants rejected
 (`claims.Remove("jti")`). `TestTransmitter.Sign` signs with any key, algorithm and `typ`,
 `TestTransmitter.Unsigned` produces an unsecured JWT, `TestSigningKey.Generate(1024, "weak")`
-a key the receiver has to refuse. The subject helpers are the static methods of
+a key the receiver has to refuse, and `TestSigningKey.GenerateEc("P-384", "ec")` a key for a
+transmitter that signs with `ES384`; publish it with `transmitter.PublishJwks(key)`. The subject helpers are the static methods of
 `SsfSubjectIdentifiers`. For a polling receiver, `transmitter.QueueSet(encodedSet)` makes the SET
 available at the poll endpoint, `transmitter.Available = false` simulates an outage,
 `transmitter.AcknowledgedSets` and `transmitter.ReportedErrors` show what the receiver

@@ -287,9 +287,11 @@ public sealed class SsfSetValidationOptions
 {
     /// <summary>
     /// The algorithms accepted when <see cref="AcceptedAlgorithms"/> is left empty: <c>RS256</c>,
-    /// as required by the CAEP interoperability profile.
+    /// <c>RS384</c>, <c>RS512</c>, <c>PS256</c>, <c>PS384</c>, <c>PS512</c>, <c>ES384</c> and
+    /// <c>ES512</c>, see <see cref="Receiver.Set.SsfSetVerifierOptions.DefaultAcceptedAlgorithms"/>.
+    /// <c>ES256</c>, on a 256-bit elliptic curve, has to be configured and is warned about.
     /// </summary>
-    public static readonly IReadOnlyList<string> DefaultAcceptedAlgorithms = ["RS256"];
+    public static readonly IReadOnlyList<string> DefaultAcceptedAlgorithms = Receiver.Set.SsfSetVerifierOptions.DefaultAcceptedAlgorithms;
 
     /// <summary>
     /// JWS algorithms accepted for SET signatures. Empty, the default, accepts

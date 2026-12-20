@@ -94,7 +94,7 @@ public class SsfReceiverOptionsTests
         Assert.Equal(100, options.Poll.MaxEvents);
         Assert.Equal(TimeSpan.FromMinutes(5), options.Poll.RateLimit.MaxBackoff);
         Assert.Empty(options.SetValidation.AcceptedAlgorithms);
-        Assert.Equal(["RS256"], options.SetValidation.EffectiveAcceptedAlgorithms);
+        Assert.Equal(["RS256", "RS384", "RS512", "PS256", "PS384", "PS512", "ES384", "ES512"], options.SetValidation.EffectiveAcceptedAlgorithms);
         Assert.Equal(2048, options.SetValidation.MinRsaKeySize);
         Assert.Equal("/ssf/push", options.Push.EndpointPath);
         Assert.Equal(10_000, options.Dedup.Capacity);
