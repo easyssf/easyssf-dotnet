@@ -87,6 +87,10 @@ behaviour; the two share their test suites, their database tables and their Keyc
   reports invalid ones on the next request, keeps acknowledgements in an `ISsfPollAckStore` until
   a request carried them, backs off on `Retry-After`, and authenticates with the client
   credentials grant, renewing the token ahead of its expiry and on a 401.
+- **Authenticates at the token endpoint** with a client secret, with a JWT it signs
+  (`private_key_jwt`), with a JWT of its platform such as the service account token of a Kubernetes
+  pod, or with its TLS client certificate, see
+  [Authenticating at the token endpoint](#authenticating-at-the-token-endpoint).
 - **Revokes access tokens and cookie sessions**: a `session-revoked` event records the session, or
   the user and the time, in an `ISsfTokenRevocationStore`; a JwtBearer scheme then rejects tokens
   with that `sid`, or that `sub` issued up to the event, and a cookie scheme signs such a principal
@@ -169,6 +173,45 @@ registration, so `ExpectedAudience` is not needed.
 - **`Stream:DeleteOnShutdown` is for a single instance**: the stream is shared, so the first instance
   to stop deletes it for the others, and the next one to start creates a new stream with a new
   audience.
+
+#### Authenticating at the token endpoint
+
+`OAuth2:ClientAuthenticationMethod` says how the receiver authenticates where it obtains the access
+token for stream management and polling. `OAuth2:TokenUri` has to be `https`, or `http` on a
+loopback address, unless `AllowInsecureHttp` is set: the secret or assertion goes there.
+
+| Method | The receiver sends | Settings |
+|---|---|---|
+| `Basic`, the default | `client_secret_basic` (RFC 6749, section 2.3.1): client id and secret, form-urlencoded, with HTTP basic authentication | `OAuth2:ClientId`, `OAuth2:ClientSecret` |
+| `Post` | `client_secret_post`: client id and secret in the request body | `OAuth2:ClientId`, `OAuth2:ClientSecret` |
+| `PrivateKeyJwt` | `private_key_jwt` (OpenID Connect Core 1.0, section 9; RFC 7523): a JWT signed with the private key of the receiver, new for every token request and valid for a minute, with the client id as `iss` and `sub` and the token endpoint as `aud` | `OAuth2:ClientId`, `OAuth2:PrivateKeyJwt:PrivateKey` (an RSA or EC key in PEM format, the path of the file or the content), and where needed `PrivateKeyPassword`, `KeyId`, `Algorithm`, `Audience` |
+| `ClientAssertion` | a JWT the receiver is given instead of one it signs (RFC 7523, section 2.2), such as the projected service account token of a Kubernetes pod or the federated token of an Azure workload identity; read for every token request | `OAuth2:ClientAssertion:File`, or an `ISsfClientAssertionProvider` registered as a service; `OAuth2:ClientId` is optional |
+| `TlsClientAuth` | `tls_client_auth` or `self_signed_tls_client_auth` (RFC 8705, section 2): `client_id` in the request, the certificate in the TLS handshake | `OAuth2:ClientId`, and the certificate on the HTTP clients of the receiver, see below |
+
+```json
+"OAuth2": {
+  "TokenUri": "https://idp.example/realms/demo/protocol/openid-connect/token",
+  "ClientId": "my-app",
+  "ClientAuthenticationMethod": "PrivateKeyJwt",
+  "PrivateKeyJwt": { "PrivateKey": "/etc/ssf/receiver.key", "KeyId": "receiver-2026" }
+}
+```
+
+A key of the curve P-256 signs with `ES256`, which is logged with a warning, as
+draft-jones-jose-update-alg-recommendations deprecates algorithms on 256-bit curves; prefer an RSA
+key of 3072 bits or more or the curve P-384. For `TlsClientAuth` the certificate belongs to the
+HTTP clients, which also call the transmitter, so that access tokens bound to the certificate
+(RFC 8705, section 3) work at the stream management and poll endpoints:
+
+```csharp
+foreach (string name in new[] { SsfReceiverDefaults.HttpClientName, SsfReceiverDefaults.PollHttpClientName })
+{
+    builder.Services.AddHttpClient(name).ConfigurePrimaryHttpMessageHandler(() => new SocketsHttpHandler
+    {
+        SslOptions = { ClientCertificates = [X509Certificate2.CreateFromPemFile("receiver.crt", "receiver.key")] },
+    });
+}
+```
 
 Several transmitters go under `EasySsf:Receiver:Transmitters:<name>`, each with the same settings;
 the one at `EasySsf:Receiver` is named `default`. SETs are verified by the transmitter that issued
@@ -342,10 +385,16 @@ it.
 | `Http:UserAgent` | | `User-Agent` header for calls to the transmitter. |
 | `Http:MaxResponseSize` | `4194304` (4 MiB) | Largest response body accepted from the transmitter, in bytes (metadata, JWK Set, token, stream configuration, poll response); a larger one fails the call as if the transmitter were unavailable. |
 | `TransmitterAccessToken` | | Static access token for stream management and polling. |
-| `OAuth2:TokenUri` | | Token endpoint for the client credentials grant. |
-| `OAuth2:ClientId` / `ClientSecret` | | |
+| `OAuth2:TokenUri` | | Token endpoint for the client credentials grant. `https`, or `http` on a loopback address or with `AllowInsecureHttp`. |
+| `OAuth2:ClientId` / `ClientSecret` | | The secret for the methods `Basic` and `Post` only; the client id is optional with `ClientAssertion`. |
 | `OAuth2:Scopes` | | |
-| `OAuth2:ClientAuthenticationMethod` | `Basic` | `Basic` or `Post`. |
+| `OAuth2:ClientAuthenticationMethod` | `Basic` | `Basic`, `Post`, `PrivateKeyJwt`, `ClientAssertion` or `TlsClientAuth`, see [Authenticating at the token endpoint](#authenticating-at-the-token-endpoint). |
+| `OAuth2:PrivateKeyJwt:PrivateKey` | | With `PrivateKeyJwt`: the RSA or EC private key in PEM format (PKCS #8, PKCS #1 or SEC 1), the path of the file or the PEM content itself. |
+| `OAuth2:PrivateKeyJwt:PrivateKeyPassword` | | Password of the private key, if it is encrypted. |
+| `OAuth2:PrivateKeyJwt:KeyId` | | `kid` of the JWT, by which the authorization server picks the key from the JWK Set of the client. None is sent when not set. |
+| `OAuth2:PrivateKeyJwt:Algorithm` | by the key | `RS256` for an RSA key, which also takes `RS384`, `RS512`, `PS256`, `PS384` and `PS512`; `ES256`, `ES384` or `ES512` by the curve of an EC key. |
+| `OAuth2:PrivateKeyJwt:Audience` | the token endpoint | `aud` of the JWT, for an authorization server that expects its issuer there. |
+| `OAuth2:ClientAssertion:File` | | With `ClientAssertion`: the file that holds the JWT of the platform, read for every token request. Without it the `ISsfClientAssertionProvider` service of the application provides the JWT. |
 | `OAuth2:ExpirySafetyWindow` | `00:00:30` | How long before its expiry an access token is renewed, at most a quarter of its lifetime. |
 | `OAuth2:AdditionalParameters:<name>` | | Form parameters sent with the token request in addition to the grant. |
 | `Stream:Management` | `Transmitter` | `Receiver` makes the application create or update its stream on startup. |
@@ -548,6 +597,26 @@ transmitter.Start();
 await transmitter.StopAsync();
 ```
 
+The token provider above authenticates with a client secret. Without one, the receiver authenticates
+with a JWT it signs (`private_key_jwt`), with a JWT of its platform, or with the TLS client
+certificate of its `HttpClient`, which then has to be the client of the stream client and the
+poller as well:
+
+```csharp
+using RSA key = RSA.Create();
+key.ImportFromPem(File.ReadAllText("/etc/ssf/receiver.key"));
+ClientCredentialsSsfTransmitterTokenProvider signed =
+    ClientCredentialsSsfTransmitterTokenProvider.WithPrivateKeyJwt(http, tokenUri, clientId, key, keyId: "receiver-2026");
+ClientCredentialsSsfTransmitterTokenProvider federated = ClientCredentialsSsfTransmitterTokenProvider.WithClientAssertion(
+    http, tokenUri, clientId: null, new FileSsfClientAssertionProvider("/var/run/secrets/tokens/receiver"));
+ClientCredentialsSsfTransmitterTokenProvider mutualTls =
+    ClientCredentialsSsfTransmitterTokenProvider.WithTlsClientAuthentication(httpWithClientCertificate, tokenUri, clientId);
+```
+
+`SsfClientCredentialsOptions` holds the scopes, the algorithm and audience of a signed assertion and
+the expiry handling. A `401` from the transmitter is answered with a second request only when the
+token provider returns another token after `Invalidate()`.
+
 The poller sends the access token only to a poll endpoint that passes `SsfPollerOptions.UriPolicy`,
 `https` or `http` on loopback addresses, whether the endpoint was configured or taken from the
 stream; set it to `SsfTransmitterUriPolicy.Insecure` for a transmitter without TLS in a test setup.
@@ -662,7 +731,11 @@ transmitter that signs with `ES384`; publish it with `transmitter.PublishJwks(ke
 `SsfSubjectIdentifiers`. For a polling receiver, `transmitter.QueueSet(encodedSet)` makes the SET
 available at the poll endpoint, `transmitter.Available = false` simulates an outage,
 `transmitter.AcknowledgedSets` and `transmitter.ReportedErrors` show what the receiver
-acknowledged, `transmitter.Streams` the streams it registered. A test with several transmitters
+acknowledged, `transmitter.Streams` the streams it registered. `transmitter.RequirePrivateKeyJwt(key)`
+makes the token endpoint verify the assertion of `private_key_jwt` (signature, `iss`, `sub`, `aud`,
+`exp`, a `jti` it has not seen), `RequireClientAssertion(issuer, subject, key)` one the platform
+issued for the client, which `SignClientAssertion` makes, and `ClientAuthenticationFailures` tells
+why a client was refused. A test with several transmitters
 gives each its own host with `TestTransmitter.WithMetadata(location, "okta.example")`.
 
 ## Examples

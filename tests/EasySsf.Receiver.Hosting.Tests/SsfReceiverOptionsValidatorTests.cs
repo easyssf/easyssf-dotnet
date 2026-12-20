@@ -198,6 +198,81 @@ public class SsfReceiverOptionsValidatorTests
     }
 
     [Fact]
+    public void ClientNeedsWhatItsAuthenticationMethodAsksFor()
+    {
+        // a secret for Basic and Post only
+        foreach (SsfClientAuthenticationMethod method in new[] { SsfClientAuthenticationMethod.Basic, SsfClientAuthenticationMethod.Post })
+        {
+            AssertFails(options =>
+            {
+                options.TransmitterIssuer = "https://idp.example";
+                options.OAuth2.TokenUri = new Uri("https://idp.example/token");
+                options.OAuth2.ClientId = "receiver";
+                options.OAuth2.ClientAuthenticationMethod = method;
+            }, "EasySsf:Receiver:OAuth2:ClientId", "EasySsf:Receiver:OAuth2:ClientSecret");
+        }
+        Assert.True(Validate(options =>
+        {
+            options.TransmitterIssuer = "https://idp.example";
+            options.OAuth2.TokenUri = new Uri("https://idp.example/token");
+            options.OAuth2.ClientId = "receiver";
+            options.OAuth2.ClientAuthenticationMethod = SsfClientAuthenticationMethod.TlsClientAuth;
+        }).Succeeded);
+        AssertFails(options =>
+        {
+            options.TransmitterIssuer = "https://idp.example";
+            options.OAuth2.TokenUri = new Uri("https://idp.example/token");
+            options.OAuth2.ClientAuthenticationMethod = SsfClientAuthenticationMethod.TlsClientAuth;
+        }, "EasySsf:Receiver:OAuth2:ClientId");
+        // the key for private_key_jwt
+        AssertFails(options =>
+        {
+            options.TransmitterIssuer = "https://idp.example";
+            options.OAuth2.TokenUri = new Uri("https://idp.example/token");
+            options.OAuth2.ClientId = "receiver";
+            options.OAuth2.ClientAuthenticationMethod = SsfClientAuthenticationMethod.PrivateKeyJwt;
+        }, "EasySsf:Receiver:OAuth2:PrivateKeyJwt:PrivateKey");
+        // an assertion of the platform may tell the client, so no client id is needed
+        Assert.True(Validate(options =>
+        {
+            options.TransmitterIssuer = "https://idp.example";
+            options.OAuth2.TokenUri = new Uri("https://idp.example/token");
+            options.OAuth2.ClientAuthenticationMethod = SsfClientAuthenticationMethod.ClientAssertion;
+            options.OAuth2.ClientAssertion.File = "/var/run/secrets/tokens/receiver";
+        }).Succeeded);
+    }
+
+    [Fact]
+    public void TokenEndpointHasToPassTheUriPolicyOfTheTransmitter()
+    {
+        // the client secret or assertion goes there
+        Action<SsfReceiverOptions> insecure = options =>
+        {
+            options.TransmitterIssuer = "https://idp.example";
+            options.OAuth2.TokenUri = new Uri("http://idp.example/token");
+            options.OAuth2.ClientId = "receiver";
+            options.OAuth2.ClientSecret = "secret";
+        };
+        AssertFails(insecure, "EasySsf:Receiver:OAuth2:TokenUri");
+        Assert.True(Validate(options =>
+        {
+            insecure(options);
+            options.OAuth2.TokenUri = new Uri("http://localhost:8080/token");
+        }).Succeeded);
+        Assert.True(Validate(options =>
+        {
+            insecure(options);
+            options.AllowInsecureHttp = true;
+        }).Succeeded);
+        // a configured access token is used instead, the token endpoint is not called
+        Assert.True(Validate(options =>
+        {
+            insecure(options);
+            options.TransmitterAccessToken = "token";
+        }).Succeeded);
+    }
+
+    [Fact]
     public void FailsWithUnsupportedAlgorithmOrBadEndpointPath()
     {
         AssertFails(options =>

@@ -35,6 +35,13 @@ public class SsfReceiverOptionsTests
             ["EasySsf:Receiver:OAuth2:Scopes:0"] = "ssf.read",
             ["EasySsf:Receiver:OAuth2:ClientAuthenticationMethod"] = "Post",
             ["EasySsf:Receiver:OAuth2:AdditionalParameters:audience"] = "https://tr.example",
+            ["EasySsf:Receiver:OAuth2:PrivateKeyJwt:PrivateKey"] = "/etc/ssf/receiver.key",
+            ["EasySsf:Receiver:OAuth2:PrivateKeyJwt:PrivateKeyPassword"] = "s3cr3t",
+            ["EasySsf:Receiver:OAuth2:PrivateKeyJwt:KeyId"] = "key-1",
+            ["EasySsf:Receiver:OAuth2:PrivateKeyJwt:Algorithm"] = "PS256",
+            ["EasySsf:Receiver:OAuth2:PrivateKeyJwt:Audience"] = "https://idp.example",
+            ["EasySsf:Receiver:OAuth2:ClientAssertion:File"] = "/var/run/secrets/tokens/receiver",
+            ["EasySsf:Receiver:Transmitters:okta:OAuth2:ClientAuthenticationMethod"] = "PrivateKeyJwt",
             ["EasySsf:Receiver:Stream:Management"] = "Receiver",
             ["EasySsf:Receiver:Stream:EventsRequested:0"] = "AcmeLogin",
             ["EasySsf:Receiver:Stream:Description"] = "test",
@@ -67,6 +74,13 @@ public class SsfReceiverOptionsTests
         Assert.Equal(["ssf.read"], options.OAuth2.Scopes);
         Assert.Equal(SsfClientAuthenticationMethod.Post, options.OAuth2.ClientAuthenticationMethod);
         Assert.Equal("https://tr.example", options.OAuth2.AdditionalParameters["audience"]);
+        Assert.Equal("/etc/ssf/receiver.key", options.OAuth2.PrivateKeyJwt.PrivateKey);
+        Assert.Equal("s3cr3t", options.OAuth2.PrivateKeyJwt.PrivateKeyPassword);
+        Assert.Equal("key-1", options.OAuth2.PrivateKeyJwt.KeyId);
+        Assert.Equal("PS256", options.OAuth2.PrivateKeyJwt.Algorithm);
+        Assert.Equal("https://idp.example", options.OAuth2.PrivateKeyJwt.Audience);
+        Assert.Equal("/var/run/secrets/tokens/receiver", options.OAuth2.ClientAssertion.File);
+        Assert.Equal(SsfClientAuthenticationMethod.PrivateKeyJwt, options.Transmitters["okta"].OAuth2.ClientAuthenticationMethod);
         Assert.Equal(SsfStreamManagement.Receiver, options.Stream.Management);
         Assert.Equal(["AcmeLogin"], options.Stream.EventsRequested);
         Assert.Equal(TimeSpan.FromSeconds(5), options.Poll.Interval);

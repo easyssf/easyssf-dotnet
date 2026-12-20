@@ -129,6 +129,18 @@ public sealed class SsfStreamManagementTests : IClassFixture<TestTransmitter>, I
     }
 
     [Fact]
+    public async Task RejectedAccessTokenIsNotSentAgainWhenThereIsNoOther()
+    {
+        SsfStreamClient client = StreamClient("configured-token");
+        // the first call resolves the metadata as well
+        await Assert.ThrowsAsync<SsfStreamException>(() => client.GetStreamsAsync());
+        int requests = _transmitter.Requests;
+        SsfStreamException ex = await Assert.ThrowsAsync<SsfStreamException>(() => client.GetStreamsAsync());
+        Assert.Equal(401, ex.StatusCode);
+        Assert.Equal(requests + 1, _transmitter.Requests);
+    }
+
+    [Fact]
     public async Task ReportsStatusOfFailedCalls()
     {
         SsfStreamException ex = await Assert.ThrowsAsync<SsfStreamException>(() => StreamClient("wrong-token").GetStreamsAsync());
