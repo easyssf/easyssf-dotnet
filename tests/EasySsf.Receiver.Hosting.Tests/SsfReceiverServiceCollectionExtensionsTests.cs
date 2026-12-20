@@ -91,6 +91,25 @@ public sealed class SsfReceiverServiceCollectionExtensionsTests : IDisposable
     }
 
     [Fact]
+    public void TransmitterIsResponsibleForItsOwnIssuerAndTheConfiguredSubjectIssuers()
+    {
+        ServiceCollection services = new();
+        services.AddReceiver(new Dictionary<string, string?>
+        {
+            ["EasySsf:Receiver:TransmitterIssuer"] = _keycloak.Issuer,
+            ["EasySsf:Receiver:ExpectedAudience"] = TestTransmitter.Audience,
+            ["EasySsf:Receiver:SubjectIssuers:0"] = "https://tokens.example",
+            ["EasySsf:Receiver:Transmitters:b:TransmitterIssuer"] = _okta.Issuer,
+            ["EasySsf:Receiver:Transmitters:b:ExpectedAudience"] = TestTransmitter.Audience,
+        }, _keycloak, _okta);
+        using ServiceProvider provider = services.BuildServiceProvider();
+        SsfTransmitters transmitters = provider.GetRequiredService<SsfTransmitters>();
+        Assert.Equal([_keycloak.Issuer, "https://tokens.example"], transmitters.SubjectIssuers(_keycloak.Issuer));
+        // nothing is inherited from the default transmitter
+        Assert.Equal([_okta.Issuer], transmitters.SubjectIssuers(_okta.Issuer));
+    }
+
+    [Fact]
     public void TransmitterCustomizersApplyToEveryTransmitter()
     {
         ServiceCollection services = new();

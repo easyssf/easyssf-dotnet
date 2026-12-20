@@ -106,6 +106,15 @@ public sealed class SsfTransmitters
     }
 
     /// <summary>
+    /// The issuers the transmitter with the given issuer is responsible for
+    /// (<see cref="SsfTransmitter.SubjectIssuers"/>), empty for an unknown issuer.
+    /// </summary>
+    public IReadOnlyList<string> SubjectIssuers(string? issuer)
+    {
+        return ByIssuer(issuer)?.SubjectIssuers ?? [];
+    }
+
+    /// <summary>
     /// The <c>Authorization</c> header the transmitter with the given issuer has to send to the push
     /// endpoint, <see langword="null"/> if none is expected or the issuer is unknown.
     /// </summary>

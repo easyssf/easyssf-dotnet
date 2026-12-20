@@ -77,18 +77,33 @@ public class SsfTokenRevocationTests
     }
 
     [Fact]
+    public async Task SubjectOfAnIssuerTheTransmitterIsNotResponsibleForRevokesNothing()
+    {
+        await _handler.HandleAsync(SessionRevoked(IssSub("https://other.example", "alice")));
+        await _handler.HandleAsync(SessionRevoked(Complex(IssSub("https://other.example", "alice"), Opaque("session-1"))));
+        await _handler.HandleAsync(SessionRevoked(Complex(IssSub(Issuer, "alice"), IssSub("https://other.example", "session-2"))));
+        Assert.Null(await _store.GetSubjectRevokedAtAsync("https://other.example", "alice"));
+        Assert.False(await _store.IsSessionRevokedAsync("https://other.example", "session-1"));
+        Assert.False(await _store.IsSessionRevokedAsync("https://other.example", "session-2"));
+        // and not at the transmitter instead
+        Assert.Null(await _store.GetSubjectRevokedAtAsync(Issuer, "alice"));
+        Assert.False(await _store.IsSessionRevokedAsync(Issuer, "session-1"));
+        Assert.False(await _store.IsSessionRevokedAsync(Issuer, "session-2"));
+    }
+
+    [Fact]
     public async Task SessionIsRevokedAtTheIssuerOfItsUser()
     {
-        await _handler.HandleAsync(SessionRevoked(Complex(IssSub("https://other.example", "alice"), Opaque("session-1"))));
+        await _handler.HandleAsync(SessionRevoked(Complex(IssSub("https://other.example", "alice"), Opaque("session-1")), "https://other.example"));
         Assert.True(await _store.IsSessionRevokedAsync("https://other.example", "session-1"));
         Assert.False(await _store.IsSessionRevokedAsync(Issuer, "session-1"));
         Assert.True(await IsValidAsync(Token("alice", "session-1", Now)));
     }
 
     [Fact]
-    public async Task IdentifierOfAnotherIssuerIsRevokedAtThatIssuer()
+    public async Task IdentifierOfAFurtherIssuerOfTheTransmitterIsRevokedAtThatIssuer()
     {
-        await _handler.HandleAsync(SessionRevoked(IssSub("https://other.example", "alice")));
+        await _handler.HandleAsync(SessionRevoked(IssSub("https://other.example", "alice"), "https://other.example"));
         Assert.Equal(Now, await _store.GetSubjectRevokedAtAsync("https://other.example", "alice"));
         Assert.Null(await _store.GetSubjectRevokedAtAsync(Issuer, "alice"));
     }
@@ -141,16 +156,17 @@ public class SsfTokenRevocationTests
 
     private sealed record AccessToken(string Issuer, string Subject, string SessionId, DateTimeOffset IssuedAt);
 
-    private static SsfEventContext SessionRevoked(JsonObject? subjectId)
+    private static SsfEventContext SessionRevoked(JsonObject? subjectId, params string[] subjectIssuers)
     {
-        return Event(SsfEventTypes.CaepSessionRevoked, subjectId);
+        return Event(SsfEventTypes.CaepSessionRevoked, subjectId, subjectIssuers);
     }
 
-    private static SsfEventContext Event(string eventType, JsonObject? subjectId)
+    private static SsfEventContext Event(string eventType, JsonObject? subjectId, params string[] subjectIssuers)
     {
         List<KeyValuePair<string, JsonElement>> events =
             [new(eventType, SsfJson.ToElement(new JsonObject { ["event_timestamp"] = Now.ToUnixTimeSeconds() }))];
         JsonElement? subject = (subjectId is not null) ? SsfJson.ToElement(subjectId) : null;
-        return new SsfEventContext(new SsfEventToken("jti-1", "https://idp.example", Now, null, events, subject, null, SsfJson.EmptyObject));
+        return new SsfEventContext(new SsfEventToken("jti-1", "https://idp.example", Now, null, events, subject, null, SsfJson.EmptyObject),
+            subjectIssuers);
     }
 }

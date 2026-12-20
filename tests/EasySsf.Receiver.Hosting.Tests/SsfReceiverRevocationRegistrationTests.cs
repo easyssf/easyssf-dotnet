@@ -88,6 +88,32 @@ public sealed class SsfReceiverRevocationRegistrationTests : IDisposable
         Assert.Equal(["alice", "bob"], terminator.Subjects.Select(s => s.Subject));
     }
 
+    /// <summary>
+    /// A transmitter that is a service next to the identity provider: its events only take effect
+    /// once the receiver is told that it is responsible for the issuer of the tokens.
+    /// </summary>
+    [Fact]
+    public async Task EventsForAnotherIssuerTakeEffectOnlyWhenItIsASubjectIssuerOfTheTransmitter()
+    {
+        const string tokens = "https://tokens.example";
+        string set = _transmitter.Set("CaepSessionRevoked", Complex(IssSub(tokens, "alice"), Opaque("session-1")));
+        foreach (bool responsible in new[] { false, true })
+        {
+            ServiceCollection services = new();
+            RecordingTerminator terminator = new();
+            services.AddSingleton<ISsfSessionTerminator>(terminator);
+            services.AddReceiver(responsible
+                ? ReceiverServices.Settings(_transmitter, ("EasySsf:Receiver:SubjectIssuers:0", tokens))
+                : ReceiverServices.Settings(_transmitter), _transmitter);
+            using ServiceProvider provider = services.BuildServiceProvider();
+            Assert.Equal(202, (await provider.GetRequiredService<SsfPushHandler>().HandleAsync(null, Encoding.UTF8.GetBytes(set))).Status);
+            ISsfTokenRevocationStore store = provider.GetRequiredService<ISsfTokenRevocationStore>();
+            Assert.Equal(responsible, await store.IsSessionRevokedAsync(tokens, "session-1"));
+            Assert.False(await store.IsSessionRevokedAsync(_transmitter.Issuer, "session-1"));
+            Assert.Equal(responsible ? 1 : 0, terminator.Subjects.Count);
+        }
+    }
+
     [Fact]
     public void WithoutATerminatorNoTerminationHandlerIsActive()
     {

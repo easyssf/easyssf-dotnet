@@ -13,6 +13,12 @@ namespace EasySsf.Receiver.Session;
 /// or all sessions of its user if it names no session. User events (by default CAEP
 /// <c>credential-change</c>) always terminate all sessions of the user.
 /// </para>
+/// <para>
+/// Only sessions of users of the issuers the transmitter is responsible for are terminated
+/// (<see cref="SsfEventContext.SubjectIssuers"/>): an event whose subject names another issuer is
+/// ignored, and the <see cref="ISsfSessionTerminator"/> is given the issuers for the subjects that
+/// name none.
+/// </para>
 /// </summary>
 public sealed class SsfSessionTerminationEventHandler : ISsfEventHandler
 {
@@ -68,7 +74,19 @@ public sealed class SsfSessionTerminationEventHandler : ISsfEventHandler
                 alias, eventContext.EventToken.Jti);
             return;
         }
-        int terminated = await _sessionTerminator.TerminateSessionsAsync(subject, cancellationToken).ConfigureAwait(false);
+        IReadOnlyList<string> issuers = eventContext.SubjectIssuers;
+        // the issuer the subject names: the one of its session or, as a session belongs to its
+        // user, of the user
+        string? issuer = subject.Session?.Issuer ?? subject.Issuer;
+        if (issuer is not null && !issuers.Contains(issuer))
+        {
+            // the signature of the SET proves who sent it, not that the sender is responsible for
+            // the subject
+            _logger.LogWarning("{Event} event of SET {Jti} names a subject of {Issuer}, which the transmitter {Transmitter}"
+                + " is not responsible for, no sessions were terminated", alias, eventContext.EventToken.Jti, issuer, eventContext.EventToken.Iss);
+            return;
+        }
+        int terminated = await _sessionTerminator.TerminateSessionsAsync(subject, issuers, cancellationToken).ConfigureAwait(false);
         _logger.LogInformation("{Event}: terminated {Count} session(s) of {Subject}", alias, terminated, Describe(subject));
     }
 

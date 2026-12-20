@@ -80,6 +80,13 @@ public sealed class SsfTransmitterBuilder
     /// </summary>
     public string? PushAuthorizationHeader { get; set; }
 
+    /// <summary>
+    /// The issuers the transmitter is responsible for besides its own, see
+    /// <see cref="SsfTransmitter.SubjectIssuers"/>; <see langword="null"/> for none. Blank entries
+    /// are ignored.
+    /// </summary>
+    public IEnumerable<string?>? SubjectIssuers { get; set; }
+
     public SsfTransmitter Build()
     {
         ArgumentNullException.ThrowIfNull(MetadataResolver, nameof(MetadataResolver));

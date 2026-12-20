@@ -41,6 +41,14 @@ public sealed class SsfSetProcessorOptions
     public Func<string, IReadOnlyCollection<string>?>? CriticalSubjectMembers { get; set; }
 
     /// <summary>
+    /// The issuers a transmitter is responsible for besides its own, by its issuer; empty or
+    /// <see langword="null"/> for none. While this is <see langword="null"/>, the default, a
+    /// transmitter is responsible for its own issuer only: handlers act on the users, sessions and
+    /// tokens of the issuer of a SET, see <c>SsfEventContext.SubjectIssuers</c>.
+    /// </summary>
+    public Func<string, IEnumerable<string>?>? SubjectIssuers { get; set; }
+
+    /// <summary>
     /// Renews the claim of a SET at this interval while its handlers run
     /// (<see cref="ISsfJtiDedupStore.RenewAsync"/>), so that a handler that runs longer than the
     /// lease of the de-duplication store does not lose the SET to another instance; a third of the

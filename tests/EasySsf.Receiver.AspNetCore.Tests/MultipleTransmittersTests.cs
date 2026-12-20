@@ -3,6 +3,7 @@ using System.Text.Json.Nodes;
 
 using EasySsf.Receiver.Event;
 using EasySsf.Receiver.Hosting;
+using EasySsf.Receiver.Revocation;
 using EasySsf.Receiver.Stream;
 using EasySsf.Receiver.Transmitter;
 using EasySsf.Testing;
@@ -88,6 +89,29 @@ public sealed class MultipleTransmittersTests : IAsyncLifetime
         using HttpResponseMessage response = await _app.PushAsync(Set(stranger));
         Assert.Equal(HttpStatusCode.BadRequest, response.StatusCode);
         Assert.Contains("invalid_issuer", await response.Content.ReadAsStringAsync());
+    }
+
+    /// <summary>
+    /// The transmitters as the identity providers of two tenants: the one of a tenant does not
+    /// revoke the tokens of the users of the other, whatever its event names.
+    /// </summary>
+    [Fact]
+    public async Task TransmitterDoesNotRevokeTokensOfTheIssuerOfAnotherTransmitter()
+    {
+        ISsfTokenRevocationStore store = _app.Services.GetRequiredService<ISsfTokenRevocationStore>();
+        Assert.Equal(HttpStatusCode.Accepted,
+            (await _app.PushAsync(_keycloak.Set("CaepSessionRevoked", IssSub(_okta.Issuer, "alice")), "Bearer keycloak-secret")).StatusCode);
+        Assert.Equal(HttpStatusCode.Accepted, (await _app.PushAsync(
+            _keycloak.Set("CaepSessionRevoked", Complex(IssSub(_okta.Issuer, "alice"), Opaque("session-alice"))), "Bearer keycloak-secret")).StatusCode);
+        Assert.Null(await store.GetSubjectRevokedAtAsync(_okta.Issuer, "alice"));
+        Assert.False(await store.IsSessionRevokedAsync(_okta.Issuer, "session-alice"));
+        Assert.Null(await store.GetSubjectRevokedAtAsync(_keycloak.Issuer, "alice"));
+
+        Assert.Equal(HttpStatusCode.Accepted,
+            (await _app.PushAsync(_keycloak.Set("CaepSessionRevoked", IssSub(_keycloak.Issuer, "alice")), "Bearer keycloak-secret")).StatusCode);
+        Assert.NotNull(await store.GetSubjectRevokedAtAsync(_keycloak.Issuer, "alice"));
+        Assert.Null(await store.GetSubjectRevokedAtAsync(_okta.Issuer, "alice"));
+        Assert.Equal([_keycloak.Issuer], _app.Services.GetRequiredService<SsfTransmitters>().SubjectIssuers(_keycloak.Issuer));
     }
 
     [Fact]

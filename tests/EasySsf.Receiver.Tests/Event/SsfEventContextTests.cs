@@ -81,6 +81,17 @@ public class SsfEventContextTests
         Assert.Equal(IssuedAt, Timestamp(new JsonObject { ["event_timestamp"] = "yesterday" }));
     }
 
+    [Fact]
+    public void TransmitterIsResponsibleForItsOwnIssuerAndThoseItWasGiven()
+    {
+        SsfEventToken token = new("jti-1", "https://idp.example", IssuedAt, null, new Dictionary<string, JsonElement>(), null, null,
+            SsfJson.EmptyObject);
+        Assert.Equal(["https://idp.example"], new SsfEventContext(token).SubjectIssuers);
+        Assert.Equal(["https://idp.example"], new SsfEventContext(token, null).SubjectIssuers);
+        Assert.Equal(["https://idp.example", "https://tokens.example"],
+            new SsfEventContext(token, ["https://tokens.example", " ", null, "https://idp.example", "https://tokens.example"]).SubjectIssuers);
+    }
+
     private static DateTimeOffset Timestamp(JsonObject payload)
     {
         return Context(new JsonObject { [SsfEventTypes.CaepSessionRevoked] = payload }, null).EventTimestamp("CaepSessionRevoked");

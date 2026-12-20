@@ -41,6 +41,13 @@ public class SsfTransmitterOptions
     public string? ExpectedAudience { get; set; }
 
     /// <summary>
+    /// Issuers the transmitter is responsible for besides its own: its events only take effect on
+    /// the sessions and access tokens of users of these issuers. To set when the transmitter is not
+    /// the identity provider that issues the tokens.
+    /// </summary>
+    public List<string> SubjectIssuers { get; } = [];
+
+    /// <summary>
     /// How the transmitter delivers SETs: <c>Push</c> to the endpoint of this application or
     /// <c>Poll</c> from an endpoint of the transmitter.
     /// </summary>

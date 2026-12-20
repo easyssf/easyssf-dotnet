@@ -29,7 +29,7 @@ public sealed class SsfSetProcessor
     /// <param name="verifier">verifies the SETs</param>
     /// <param name="dedupStore">remembers processed SETs, <see langword="null"/> to process duplicates</param>
     /// <param name="handlers">invoked in order for every SET</param>
-    /// <param name="options">metrics, stream verification and critical subject members, the defaults if <see langword="null"/></param>
+    /// <param name="options">metrics, stream verification, critical subject members and subject issuers, the defaults if <see langword="null"/></param>
     /// <param name="logger">logs what happens to SETs, nothing if <see langword="null"/></param>
     public SsfSetProcessor(ISsfSetVerifier verifier, ISsfJtiDedupStore? dedupStore, IEnumerable<ISsfEventHandler> handlers,
             SsfSetProcessorOptions? options = null, ILogger<SsfSetProcessor>? logger = null)
@@ -81,7 +81,7 @@ public sealed class SsfSetProcessor
         try
         {
             eventToken = await _verifier.VerifyAsync(encodedSet, cancellationToken).ConfigureAwait(false);
-            eventContext = new SsfEventContext(eventToken);
+            eventContext = new SsfEventContext(eventToken, _options.SubjectIssuers?.Invoke(eventToken.Iss));
             _options.StreamVerifications?.Invoke(eventToken.Iss)?.Validate(eventContext);
             CheckCriticalSubjectMembers(eventContext);
         }

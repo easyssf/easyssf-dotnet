@@ -88,6 +88,39 @@ public sealed class SsfTransmittersTests : IDisposable
     }
 
     [Fact]
+    public void TransmitterIsResponsibleForItsOwnIssuerUnlessGivenOthers()
+    {
+        SsfTransmitters transmitters = Transmitters();
+        Assert.Equal([_keycloak.Issuer], transmitters.SubjectIssuers(_keycloak.Issuer));
+        Assert.Empty(transmitters.SubjectIssuers("https://other.example"));
+        Assert.Empty(transmitters.SubjectIssuers(null));
+        SsfTransmitter service = Transmitter("okta", _okta, null, ["https://tokens.example", "", null, _okta.Issuer]);
+        Assert.Equal([_okta.Issuer, "https://tokens.example"], service.SubjectIssuers);
+    }
+
+    /// <summary>
+    /// Two tenants with an identity provider each: the one of a tenant is not responsible for the
+    /// users of the other, whatever it writes into the subject of an event.
+    /// </summary>
+    [Fact]
+    public async Task HandlersAreToldTheIssuersTheTransmitterOfASetIsResponsibleFor()
+    {
+        SsfTransmitters transmitters = Transmitters();
+        List<IReadOnlyList<string>> issuers = [];
+        SsfSetProcessor processor = new(transmitters.Verifier, null, [SsfEventHandler.Of((context, _) =>
+        {
+            issuers.Add(context.SubjectIssuers);
+            return Task.CompletedTask;
+        })]);
+        await processor.ProcessAsync(Set(_keycloak));
+        processor.Options.SubjectIssuers = transmitters.SubjectIssuers;
+        await processor.ProcessAsync(Set(_okta));
+        processor.Options.SubjectIssuers = _ => ["https://tokens.example"];
+        await processor.ProcessAsync(Set(_okta));
+        Assert.Equal<IEnumerable<string>>([[_keycloak.Issuer], [_okta.Issuer], [_okta.Issuer, "https://tokens.example"]], issuers);
+    }
+
+    [Fact]
     public void PrimaryIsTheOnlyOrTheDefaultTransmitter()
     {
         SsfTransmitter only = Transmitter("okta", _okta, null);
@@ -119,7 +152,7 @@ public sealed class SsfTransmittersTests : IDisposable
         return new SsfTransmitters([Transmitter("keycloak", _keycloak, "Bearer keycloak-secret"), Transmitter("okta", _okta, null)]);
     }
 
-    private SsfTransmitter Transmitter(string name, TestTransmitter transmitter, string? pushHeader)
+    private SsfTransmitter Transmitter(string name, TestTransmitter transmitter, string? pushHeader, IEnumerable<string?>? subjectIssuers = null)
     {
         HttpClient http = transmitter.CreateHttpClient();
         _disposables.Add(http);
@@ -135,6 +168,7 @@ public sealed class SsfTransmittersTests : IDisposable
             MetadataResolver = metadataResolver,
             Verifier = verifier,
             PushAuthorizationHeader = pushHeader,
+            SubjectIssuers = subjectIssuers,
         }.Build();
     }
 

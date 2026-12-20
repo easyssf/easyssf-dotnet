@@ -304,6 +304,7 @@ public static class SsfTransmitterFactory
             Poller = Poller(name, options, pollHttpClient, tokenProvider, processor, receiverStream, metrics, ackStore, loggerFactory),
             AutoStartPolling = options.Poll.AutoStartup,
             PushAuthorizationHeader = options.Push.ExpectedAuthHeader,
+            SubjectIssuers = options.SubjectIssuers,
         };
     }
 
