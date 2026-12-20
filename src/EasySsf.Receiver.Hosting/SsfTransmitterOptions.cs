@@ -102,7 +102,8 @@ public sealed class SsfOAuth2Options
     public string? ClientId { get; set; }
 
     /// <summary>
-    /// Client secret of this receiver.
+    /// Client secret of this receiver, for the client authentication methods <c>Basic</c> and
+    /// <c>Post</c>.
     /// </summary>
     public string? ClientSecret { get; set; }
 
@@ -113,9 +114,22 @@ public sealed class SsfOAuth2Options
 
     /// <summary>
     /// How the client authenticates at the token endpoint: <c>Basic</c>
-    /// (<c>client_secret_basic</c>) or <c>Post</c> (<c>client_secret_post</c>).
+    /// (<c>client_secret_basic</c>), <c>Post</c> (<c>client_secret_post</c>), <c>PrivateKeyJwt</c>,
+    /// <c>ClientAssertion</c> or <c>TlsClientAuth</c>.
     /// </summary>
     public SsfClientAuthenticationMethod ClientAuthenticationMethod { get; set; } = SsfClientAuthenticationMethod.Basic;
+
+    /// <summary>
+    /// The JWT the client authenticates with at the token endpoint, with the client authentication
+    /// method <c>PrivateKeyJwt</c>.
+    /// </summary>
+    public SsfPrivateKeyJwtOptions PrivateKeyJwt { get; } = new();
+
+    /// <summary>
+    /// The JWT of the platform the client authenticates with at the token endpoint, with the client
+    /// authentication method <c>ClientAssertion</c>.
+    /// </summary>
+    public SsfClientAssertionOptions ClientAssertion { get; } = new();
 
     /// <summary>
     /// How long before its expiry an access token is renewed; never more than a quarter of the
@@ -131,19 +145,89 @@ public sealed class SsfOAuth2Options
 }
 
 /// <summary>
-/// How the receiver authenticates at the token endpoint (RFC 6749, section 2.3.1).
+/// The JWT a receiver signs to authenticate at the token endpoint, <c>private_key_jwt</c> (OpenID
+/// Connect Core 1.0, section 9; RFC 7523).
+/// </summary>
+public sealed class SsfPrivateKeyJwtOptions
+{
+    /// <summary>
+    /// Private key of this receiver to sign the JWT with, an RSA or EC key in PEM format: the path
+    /// of the file (<c>/etc/ssf/receiver.key</c>) or the PEM content itself.
+    /// </summary>
+    public string? PrivateKey { get; set; }
+
+    /// <summary>
+    /// Password of the private key, if it is encrypted.
+    /// </summary>
+    public string? PrivateKeyPassword { get; set; }
+
+    /// <summary>
+    /// Key id (<c>kid</c>) of the JWT, by which the authorization server picks the key from the JWK
+    /// Set of the client. None is sent when not set.
+    /// </summary>
+    public string? KeyId { get; set; }
+
+    /// <summary>
+    /// JWS algorithm of the JWT. When not set: <c>RS256</c> for an RSA key, <c>ES256</c>,
+    /// <c>ES384</c> or <c>ES512</c> by the curve of an EC key.
+    /// </summary>
+    public string? Algorithm { get; set; }
+
+    /// <summary>
+    /// Audience (<c>aud</c>) of the JWT, for an authorization server that expects its issuer there.
+    /// The token endpoint when not set.
+    /// </summary>
+    public string? Audience { get; set; }
+}
+
+/// <summary>
+/// The JWT a receiver is given to authenticate with at the token endpoint (RFC 7523, section 2.2).
+/// </summary>
+public sealed class SsfClientAssertionOptions
+{
+    /// <summary>
+    /// File that holds the JWT, such as the projected service account token of a Kubernetes pod.
+    /// It is read for every token request. When not set, the <c>ISsfClientAssertionProvider</c>
+    /// service of the application provides the JWT.
+    /// </summary>
+    public string? File { get; set; }
+}
+
+/// <summary>
+/// How the receiver authenticates at the token endpoint.
 /// </summary>
 public enum SsfClientAuthenticationMethod
 {
     /// <summary>
-    /// <c>client_secret_basic</c>: HTTP basic authentication.
+    /// <c>client_secret_basic</c> (RFC 6749, section 2.3.1): the secret with HTTP basic
+    /// authentication.
     /// </summary>
     Basic,
 
     /// <summary>
-    /// <c>client_secret_post</c>: the credentials in the request body.
+    /// <c>client_secret_post</c> (RFC 6749, section 2.3.1): the secret in the request body.
     /// </summary>
     Post,
+
+    /// <summary>
+    /// <c>private_key_jwt</c> (OpenID Connect Core 1.0, section 9; RFC 7523): a JWT signed with the
+    /// private key of the client.
+    /// </summary>
+    PrivateKeyJwt,
+
+    /// <summary>
+    /// A JWT the client is given instead of one it signs (RFC 7523, section 2.2), such as the
+    /// service account token of a Kubernetes pod: from a file or an
+    /// <c>ISsfClientAssertionProvider</c>.
+    /// </summary>
+    ClientAssertion,
+
+    /// <summary>
+    /// <c>tls_client_auth</c> or <c>self_signed_tls_client_auth</c> (RFC 8705, section 2): the
+    /// client certificate the HTTP client presents in the TLS handshake, and <c>client_id</c> in
+    /// the request body.
+    /// </summary>
+    TlsClientAuth,
 }
 
 /// <summary>

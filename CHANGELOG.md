@@ -85,6 +85,20 @@ prereleases follow the Java development line (`0.7.0-alpha.N` alongside `0.7.0-S
   the keys meanwhile for a redelivery without a request. Every SET made a request to the
   transmitter during an outage before. Java's fix for SETs rejected with `invalid_key` during such
   an outage needed no counterpart, .NET never took a failed fetch for a missing key; tests pin it.
+- A `401` from the stream management or poll endpoint is answered with a second request only when
+  `ISsfTransmitterTokenProvider.GetAccessTokenAsync` returns another token after `Invalidate()`. A
+  configured access token was sent twice before, to be refused twice.
+- `client_secret_basic`: client id and secret are form-urlencoded before they are joined and
+  Base64-encoded, as RFC 6749, section 2.3.1 requires, see Fixed. Nothing changes for credentials of
+  letters, digits, `-`, `_`, `.`, `!`, `*`, `(` and `)`. An authorization server that does not decode
+  the credentials, against the RFC, no longer accepts others; use
+  `OAuth2:ClientAuthenticationMethod=Post` there.
+- `EasySsf:Receiver:OAuth2:TokenUri` has to pass the URI policy of the transmitter like the other
+  endpoints: `https`, or `http` on a loopback address, unless `AllowInsecureHttp` is set. The
+  application does not start otherwise. The check is in `SsfTransmitterFactory`.
+- `TestTransmitter` answers a token request with another grant than `client_credentials` with
+  `400 unsupported_grant_type` (was `401`), and decodes the credentials of `client_secret_basic` as
+  an authorization server does.
 - `EasySsf.Receiver` and `EasySsf.Receiver.Hosting` depend on the 11.0.1 packages of
   `Microsoft.Extensions` (were 11.0.0), `EasySsf.Receiver.AspNetCore` on
   `Microsoft.AspNetCore.Authentication.JwtBearer` 10.0.16 (was 10.0.15): the patch releases that
@@ -92,12 +106,45 @@ prereleases follow the Java development line (`0.7.0-alpha.N` alongside `0.7.0-S
 
 ### Added
 
+- The receiver can authenticate at the token endpoint with a JWT signed with its private key,
+  `private_key_jwt` (OpenID Connect Core 1.0, section 9; RFC 7523). New API:
+  `ClientCredentialsSsfTransmitterTokenProvider.WithPrivateKeyJwt` for an `RSA` or `ECDsa` key, with
+  `SsfClientCredentialsOptions.ClientAssertionAlgorithm` and `ClientAssertionAudience`. In the
+  hosting package: `EasySsf:Receiver:OAuth2:ClientAuthenticationMethod=PrivateKeyJwt` and
+  `EasySsf:Receiver:OAuth2:PrivateKeyJwt:*` (`PrivateKey`, `PrivateKeyPassword`, `KeyId`,
+  `Algorithm`, `Audience`); the key is PEM, as a path or as content. A key of the curve P-256
+  signs with `ES256` and is logged with a warning.
+- The receiver can authenticate at the token endpoint with a JWT it is given instead of one it signs
+  (RFC 7523, section 2.2), for platforms that issue a token for the workload, such as the projected
+  service account token of a Kubernetes pod or the federated token of an Azure workload identity.
+  New API: `ISsfClientAssertionProvider`, the interface to obtain the assertion,
+  `FileSsfClientAssertionProvider`, which reads it from a file for every token request, and
+  `ClientCredentialsSsfTransmitterTokenProvider.WithClientAssertion`, where the client id is
+  optional. In the hosting package: `OAuth2:ClientAuthenticationMethod=ClientAssertion` with
+  `OAuth2:ClientAssertion:File` or an `ISsfClientAssertionProvider` service, and the parameter
+  `clientAssertionProvider` of `SsfTransmitterFactory.TokenProvider` and `Builder`.
+- The receiver can authenticate at the token endpoint with its TLS client certificate instead of a
+  secret, OAuth 2.0 Mutual-TLS Client Authentication (RFC 8705, `tls_client_auth` and
+  `self_signed_tls_client_auth`): `ClientCredentialsSsfTransmitterTokenProvider.WithTlsClientAuthentication`
+  sends `client_id` and no secret, and `OAuth2:ClientAuthenticationMethod=TlsClientAuth` needs no
+  `ClientSecret`. The certificate belongs to the `HttpClient`: with the hosting package, configure
+  the primary handler of the named clients `SsfReceiverDefaults.HttpClientName` and
+  `PollHttpClientName`, see the README.
+- `TestTransmitter` authenticates clients without a secret: `RequirePrivateKeyJwt(keys)` makes the
+  token endpoint verify the assertion of `private_key_jwt` (signature, `iss`, `sub`, `aud`, `exp`,
+  a `jti` it has not seen), `RequireClientAssertion(issuer, subject, keys)` one the platform issued
+  for the client, which `SignClientAssertion` makes, and `ClientAuthenticationFailures` tells why a
+  client was refused. With them the receiver is tested from the token request to an acknowledged
+  SET with both methods.
 - `TestSigningKey.GenerateEc(curve, keyId)` generates a key on P-256, P-384 or P-521, and
   `TestTransmitter.Sign` signs with `ES256`, `ES384` and `ES512`, for tests with a transmitter that
   does not sign with RSA. `TestSigningKey.Rsa` throws for such a key, `Ec` and `Curve` describe it.
 
 ### Fixed
 
+- `client_secret_basic` failed with a client id or secret that contains characters form-urlencoding
+  changes (`+`, `%`, `/`, `:`, a space, ...) against servers that decode the credentials as RFC 6749
+  requires, Keycloak among them.
 - The `transmitter` tag of `easyssf.receiver.sets` took the `iss` of a rejected SET as it was, which
   is not verified at that point: whoever could reach the push endpoint could create a time series
   per request with made-up issuers.

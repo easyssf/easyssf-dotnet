@@ -148,13 +148,14 @@ public static class SsfReceiverServiceCollectionExtensions
             SsfSetProcessor processor = provider.GetRequiredService<SsfSetProcessor>();
             ISsfReceiverMetrics metrics = provider.GetRequiredService<ISsfReceiverMetrics>();
             ISsfPollAckStore? ackStore = provider.GetService<ISsfPollAckStore>();
+            ISsfClientAssertionProvider? clientAssertionProvider = provider.GetService<ISsfClientAssertionProvider>();
             IEnumerable<ISsfTransmitterCustomizer> customizers = provider.GetServices<ISsfTransmitterCustomizer>();
             List<SsfTransmitter> transmitters = [];
             foreach ((string name, SsfTransmitterOptions transmitterOptions) in options.ConfiguredTransmitters())
             {
                 SsfTransmitterBuilder builder = SsfTransmitterFactory.Builder(name, transmitterOptions,
                     httpClients.CreateClient(SsfReceiverDefaults.HttpClientName), httpClients.CreateClient(SsfReceiverDefaults.PollHttpClientName),
-                    processor, metrics, ackStore, loggerFactory);
+                    processor, metrics, ackStore, loggerFactory, clientAssertionProvider);
                 foreach (ISsfTransmitterCustomizer customizer in customizers)
                 {
                     customizer.Customize(builder);

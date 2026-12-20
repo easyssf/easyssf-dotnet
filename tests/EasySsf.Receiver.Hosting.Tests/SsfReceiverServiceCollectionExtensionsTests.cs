@@ -190,10 +190,13 @@ public sealed class SsfReceiverServiceCollectionExtensionsTests : IDisposable
         services.AddReceiver(ReceiverServices.Settings(_keycloak), _keycloak);
         using ServiceProvider provider = services.BuildServiceProvider();
         List<string?> transmitters = [];
+        System.Diagnostics.Metrics.IMeterFactory meterFactory = provider.GetRequiredService<System.Diagnostics.Metrics.IMeterFactory>();
         using System.Diagnostics.Metrics.MeterListener listener = new();
         listener.InstrumentPublished = (instrument, meterListener) =>
         {
-            if (instrument.Meter.Name == MeterSsfReceiverMetrics.MeterName && instrument.Name == "easyssf.receiver.sets")
+            // the meters of this receiver only: other tests run receivers at the same time
+            if (instrument.Meter.Name == MeterSsfReceiverMetrics.MeterName && instrument.Name == "easyssf.receiver.sets"
+                    && ReferenceEquals(instrument.Meter.Scope, meterFactory))
             {
                 meterListener.EnableMeasurementEvents(instrument);
             }

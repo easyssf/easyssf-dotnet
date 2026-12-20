@@ -1,3 +1,5 @@
+using System.Security.Cryptography;
+
 using EasySsf.Core;
 using EasySsf.Core.Stream;
 using EasySsf.Receiver.Metrics;
@@ -146,8 +148,14 @@ public static class SsfTransmitterFactory
         }
     }
 
-    /// <exception cref="SsfReceiverConfigurationException">if a token endpoint is configured without client credentials</exception>
-    public static ISsfTransmitterTokenProvider TokenProvider(string name, SsfTransmitterOptions options, HttpClient httpClient)
+    /// <param name="name">the name of the transmitter</param>
+    /// <param name="options">the settings of the transmitter</param>
+    /// <param name="httpClient">calls the token endpoint; with <c>TlsClientAuth</c> it presents the client certificate</param>
+    /// <param name="clientAssertionProvider">provides the JWT for the client authentication method <c>ClientAssertion</c> when no file is configured</param>
+    /// <param name="loggerFactory">for the warning about a client assertion signed with <c>ES256</c></param>
+    /// <exception cref="SsfReceiverConfigurationException">if the token endpoint does not pass the URI policy, or the client is not configured completely for its authentication method</exception>
+    public static ISsfTransmitterTokenProvider TokenProvider(string name, SsfTransmitterOptions options, HttpClient httpClient,
+            ISsfClientAssertionProvider? clientAssertionProvider = null, ILoggerFactory? loggerFactory = null)
     {
         ArgumentNullException.ThrowIfNull(options);
         if (!string.IsNullOrWhiteSpace(options.TransmitterAccessToken))
@@ -159,15 +167,26 @@ public static class SsfTransmitterFactory
         {
             return SsfTransmitterTokenProviders.None;
         }
-        if (string.IsNullOrWhiteSpace(oauth2.ClientId) || string.IsNullOrWhiteSpace(oauth2.ClientSecret))
+        string prefix = Prefix(name);
+        try
         {
-            throw new SsfReceiverConfigurationException(Prefix(name) + "OAuth2:ClientId", oauth2.ClientId,
-                $"{Prefix(name)}OAuth2:ClientId and {Prefix(name)}OAuth2:ClientSecret are required to obtain access tokens from {Prefix(name)}OAuth2:TokenUri");
+            // the client secret or assertion goes there, RFC 6749, section 3.2: the token endpoint
+            // is held to the policy of the endpoints the access token goes to
+            UriPolicy(options).CheckEndpoint(oauth2.TokenUri, "The token endpoint");
+        }
+        catch (ArgumentException ex)
+        {
+            throw new SsfReceiverConfigurationException(prefix + "OAuth2:TokenUri", oauth2.TokenUri, ex.Message);
+        }
+        if (MissingClientCredentials(prefix, oauth2) is { } missing)
+        {
+            throw new SsfReceiverConfigurationException(prefix + "OAuth2:ClientId", oauth2.ClientId, missing);
         }
         SsfClientCredentialsOptions credentials = new()
         {
             AuthenticateWithRequestBody = oauth2.ClientAuthenticationMethod == SsfClientAuthenticationMethod.Post,
             ExpirySafetyWindow = oauth2.ExpirySafetyWindow,
+            ClientAssertionAudience = oauth2.PrivateKeyJwt.Audience,
         };
         foreach (string scope in oauth2.Scopes)
         {
@@ -177,7 +196,128 @@ public static class SsfTransmitterFactory
         {
             credentials.AdditionalParameters[parameter] = value;
         }
-        return new ClientCredentialsSsfTransmitterTokenProvider(httpClient, oauth2.TokenUri, oauth2.ClientId, oauth2.ClientSecret, credentials);
+        switch (oauth2.ClientAuthenticationMethod)
+        {
+            case SsfClientAuthenticationMethod.TlsClientAuth:
+                return ClientCredentialsSsfTransmitterTokenProvider.WithTlsClientAuthentication(httpClient, oauth2.TokenUri, oauth2.ClientId!, credentials);
+            case SsfClientAuthenticationMethod.PrivateKeyJwt:
+                return PrivateKeyJwtTokenProvider(prefix, oauth2, httpClient, credentials, loggerFactory);
+            case SsfClientAuthenticationMethod.ClientAssertion:
+                if (!string.IsNullOrWhiteSpace(oauth2.ClientAssertion.File))
+                {
+                    // the file may appear later, it is read with every token request
+                    clientAssertionProvider = new FileSsfClientAssertionProvider(oauth2.ClientAssertion.File);
+                }
+                if (clientAssertionProvider is null)
+                {
+                    throw new SsfReceiverConfigurationException(prefix + "OAuth2:ClientAssertion:File", null,
+                        "The file with the client assertion or an ISsfClientAssertionProvider service is required for "
+                            + prefix + "OAuth2:ClientAuthenticationMethod=ClientAssertion");
+                }
+                return ClientCredentialsSsfTransmitterTokenProvider.WithClientAssertion(httpClient, oauth2.TokenUri, oauth2.ClientId,
+                    clientAssertionProvider, credentials);
+            default:
+                return new ClientCredentialsSsfTransmitterTokenProvider(httpClient, oauth2.TokenUri, oauth2.ClientId!, oauth2.ClientSecret!, credentials);
+        }
+    }
+
+    /// <summary>
+    /// What the client lacks for its authentication method, <see langword="null"/> if nothing. RFC
+    /// 8705, section 2: the certificate of the HTTP client authenticates; RFC 7523, section 2.2: a
+    /// JWT does, which may tell the client as well. No secret in either case.
+    /// </summary>
+    private static string? MissingClientCredentials(string prefix, SsfOAuth2Options oauth2)
+    {
+        SsfClientAuthenticationMethod method = oauth2.ClientAuthenticationMethod;
+        bool assertion = method == SsfClientAuthenticationMethod.ClientAssertion;
+        bool secret = method is SsfClientAuthenticationMethod.Basic or SsfClientAuthenticationMethod.Post;
+        if ((!assertion && string.IsNullOrWhiteSpace(oauth2.ClientId)) || (secret && string.IsNullOrWhiteSpace(oauth2.ClientSecret)))
+        {
+            return $"{prefix}OAuth2:ClientId and {prefix}OAuth2:ClientSecret are required to obtain access tokens from {prefix}OAuth2:TokenUri"
+                + $" (no secret with {prefix}OAuth2:ClientAuthenticationMethod=TlsClientAuth, PrivateKeyJwt or ClientAssertion)";
+        }
+        return null;
+    }
+
+    private static ClientCredentialsSsfTransmitterTokenProvider PrivateKeyJwtTokenProvider(string prefix, SsfOAuth2Options oauth2,
+            HttpClient httpClient, SsfClientCredentialsOptions credentials, ILoggerFactory? loggerFactory)
+    {
+        SsfPrivateKeyJwtOptions jwt = oauth2.PrivateKeyJwt;
+        string setting = prefix + "OAuth2:PrivateKeyJwt:";
+        if (string.IsNullOrWhiteSpace(jwt.PrivateKey))
+        {
+            throw new SsfReceiverConfigurationException(setting + "PrivateKey", null,
+                "The private key to sign the client assertion with is required for " + prefix + "OAuth2:ClientAuthenticationMethod=PrivateKeyJwt");
+        }
+        AsymmetricAlgorithm privateKey;
+        try
+        {
+            // a path or the PEM content itself
+            string pem = jwt.PrivateKey.Contains("-----BEGIN", StringComparison.Ordinal) ? jwt.PrivateKey : File.ReadAllText(jwt.PrivateKey);
+            privateKey = ReadPrivateKey(pem, jwt.PrivateKeyPassword);
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or CryptographicException or ArgumentException)
+        {
+            // never the value: it may be the key itself
+            throw new SsfReceiverConfigurationException(setting + "PrivateKey", null, "The private key could not be read: " + ex.Message);
+        }
+        credentials.ClientAssertionAlgorithm = string.IsNullOrWhiteSpace(jwt.Algorithm) ? null : jwt.Algorithm;
+        try
+        {
+            return ClientCredentialsSsfTransmitterTokenProvider.WithPrivateKeyJwt(httpClient, oauth2.TokenUri!, oauth2.ClientId!, privateKey,
+                jwt.KeyId, credentials, loggerFactory?.CreateLogger<ClientCredentialsSsfTransmitterTokenProvider>());
+        }
+        catch (ArgumentException ex)
+        {
+            privateKey.Dispose();
+            throw new SsfReceiverConfigurationException(setting + "Algorithm", jwt.Algorithm, ex.Message);
+        }
+    }
+
+    /// <summary>
+    /// An RSA or EC private key in PEM format: PKCS #8, encrypted or not, PKCS #1 (<c>RSA PRIVATE
+    /// KEY</c>) or SEC 1 (<c>EC PRIVATE KEY</c>).
+    /// </summary>
+    private static AsymmetricAlgorithm ReadPrivateKey(string pem, string? password)
+    {
+        bool encrypted = pem.Contains("-----BEGIN ENCRYPTED PRIVATE KEY-----", StringComparison.Ordinal);
+        if (encrypted && string.IsNullOrEmpty(password))
+        {
+            throw new ArgumentException("The key is encrypted and no password is set");
+        }
+        RSA rsa = RSA.Create();
+        try
+        {
+            Import(rsa, pem, encrypted ? password : null);
+            return rsa;
+        }
+        catch (Exception ex) when (ex is CryptographicException or ArgumentException)
+        {
+            rsa.Dispose();
+        }
+        ECDsa ec = ECDsa.Create();
+        try
+        {
+            Import(ec, pem, encrypted ? password : null);
+            return ec;
+        }
+        catch (Exception ex) when (ex is CryptographicException or ArgumentException)
+        {
+            ec.Dispose();
+            throw new ArgumentException("It holds no RSA or EC private key, or the password is wrong");
+        }
+    }
+
+    private static void Import(AsymmetricAlgorithm key, string pem, string? password)
+    {
+        if (password is not null)
+        {
+            key.ImportFromEncryptedPem(pem, password);
+        }
+        else
+        {
+            key.ImportFromPem(pem);
+        }
     }
 
     public static SsfStreamClient StreamClient(HttpClient httpClient, ISsfTransmitterTokenProvider tokenProvider,
@@ -282,8 +422,10 @@ public static class SsfTransmitterFactory
     /// <param name="metrics">records what the poller does, nothing if <see langword="null"/></param>
     /// <param name="ackStore">keeps the acknowledgements a poller owes the transmitter, the in-memory default if <see langword="null"/></param>
     /// <param name="loggerFactory">creates the loggers of the parts, none if <see langword="null"/></param>
+    /// <param name="clientAssertionProvider">provides the JWT for the client authentication method <c>ClientAssertion</c> when no file is configured</param>
     public static SsfTransmitterBuilder Builder(string name, SsfTransmitterOptions options, HttpClient httpClient, HttpClient pollHttpClient,
-            SsfSetProcessor processor, ISsfReceiverMetrics? metrics = null, ISsfPollAckStore? ackStore = null, ILoggerFactory? loggerFactory = null)
+            SsfSetProcessor processor, ISsfReceiverMetrics? metrics = null, ISsfPollAckStore? ackStore = null, ILoggerFactory? loggerFactory = null,
+            ISsfClientAssertionProvider? clientAssertionProvider = null)
     {
         ArgumentNullException.ThrowIfNull(options);
         ArgumentNullException.ThrowIfNull(httpClient);
@@ -291,7 +433,7 @@ public static class SsfTransmitterFactory
         ArgumentNullException.ThrowIfNull(processor);
         SsfReceiverStream receiverStream = new();
         SsfTransmitterMetadataResolver metadataResolver = MetadataResolver(name, options, httpClient, loggerFactory);
-        ISsfTransmitterTokenProvider tokenProvider = TokenProvider(name, options, httpClient);
+        ISsfTransmitterTokenProvider tokenProvider = TokenProvider(name, options, httpClient, clientAssertionProvider, loggerFactory);
         SsfStreamClient streamClient = StreamClient(httpClient, tokenProvider, metadataResolver);
         return new SsfTransmitterBuilder(name, Issuer(name, options))
         {
@@ -355,10 +497,19 @@ public static class SsfTransmitterFactory
                 + $" stream up ({prefix}Stream:Management=Receiver or {prefix}Stream:Id), or set {prefix}SetValidation:AllowAnyAudience=true to accept"
                 + " SETs the transmitter issued for other receivers as well");
         }
-        if (string.IsNullOrWhiteSpace(options.TransmitterAccessToken) && options.OAuth2.TokenUri is not null
-                && (string.IsNullOrWhiteSpace(options.OAuth2.ClientId) || string.IsNullOrWhiteSpace(options.OAuth2.ClientSecret)))
+        if (string.IsNullOrWhiteSpace(options.TransmitterAccessToken) && options.OAuth2.TokenUri is not null)
         {
-            failures.Add($"{prefix}OAuth2:ClientId: {prefix}OAuth2:ClientId and {prefix}OAuth2:ClientSecret are required to obtain access tokens from {prefix}OAuth2:TokenUri");
+            Check(failures, prefix + "OAuth2:TokenUri", () => policy.CheckEndpoint(options.OAuth2.TokenUri, "The token endpoint"));
+            if (MissingClientCredentials(prefix, options.OAuth2) is { } missing)
+            {
+                failures.Add($"{prefix}OAuth2:ClientId: {missing}");
+            }
+            if (options.OAuth2.ClientAuthenticationMethod == SsfClientAuthenticationMethod.PrivateKeyJwt
+                    && string.IsNullOrWhiteSpace(options.OAuth2.PrivateKeyJwt.PrivateKey))
+            {
+                failures.Add($"{prefix}OAuth2:PrivateKeyJwt:PrivateKey: The private key to sign the client assertion with is required for"
+                    + $" {prefix}OAuth2:ClientAuthenticationMethod=PrivateKeyJwt");
+            }
         }
         if (options.Stream.Management == SsfStreamManagement.Receiver)
         {

@@ -28,6 +28,8 @@ public sealed class TestTransmitter : IDisposable
 
     public const string DefaultAccessToken = "transmitter-access-token";
 
+    private const string JwtBearer = "urn:ietf:params:oauth:client-assertion-type:jwt-bearer";
+
     /// <summary>
     /// The <c>typ</c> header of a SET (RFC 8417, section 2.3).
     /// </summary>
@@ -75,6 +77,18 @@ public sealed class TestTransmitter : IDisposable
     private volatile string _validAccessToken = DefaultAccessToken;
 
     private volatile string? _lastUserAgent;
+
+    private volatile ClientAuthentication _clientAuthentication = ClientAuthentication.ClientSecret;
+
+    private volatile IReadOnlyList<TestSigningKey> _clientKeys = [];
+
+    private volatile string? _assertionIssuer;
+
+    private volatile string? _assertionSubject;
+
+    private readonly HashSet<string> _usedAssertionIds = new(StringComparer.Ordinal);
+
+    private readonly List<string> _clientAuthenticationFailures = [];
 
     public TestTransmitter()
         : this(MetadataLocation.Ssf)
@@ -338,6 +352,94 @@ public sealed class TestTransmitter : IDisposable
         _validAccessToken = DefaultAccessToken;
         StreamIssuer = null;
         SeveralStreamsAllowed = false;
+        RequireClientSecret();
+        lock (_clientAuthenticationFailures)
+        {
+            _clientAuthenticationFailures.Clear();
+            _usedAssertionIds.Clear();
+        }
+    }
+
+    /// <summary>
+    /// Makes the token endpoint authenticate the client with <c>private_key_jwt</c> (RFC 7523)
+    /// instead of its secret: the token request has to carry a JWT signed with one of the given
+    /// keys, with the client id as <c>iss</c> and <c>sub</c>, the token endpoint or the issuer as
+    /// <c>aud</c>, an <c>exp</c> in the future and a <c>jti</c> that was not used before.
+    /// </summary>
+    /// <param name="clientKeys">the keys of the client, of which the public part is used</param>
+    public void RequirePrivateKeyJwt(params TestSigningKey[] clientKeys)
+    {
+        _clientKeys = clientKeys.ToList();
+        _clientAuthentication = ClientAuthentication.PrivateKeyJwt;
+    }
+
+    /// <summary>
+    /// Makes the token endpoint authenticate the client by a JWT the platform it runs on issued for
+    /// it (RFC 7523, section 2.2), such as the projected service account token of a Kubernetes pod,
+    /// instead of its secret: the transmitter federates with the issuer of the platform. The token
+    /// request has to carry a JWT signed with one of the given keys, with the given <c>iss</c> and
+    /// <c>sub</c>, the token endpoint or the issuer of the transmitter as <c>aud</c> and an
+    /// <c>exp</c> in the future. The same JWT is accepted again until it expires, as the platform
+    /// replaces it only then.
+    /// </summary>
+    /// <param name="issuer">the issuer of the platform, for Kubernetes the one of the cluster</param>
+    /// <param name="subject">the name of the client at the platform, for Kubernetes <c>system:serviceaccount:&lt;namespace&gt;:&lt;name&gt;</c></param>
+    /// <param name="issuerKeys">the keys of the platform, of which the public part is used</param>
+    /// <seealso cref="SignClientAssertion"/>
+    public void RequireClientAssertion(string issuer, string subject, params TestSigningKey[] issuerKeys)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(issuer);
+        ArgumentException.ThrowIfNullOrWhiteSpace(subject);
+        _assertionIssuer = issuer;
+        _assertionSubject = subject;
+        _clientKeys = issuerKeys.ToList();
+        _clientAuthentication = ClientAuthentication.ClientAssertion;
+    }
+
+    /// <summary>
+    /// Makes the token endpoint authenticate the client by its secret again, the default.
+    /// </summary>
+    public void RequireClientSecret()
+    {
+        _clientAuthentication = ClientAuthentication.ClientSecret;
+    }
+
+    /// <summary>
+    /// Signs a JWT as a platform does for a workload, to authenticate with where
+    /// <see cref="RequireClientAssertion">a client assertion is required</see>: with the token
+    /// endpoint as <c>aud</c>, a <c>jti</c> and an <c>iat</c> of its own.
+    /// </summary>
+    /// <param name="issuerKey">the key of the platform</param>
+    /// <param name="issuer">the issuer of the platform</param>
+    /// <param name="subject">the name of the client at the platform</param>
+    /// <param name="expiresAt">when the JWT expires</param>
+    public string SignClientAssertion(TestSigningKey issuerKey, string issuer, string subject, DateTimeOffset expiresAt)
+    {
+        ArgumentNullException.ThrowIfNull(issuerKey);
+        JsonObject claims = new()
+        {
+            ["iss"] = issuer,
+            ["sub"] = subject,
+            ["aud"] = TokenUri,
+            ["jti"] = Guid.NewGuid().ToString(),
+            ["iat"] = DateTimeOffset.UtcNow.ToUnixTimeSeconds(),
+            ["exp"] = expiresAt.ToUnixTimeSeconds(),
+        };
+        return Sign(issuerKey, (issuerKey.Ec is null) ? "RS256" : AlgorithmOf(issuerKey), JwtType, claims);
+    }
+
+    /// <summary>
+    /// Why the token endpoint refused clients, in the order of the requests.
+    /// </summary>
+    public IReadOnlyList<string> ClientAuthenticationFailures
+    {
+        get
+        {
+            lock (_clientAuthenticationFailures)
+            {
+                return _clientAuthenticationFailures.ToList();
+            }
+        }
     }
 
     /// <summary>
@@ -653,16 +755,22 @@ public sealed class TestTransmitter : IDisposable
         }
     }
 
-    private HttpResponseMessage HandleToken(HttpRequestMessage request, string form)
+    private HttpResponseMessage HandleToken(HttpRequestMessage request, string body)
     {
-        string credentials = Convert.ToBase64String(Encoding.UTF8.GetBytes(ClientId + ":" + ClientSecret));
-        AuthenticationHeaderValue? authorization = request.Headers.Authorization;
-        bool basic = authorization is { Scheme: "Basic" } && authorization.Parameter == credentials;
-        bool authenticated = basic || (form.Contains("client_id=" + ClientId, StringComparison.Ordinal)
-            && form.Contains("client_secret=" + ClientSecret, StringComparison.Ordinal));
-        if (!authenticated || !form.Contains("grant_type=client_credentials", StringComparison.Ordinal))
+        Dictionary<string, string> form = Form(body);
+        string? failure = AuthenticateClient(request, form);
+        if (failure is not null)
         {
-            return Respond(HttpStatusCode.Unauthorized, new JsonObject { ["error"] = "invalid_client" }.ToJsonString(JsonOptions));
+            lock (_clientAuthenticationFailures)
+            {
+                _clientAuthenticationFailures.Add(failure);
+            }
+            return Respond(HttpStatusCode.Unauthorized,
+                new JsonObject { ["error"] = "invalid_client", ["error_description"] = failure }.ToJsonString(JsonOptions));
+        }
+        if (form.GetValueOrDefault("grant_type") != "client_credentials")
+        {
+            return Respond(HttpStatusCode.BadRequest, new JsonObject { ["error"] = "unsupported_grant_type" }.ToJsonString(JsonOptions));
         }
         Interlocked.Increment(ref _tokenRequests);
         return Respond(HttpStatusCode.OK, new JsonObject
@@ -671,6 +779,168 @@ public sealed class TestTransmitter : IDisposable
             ["token_type"] = "Bearer",
             ["expires_in"] = 300,
         }.ToJsonString(JsonOptions));
+    }
+
+    /// <summary>
+    /// Authenticates the client of a token request.
+    /// </summary>
+    /// <returns>why the client is refused, <see langword="null"/> if it is authenticated</returns>
+    private string? AuthenticateClient(HttpRequestMessage request, Dictionary<string, string> form)
+    {
+        switch (_clientAuthentication)
+        {
+            case ClientAuthentication.PrivateKeyJwt:
+                return VerifyClientAssertion(form, ClientId, ClientId, once: true);
+            case ClientAuthentication.ClientAssertion:
+                return VerifyClientAssertion(form, _assertionIssuer!, _assertionSubject!, once: false);
+            default:
+                bool authenticated = form.GetValueOrDefault("client_id") == ClientId && form.GetValueOrDefault("client_secret") == ClientSecret;
+                if (!authenticated && request.Headers.Authorization is { Scheme: "Basic", Parameter: { } parameter })
+                {
+                    try
+                    {
+                        // RFC 6749, section 2.3.1: identifier and secret are form-urlencoded
+                        string[] credentials = Encoding.UTF8.GetString(Convert.FromBase64String(parameter)).Split(':', 2);
+                        authenticated = credentials.Length == 2 && WebUtility.UrlDecode(credentials[0]) == ClientId
+                            && WebUtility.UrlDecode(credentials[1]) == ClientSecret;
+                    }
+                    catch (FormatException)
+                    {
+                        // not Base64
+                    }
+                }
+                return authenticated ? null : "The client secret is missing or wrong";
+        }
+    }
+
+    /// <summary>
+    /// Verifies the assertion of a client that authenticates with a JWT (RFC 7523, section 3): one
+    /// it signed itself, <c>private_key_jwt</c> (OpenID Connect Core, section 9), or one the
+    /// platform it runs on issued for it.
+    /// </summary>
+    /// <param name="form">the token request</param>
+    /// <param name="issuer">the expected <c>iss</c>: the client, or the platform</param>
+    /// <param name="subject">the expected <c>sub</c>: the client, or its name at the platform</param>
+    /// <param name="once">whether an assertion is taken only once, by its <c>jti</c>; the token of a platform is presented until the platform replaces it</param>
+    private string? VerifyClientAssertion(Dictionary<string, string> form, string issuer, string subject, bool once)
+    {
+        if (form.GetValueOrDefault("client_assertion_type") != JwtBearer || !form.TryGetValue("client_assertion", out string? assertion))
+        {
+            return "client_assertion_type and client_assertion are required";
+        }
+        if (form.TryGetValue("client_id", out string? clientId) && clientId != ClientId)
+        {
+            return "client_id is wrong";
+        }
+        try
+        {
+            string[] parts = assertion.Split('.');
+            if (parts.Length != 3)
+            {
+                return "The client assertion cannot be read: not a JWS in compact serialization";
+            }
+            JsonObject header = (JsonObject)JsonNode.Parse(Base64Url.DecodeFromChars(parts[0]))!;
+            string? keyId = header["kid"]?.GetValue<string>();
+            string algorithm = header["alg"]!.GetValue<string>();
+            byte[] signingInput = Encoding.ASCII.GetBytes(parts[0] + "." + parts[1]);
+            byte[] signature = Base64Url.DecodeFromChars(parts[2]);
+            if (!_clientKeys.Any(key => (keyId is null || key.KeyId == keyId) && Verify(key, algorithm, signingInput, signature)))
+            {
+                return "The client assertion is not signed with a key of " + (once ? "the client" : issuer);
+            }
+            JsonObject claims = Claims(assertion);
+            if (claims["iss"]?.GetValue<string>() != issuer || claims["sub"]?.GetValue<string>() != subject)
+            {
+                return once ? "iss and sub of the client assertion must be the client id"
+                    : "iss and sub of the client assertion must be " + issuer + " and " + subject;
+            }
+            List<string?> audiences = (claims["aud"] is JsonArray several) ? several.Select(audience => audience?.GetValue<string>()).ToList()
+                : [claims["aud"]?.GetValue<string>()];
+            if (!audiences.Contains(TokenUri) && !audiences.Contains(Issuer))
+            {
+                return "aud of the client assertion must be the token endpoint or the issuer";
+            }
+            if (claims["exp"] is not { } expiry || DateTimeOffset.FromUnixTimeSeconds(expiry.GetValue<long>()) <= DateTimeOffset.UtcNow)
+            {
+                return "The client assertion is expired";
+            }
+            if (once)
+            {
+                string? jti = claims["jti"]?.GetValue<string>();
+                lock (_clientAuthenticationFailures)
+                {
+                    if (jti is null || !_usedAssertionIds.Add(jti))
+                    {
+                        return "The client assertion has no jti or was used before";
+                    }
+                }
+            }
+            return null;
+        }
+        catch (Exception ex) when (ex is FormatException or JsonException or InvalidOperationException or NullReferenceException
+            or InvalidCastException or ArgumentException)
+        {
+            return "The client assertion cannot be read: " + ex.Message;
+        }
+    }
+
+    private static bool Verify(TestSigningKey key, string algorithm, byte[] signingInput, byte[] signature)
+    {
+        HashAlgorithmName hash = algorithm.Length == 5 ? algorithm[2..] switch
+        {
+            "256" => HashAlgorithmName.SHA256,
+            "384" => HashAlgorithmName.SHA384,
+            "512" => HashAlgorithmName.SHA512,
+            _ => default,
+        } : default;
+        if (hash == default)
+        {
+            return false;
+        }
+        if (algorithm.StartsWith("ES", StringComparison.Ordinal))
+        {
+            // RFC 7518, section 3.4: the curve is the one of the algorithm
+            return key.Ec is not null && AlgorithmOf(key) == algorithm
+                && key.Ec.VerifyData(signingInput, signature, hash, DSASignatureFormat.IeeeP1363FixedFieldConcatenation);
+        }
+        if (key.Ec is not null)
+        {
+            return false;
+        }
+        RSASignaturePadding? padding = algorithm.StartsWith("PS", StringComparison.Ordinal) ? RSASignaturePadding.Pss
+            : algorithm.StartsWith("RS", StringComparison.Ordinal) ? RSASignaturePadding.Pkcs1 : null;
+        return padding is not null && key.Rsa.VerifyData(signingInput, signature, hash, padding);
+    }
+
+    /// <summary>
+    /// The ECDSA algorithm of an elliptic curve key, by its curve.
+    /// </summary>
+    private static string AlgorithmOf(TestSigningKey key)
+    {
+        return key.Curve switch
+        {
+            "P-256" => "ES256",
+            "P-384" => "ES384",
+            _ => "ES512",
+        };
+    }
+
+    private static Dictionary<string, string> Form(string body)
+    {
+        Dictionary<string, string> form = new(StringComparer.Ordinal);
+        foreach (string parameter in body.Split('&', StringSplitOptions.RemoveEmptyEntries))
+        {
+            string[] pair = parameter.Split('=', 2);
+            form[WebUtility.UrlDecode(pair[0])] = (pair.Length == 2) ? WebUtility.UrlDecode(pair[1]) : "";
+        }
+        return form;
+    }
+
+    private enum ClientAuthentication
+    {
+        ClientSecret,
+        PrivateKeyJwt,
+        ClientAssertion,
     }
 
     private HttpResponseMessage HandleStreams(HttpMethod method, string? streamId, JsonObject request)

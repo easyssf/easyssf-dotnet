@@ -590,13 +590,20 @@ public sealed class SsfPoller : IDisposable
         JsonElement response;
         try
         {
-            httpResponse = await SendAsync(endpoint, json, returnImmediately, cancellationToken).ConfigureAwait(false);
+            string? accessToken = await _tokenProvider.GetAccessTokenAsync(cancellationToken).ConfigureAwait(false);
+            httpResponse = await SendAsync(endpoint, json, returnImmediately, accessToken, cancellationToken).ConfigureAwait(false);
             if (httpResponse.StatusCode == HttpStatusCode.Unauthorized)
             {
-                // the access token expired or was revoked: try once more with a new one
-                httpResponse.Dispose();
+                // the access token expired or was revoked: try once more with a new one. A provider
+                // that has no other token, a configured one for example, is not asked the same
+                // question twice
                 _tokenProvider.Invalidate();
-                httpResponse = await SendAsync(endpoint, json, returnImmediately, cancellationToken).ConfigureAwait(false);
+                string? newAccessToken = await _tokenProvider.GetAccessTokenAsync(cancellationToken).ConfigureAwait(false);
+                if (newAccessToken != accessToken)
+                {
+                    httpResponse.Dispose();
+                    httpResponse = await SendAsync(endpoint, json, returnImmediately, newAccessToken, cancellationToken).ConfigureAwait(false);
+                }
             }
             using (httpResponse)
             {
@@ -633,11 +640,11 @@ public sealed class SsfPoller : IDisposable
         return response;
     }
 
-    private async Task<HttpResponseMessage> SendAsync(Uri endpoint, string json, bool returnImmediately, CancellationToken cancellationToken)
+    private async Task<HttpResponseMessage> SendAsync(Uri endpoint, string json, bool returnImmediately, string? accessToken,
+            CancellationToken cancellationToken)
     {
         using HttpRequestMessage request = new(HttpMethod.Post, endpoint);
         request.Headers.Accept.Add(JsonMediaType);
-        string? accessToken = await _tokenProvider.GetAccessTokenAsync(cancellationToken).ConfigureAwait(false);
         if (accessToken is not null)
         {
             request.Headers.Authorization = new AuthenticationHeaderValue("Bearer", accessToken);

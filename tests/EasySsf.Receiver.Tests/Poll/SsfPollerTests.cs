@@ -291,6 +291,16 @@ public sealed class SsfPollerTests : IClassFixture<TestTransmitter>, IDisposable
     }
 
     [Fact]
+    public async Task RejectedAccessTokenIsNotSentAgainWhenThereIsNoOther()
+    {
+        SsfPoller unauthenticated = Poller(() => new Uri(_transmitter.PollUri), "configured-token");
+        int requests = _transmitter.Requests;
+        SsfPollException ex = await Assert.ThrowsAsync<SsfPollException>(() => unauthenticated.PollNowAsync());
+        Assert.Contains("401", ex.Message);
+        Assert.Equal(requests + 1, _transmitter.Requests);
+    }
+
+    [Fact]
     public async Task ReportsFailedPollRequest()
     {
         SsfPoller unauthenticated = Poller(() => new Uri(_transmitter.PollUri), "wrong-token");
