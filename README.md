@@ -172,7 +172,9 @@ registration, so `ExpectedAudience` is not needed.
 
 Several transmitters go under `EasySsf:Receiver:Transmitters:<name>`, each with the same settings;
 the one at `EasySsf:Receiver` is named `default`. SETs are verified by the transmitter that issued
-them, and each transmitter authenticates at the push endpoint with its own header. A customizer
+them, and each transmitter authenticates at the push endpoint with its own header. The events of a
+transmitter only take effect on the sessions and tokens of the issuers it is responsible for, see
+[Issuers a transmitter is responsible for](#issuers-a-transmitter-is-responsible-for). A customizer
 replaces or adds parts of any transmitter before it is built:
 
 ```csharp
@@ -219,6 +221,47 @@ The [database stores](#sharing-state-between-instances) share the revocations be
 application that keeps sessions server-side registers an `ISsfSessionTerminator` instead or in
 addition; the receiver then ends the sessions of the event's subject when the event arrives, with
 `SsfSubjectClaimsMatcher` deciding which sessions belong to the subject.
+
+#### Issuers a transmitter is responsible for
+
+The signature of a SET proves who sent it, not that the sender is responsible for the subject. A
+transmitter is therefore responsible for its own issuer, the `iss` of its SETs, and for the issuers
+listed in `SubjectIssuers`, nothing else. That matters as soon as a receiver has more than one
+transmitter, the identity providers of the tenants of an application for instance: the one of a
+tenant cannot revoke the tokens or end the sessions of the users of another, whatever subject its
+event names.
+
+- **Access tokens and cookies**: a revocation applies to the tokens of one issuer: the `iss` of the
+  event's `iss_sub` identifier, for a session the issuer of the user it belongs to, else the
+  transmitter. It is matched against the `iss` of the principal. An event that names an issuer the
+  transmitter is not responsible for is ignored with a warning.
+- **Server-side sessions**: an event that names another issuer is ignored as well, and the
+  `ISsfSessionTerminator` is given the issuers for the subjects that name none (an email address, a
+  session identifier). Implement `TerminateSessionsAsync(subject, issuers, cancellationToken)` and
+  pass the issuers to `SsfSubjectClaimsMatcher.Matches(..., issuers: issuers)`, which then only
+  matches claims whose `iss` is one of them. A terminator that implements only
+  `TerminateSessionsAsync(subject, cancellationToken)` keeps working and is protected against
+  subjects that name another issuer, but matches subjects without issuer across issuers.
+
+If the transmitter is not the issuer of the tokens, an SSF service next to the identity provider
+for instance, name the issuers it is responsible for besides its own and have the transmitter name
+the issuer in its events (an `iss_sub` identifier, or a session together with its user). **Its
+events are ignored otherwise.**
+
+```json
+{
+  "EasySsf": {
+    "Receiver": {
+      "TransmitterIssuer": "https://ssf.acme.example",
+      "SubjectIssuers": [ "https://login.acme.example" ]
+    }
+  }
+}
+```
+
+An identifier that names no issuer revokes no access tokens of such a transmitter: the revocation
+is recorded at the issuer of the transmitter, which none of the tokens carries. Your own handlers
+find the issuers in `eventContext.SubjectIssuers`, the one of the SET first.
 
 ### Sharing state between instances
 
@@ -291,6 +334,7 @@ it.
 | `TransmitterJwksUrl` | from metadata | Skips metadata discovery for the keys when set. |
 | `AllowInsecureHttp` | `false` | Accepts `http` for the transmitter issuer, the endpoints it publishes and the poll endpoint on any host, with a warning on startup. For development only. |
 | `ExpectedAudience` | | Every SET must contain it in `aud`. Without it, the audience of the stream the receiver registers or looks up, and SETs that arrive before the stream is known are left for redelivery (503). Without either the receiver refuses to start, unless `SetValidation:AllowAnyAudience` is set. |
+| `SubjectIssuers` | | Issuers the transmitter is responsible for besides its own: its events only take effect on the sessions and access tokens of users of these issuers, see [Issuers a transmitter is responsible for](#issuers-a-transmitter-is-responsible-for). To set when the transmitter is not the identity provider that issues the tokens. |
 | `DeliveryMethod` | `Push` | `Push` or `Poll`. |
 | `UnderstoodSubjectMembers` | `user, session, device, application, tenant, org_unit, group` | The members of a complex subject the application interprets; a SET with a member the transmitter declared critical that is not listed is rejected. |
 | `EventAliases:<alias>` | | Aliases for event type URIs, e.g. `"AcmeLogin": "https://events.acme.example/login"`, usable wherever an event type is named. |
@@ -503,7 +547,10 @@ For push delivery, register with `SsfStreamConfiguration.Push(endpointUrl, autho
 events, description)` and leave the poller out; `transmitter.PushAuthorizationHeader` is what
 the `SsfPushHandler` then expects. Several transmitters go into an `SsfTransmitters`, whose
 `Verifier` routes SETs by issuer and whose `PushAuthorizationHeader` looks the header up per
-transmitter. `SsfTransmitterFactory` in the hosting package builds all of this from an
+transmitter. A transmitter that is not the issuer of the tokens is told which issuers it is
+responsible for with `SsfTransmitterBuilder.SubjectIssuers`, and the processor learns them through
+`SsfSetProcessorOptions.SubjectIssuers = transmitters.SubjectIssuers`: without it a transmitter is
+responsible for its own issuer only. `SsfTransmitterFactory` in the hosting package builds all of this from an
 `SsfTransmitterOptions`, which is what `AddSsfReceiver()` does for every configured transmitter.
 
 ## Typed handlers

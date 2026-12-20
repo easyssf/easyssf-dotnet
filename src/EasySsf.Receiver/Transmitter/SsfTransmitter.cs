@@ -30,6 +30,15 @@ public sealed class SsfTransmitter
         Poller = builder.Poller;
         AutoStartPolling = builder.AutoStartPolling;
         PushAuthorizationHeader = string.IsNullOrWhiteSpace(builder.PushAuthorizationHeader) ? null : builder.PushAuthorizationHeader;
+        List<string> subjectIssuers = [Issuer];
+        foreach (string? issuer in builder.SubjectIssuers ?? [])
+        {
+            if (!string.IsNullOrWhiteSpace(issuer) && !subjectIssuers.Contains(issuer))
+            {
+                subjectIssuers.Add(issuer);
+            }
+        }
+        SubjectIssuers = subjectIssuers.AsReadOnly();
         if (StreamRegistrar is not null && Poller is not null)
         {
             // the first poll right after the stream is registered, not an interval later
@@ -80,6 +89,14 @@ public sealed class SsfTransmitter
     /// <see langword="null"/> if none is expected.
     /// </summary>
     public string? PushAuthorizationHeader { get; }
+
+    /// <summary>
+    /// The issuers the transmitter is responsible for: its own, first, and those it was given
+    /// besides. Its events take effect on the users, sessions and tokens of these issuers only. An
+    /// identity provider is responsible for its own users; a transmitter that is a service of its
+    /// own, next to the identity provider that issues the tokens, is given the issuer of that.
+    /// </summary>
+    public IReadOnlyList<string> SubjectIssuers { get; }
 
     /// <summary>
     /// Starts the background work: looking up or registering the stream, and polling.

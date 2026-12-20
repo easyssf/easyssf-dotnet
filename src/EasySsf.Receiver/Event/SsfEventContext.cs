@@ -15,10 +15,28 @@ public sealed class SsfEventContext
 
     private IReadOnlyCollection<string>? _eventTypes;
 
-    public SsfEventContext(SsfEventToken eventToken)
+    /// <param name="eventToken">the verified SET</param>
+    /// <param name="subjectIssuers">
+    /// the issuers the transmitter of the SET is responsible for besides its own, see
+    /// <see cref="SubjectIssuers"/>; none if <see langword="null"/>
+    /// </param>
+    public SsfEventContext(SsfEventToken eventToken, IEnumerable<string?>? subjectIssuers = null)
     {
         ArgumentNullException.ThrowIfNull(eventToken);
         EventToken = eventToken;
+        List<string> issuers = [];
+        if (!string.IsNullOrEmpty(eventToken.Iss))
+        {
+            issuers.Add(eventToken.Iss);
+        }
+        foreach (string? issuer in subjectIssuers ?? [])
+        {
+            if (!string.IsNullOrWhiteSpace(issuer) && !issuers.Contains(issuer))
+            {
+                issuers.Add(issuer);
+            }
+        }
+        SubjectIssuers = issuers.AsReadOnly();
     }
 
     /// <summary>
@@ -32,6 +50,16 @@ public sealed class SsfEventContext
     /// <see cref="ISsfEventHandler"/>).
     /// </summary>
     public string IdempotencyKey => EventToken.IdempotencyKey;
+
+    /// <summary>
+    /// The issuers the transmitter of the SET is responsible for: its own, the <c>iss</c> of the
+    /// SET, first, and those the receiver was told it may name subjects of. A handler acts on the
+    /// users, sessions and tokens of these issuers only, whatever the subject of the event names:
+    /// the signature of a SET proves who sent it, not that the sender is responsible for the
+    /// subject. With several transmitters, the identity providers of the tenants of an application
+    /// for instance, this keeps one from ending the sessions of the users of another.
+    /// </summary>
+    public IReadOnlyList<string> SubjectIssuers { get; }
 
     /// <summary>
     /// The event type URIs contained in the SET.

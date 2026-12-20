@@ -14,6 +14,11 @@ namespace EasySsf.Receiver.Revocation;
 /// user revokes all tokens of that user issued up to the time of the event. User event types (for
 /// example CAEP <c>credential-change</c>) revoke the user whether or not the event names a session.
 /// </para>
+/// <para>
+/// Tokens are revoked at the issuer the subject names, else at the transmitter, and only at an
+/// issuer the transmitter is responsible for (<see cref="SsfEventContext.SubjectIssuers"/>): an
+/// event whose subject names another issuer is ignored.
+/// </para>
 /// </summary>
 public sealed class SsfTokenRevocationEventHandler : ISsfEventHandler
 {
@@ -67,12 +72,20 @@ public sealed class SsfTokenRevocationEventHandler : ISsfEventHandler
         if (subject.SessionId is { } sessionId)
         {
             string issuer = subject.Session!.Issuer ?? IssuerOf(subject.User, transmitter);
+            if (!IsSubjectIssuer(eventContext, alias, issuer))
+            {
+                return;
+            }
             await _revocationStore.RevokeSessionAsync(issuer, sessionId, cancellationToken).ConfigureAwait(false);
             _logger.LogInformation("{Event}: revoked access tokens of session {SessionId} at {Issuer}", alias, sessionId, issuer);
         }
         else if (subject.Subject is { } userSubject)
         {
             string issuer = IssuerOf(subject.UserIdentifier, transmitter);
+            if (!IsSubjectIssuer(eventContext, alias, issuer))
+            {
+                return;
+            }
             await _revocationStore.RevokeSubjectAsync(issuer, userSubject, revokedAt, cancellationToken).ConfigureAwait(false);
             _logger.LogInformation("{Event}: revoked access tokens of subject {Subject} at {Issuer}", alias, userSubject, issuer);
         }
@@ -88,6 +101,22 @@ public sealed class SsfTokenRevocationEventHandler : ISsfEventHandler
             _logger.LogWarning("{Event} event of SET {Jti} has no subject that identifies a session or user by sid or sub, no tokens were revoked",
                 alias, eventContext.EventToken.Jti);
         }
+    }
+
+    /// <summary>
+    /// Whether the transmitter of the event may revoke tokens of the given issuer: its own, or one
+    /// it was given besides (<see cref="SsfEventContext.SubjectIssuers"/>). The signature of a SET
+    /// proves who sent it, not that the sender is responsible for the subject.
+    /// </summary>
+    private bool IsSubjectIssuer(SsfEventContext eventContext, string alias, string issuer)
+    {
+        if (eventContext.SubjectIssuers.Contains(issuer))
+        {
+            return true;
+        }
+        _logger.LogWarning("{Event} event of SET {Jti} names a subject of {Issuer}, which the transmitter {Transmitter}"
+            + " is not responsible for, no tokens were revoked", alias, eventContext.EventToken.Jti, issuer, eventContext.EventToken.Iss);
+        return false;
     }
 
     /// <summary>

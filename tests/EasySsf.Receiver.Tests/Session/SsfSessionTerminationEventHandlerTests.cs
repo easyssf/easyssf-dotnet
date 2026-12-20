@@ -14,12 +14,53 @@ public class SsfSessionTerminationEventHandlerTests
 {
     private readonly List<SsfSubject> _terminated = [];
 
+    private readonly List<IReadOnlyCollection<string>> _issuers = [];
+
     private readonly SsfSessionTerminationEventHandler _handler;
 
     public SsfSessionTerminationEventHandlerTests()
     {
-        _handler = new SsfSessionTerminationEventHandler(new RecordingTerminator(_terminated), ["CaepSessionRevoked"],
+        _handler = new SsfSessionTerminationEventHandler(new RecordingTerminator(_terminated, _issuers), ["CaepSessionRevoked"],
             ["CaepCredentialChange", "ScimProvDeactivate", "ScimProvDelete"]);
+    }
+
+    [Fact]
+    public async Task SubjectOfAnIssuerTheTransmitterIsNotResponsibleForTerminatesNothing()
+    {
+        await _handler.HandleAsync(Context(SsfEventTypes.CaepSessionRevoked, IssSub("https://other.example", "alice")));
+        await _handler.HandleAsync(Context(SsfEventTypes.CaepSessionRevoked, Complex(IssSub("https://other.example", "alice"), Opaque("session-1"))));
+        await _handler.HandleAsync(Context(SsfEventTypes.CaepCredentialChange, Complex(IssSub("https://other.example", "alice"), Opaque("session-1"))));
+        // a session of another issuer, whatever the issuer of its user
+        await _handler.HandleAsync(Context(SsfEventTypes.CaepSessionRevoked,
+            Complex(IssSub("https://idp.example", "alice"), IssSub("https://other.example", "session-1"))));
+        Assert.Empty(_terminated);
+    }
+
+    [Fact]
+    public async Task SessionsAreTerminatedWithinTheIssuersOfTheTransmitter()
+    {
+        await _handler.HandleAsync(Context(SsfEventTypes.CaepSessionRevoked, Email("alice@example.com")));
+        Assert.Equal(["https://idp.example"], Assert.Single(_issuers));
+    }
+
+    [Fact]
+    public async Task SubjectOfAFurtherIssuerOfTheTransmitterTerminatesItsSessions()
+    {
+        await _handler.HandleAsync(new SsfEventContext(Token(SsfEventTypes.CaepSessionRevoked, IssSub("https://other.example", "alice")),
+            ["https://other.example"]));
+        Assert.Single(_terminated);
+        Assert.Equal(["https://idp.example", "https://other.example"], Assert.Single(_issuers));
+    }
+
+    [Fact]
+    public async Task TerminatorThatDoesNotKnowIssuersIsStillCalled()
+    {
+        List<SsfSubject> terminated = [];
+        SsfSessionTerminationEventHandler handler = new(new IssuerUnawareTerminator(terminated), ["CaepSessionRevoked"], []);
+        await handler.HandleAsync(Context(SsfEventTypes.CaepSessionRevoked, IssSub("https://other.example", "alice")));
+        Assert.Empty(terminated);
+        await handler.HandleAsync(Context(SsfEventTypes.CaepSessionRevoked, IssSub("https://idp.example", "alice")));
+        Assert.Single(terminated);
     }
 
     [Fact]
@@ -58,13 +99,37 @@ public class SsfSessionTerminationEventHandlerTests
 
     private static SsfEventContext Context(string eventType, JsonObject? subjectId)
     {
-        List<KeyValuePair<string, JsonElement>> events = [new(eventType, SsfJson.EmptyObject)];
-        JsonElement? subject = (subjectId is not null) ? SsfJson.ToElement(subjectId) : null;
-        return new SsfEventContext(new SsfEventToken("jti-1", "https://idp.example", DateTimeOffset.Parse("2026-10-04T10:00:00Z"), null, events,
-            subject, null, SsfJson.EmptyObject));
+        return new SsfEventContext(Token(eventType, subjectId));
     }
 
-    private sealed class RecordingTerminator(List<SsfSubject> terminated) : ISsfSessionTerminator
+    private static SsfEventToken Token(string eventType, JsonObject? subjectId)
+    {
+        List<KeyValuePair<string, JsonElement>> events = [new(eventType, SsfJson.EmptyObject)];
+        JsonElement? subject = (subjectId is not null) ? SsfJson.ToElement(subjectId) : null;
+        return new SsfEventToken("jti-1", "https://idp.example", DateTimeOffset.Parse("2026-10-04T10:00:00Z"), null, events, subject, null,
+            SsfJson.EmptyObject);
+    }
+
+    private sealed class RecordingTerminator(List<SsfSubject> terminated, List<IReadOnlyCollection<string>> issuers) : ISsfSessionTerminator
+    {
+        public ValueTask<int> TerminateSessionsAsync(SsfSubject subject, CancellationToken cancellationToken = default)
+        {
+            throw new InvalidOperationException("sessions are terminated within the issuers of the transmitter");
+        }
+
+        public ValueTask<int> TerminateSessionsAsync(SsfSubject subject, IReadOnlyCollection<string> subjectIssuers,
+                CancellationToken cancellationToken = default)
+        {
+            terminated.Add(subject);
+            issuers.Add(subjectIssuers);
+            return ValueTask.FromResult(1);
+        }
+    }
+
+    /// <summary>
+    /// A terminator written before issuers were passed: it implements the one method only.
+    /// </summary>
+    private sealed class IssuerUnawareTerminator(List<SsfSubject> terminated) : ISsfSessionTerminator
     {
         public ValueTask<int> TerminateSessionsAsync(SsfSubject subject, CancellationToken cancellationToken = default)
         {

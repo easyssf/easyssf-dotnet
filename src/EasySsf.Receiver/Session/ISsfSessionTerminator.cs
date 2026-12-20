@@ -15,4 +15,26 @@ public interface ISsfSessionTerminator
     /// </summary>
     /// <returns>the number of terminated sessions</returns>
     ValueTask<int> TerminateSessionsAsync(SsfSubject subject, CancellationToken cancellationToken = default);
+
+    /// <summary>
+    /// Terminates the sessions that belong to the given subject among those of users of the given
+    /// issuers, the issuers the transmitter of the event is responsible for
+    /// (<c>SsfEventContext.SubjectIssuers</c>). This is what
+    /// <see cref="SsfSessionTerminationEventHandler"/> calls.
+    /// <para>
+    /// The default does not know the issuer of a session and terminates the sessions of the subject
+    /// whatever their issuer. Implement it where sessions of users of several issuers exist, of
+    /// several identity providers or tenants: a subject that names no issuer, an email address or a
+    /// session identifier for instance, otherwise ends the sessions of a user of another issuer as
+    /// well. <see cref="SsfSubjectClaimsMatcher"/> matches within issuers.
+    /// </para>
+    /// </summary>
+    /// <param name="subject">the subject of the event</param>
+    /// <param name="issuers">the issuers whose sessions may be terminated</param>
+    /// <param name="cancellationToken">cancels the termination</param>
+    /// <returns>the number of terminated sessions</returns>
+    ValueTask<int> TerminateSessionsAsync(SsfSubject subject, IReadOnlyCollection<string> issuers, CancellationToken cancellationToken = default)
+    {
+        return TerminateSessionsAsync(subject, cancellationToken);
+    }
 }

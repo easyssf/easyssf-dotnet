@@ -19,6 +19,43 @@ public class SsfSubjectClaimsMatcherTests
     };
 
     [Fact]
+    public void SubjectMatchesOnlyUsersAndSessionsOfTheGivenIssuers()
+    {
+        string[] other = ["https://other.example"];
+        Assert.False(Matches(Email("alice@example.com"), other));
+        Assert.False(Matches(Opaque("alice"), other));
+        Assert.False(Matches(new JsonObject { ["session"] = Opaque("session-1") }, other));
+        Assert.False(Matches(IssSub("https://idp.example", "alice"), other));
+        Assert.False(Matches(SsfSubjectIdentifiers.Scim("/Users/alice"), other));
+        Assert.False(Matches(Aliases([Email("alice@example.com"), IssSub("https://idp.example", "alice")]), other));
+        Assert.False(Matches(Email("alice@example.com"), []));
+        // claims that do not tell their issuer belong to none
+        Assert.False(SsfSubjectClaimsMatcher.Matches(SsfSubject.From(Email("alice@example.com")),
+            new Dictionary<string, string?> { ["email"] = "alice@example.com" }, issuers: ["https://idp.example"]));
+    }
+
+    [Fact]
+    public void SubjectMatchesWithinTheGivenIssuers()
+    {
+        string[] issuers = ["https://idp.example", "https://other.example"];
+        Assert.True(Matches(Email("alice@example.com"), issuers));
+        Assert.True(Matches(new JsonObject { ["session"] = Opaque("session-1") }, issuers));
+        Assert.True(Matches(IssSub("https://idp.example", "alice"), issuers));
+        // the issuer an identifier names still has to be the one of the claims
+        Assert.False(Matches(IssSub("https://other.example", "alice"), issuers));
+    }
+
+    [Fact]
+    public void PrincipalMatchesWithinTheGivenIssuers()
+    {
+        ClaimsPrincipal principal = new(new ClaimsIdentity(
+            [new Claim("iss", "https://idp.example"), new Claim("sub", "alice"), new Claim("email", "alice@example.com")], "test"));
+        SsfSubject subject = SsfSubject.From(Email("alice@example.com"));
+        Assert.True(SsfSubjectClaimsMatcher.Matches(subject, principal, issuers: ["https://idp.example"]));
+        Assert.False(SsfSubjectClaimsMatcher.Matches(subject, principal, issuers: ["https://other.example"]));
+    }
+
+    [Fact]
     public void SessionSubjectMatchesThatSessionOnly()
     {
         Assert.True(Matches(Complex(IssSub("https://idp.example", "alice"), Opaque("session-1"))));
@@ -189,5 +226,10 @@ public class SsfSubjectClaimsMatcherTests
     private static bool Matches(JsonObject subjectId)
     {
         return SsfSubjectClaimsMatcher.Matches(SsfSubject.From(subjectId), Claims);
+    }
+
+    private static bool Matches(JsonObject subjectId, string[] issuers)
+    {
+        return SsfSubjectClaimsMatcher.Matches(SsfSubject.From(subjectId), Claims, issuers: issuers);
     }
 }

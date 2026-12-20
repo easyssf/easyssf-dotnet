@@ -19,6 +19,36 @@ prereleases follow the Java development line (`0.7.0-alpha.N` alongside `0.7.0-S
 
 ### Security
 
+- The events of a transmitter only take effect on the sessions and access tokens of the issuers it
+  is responsible for: its own, the `iss` of its SETs, and the ones the receiver is told besides. The
+  signature of a SET proves who sent it, not that the sender is responsible for the subject, and
+  before a transmitter was trusted for every subject it named. Where an application has several
+  transmitters, the identity providers of its tenants for instance, the one of a tenant could end
+  the sessions and revoke the tokens of the users of another: with an `iss_sub` identifier that
+  names the other issuer, or, for sessions an `ISsfSessionTerminator` ends, with an identifier that
+  names none (`email`, `phone_number`, `opaque`, `scim`, a session without issuer). As in easyssf
+  for Java 0.9.0.
+  - `SsfSessionTerminationEventHandler` and `SsfTokenRevocationEventHandler` ignore an event whose
+    subject names an issuer the transmitter is not responsible for, with a warning.
+  - Subjects that name no issuer are matched within the issuers of the transmitter: the
+    `ISsfSessionTerminator` is given them, and `SsfSubjectClaimsMatcher.Matches` with `issuers`
+    only matches claims whose `iss` is one of them.
+  - **Changed behaviour:** a transmitter that is not the issuer of the tokens and sessions, an SSF
+    service next to the identity provider for instance, has to be given that issuer:
+    `EasySsf:Receiver:SubjectIssuers` (`EasySsf:Receiver:Transmitters:<name>:SubjectIssuers`),
+    `SsfTransmitterBuilder.SubjectIssuers` or `SsfSetProcessorOptions.SubjectIssuers`. Its events
+    were applied without before and are ignored otherwise.
+  - New API: `SsfEventContext.SubjectIssuers` and a constructor parameter for the further issuers,
+    `SsfSetProcessorOptions.SubjectIssuers`, `SsfTransmitter.SubjectIssuers`,
+    `SsfTransmitters.SubjectIssuers(issuer)`, the default interface method
+    `ISsfSessionTerminator.TerminateSessionsAsync(subject, issuers, cancellationToken)`, which
+    `SsfSessionTerminationEventHandler` calls now, and the parameter `issuers` of
+    `SsfSubjectClaimsMatcher.Matches`. An `ISsfSessionTerminator` that implements only
+    `TerminateSessionsAsync(subject, cancellationToken)` keeps working and is protected against
+    subjects that name another issuer, but still matches subjects without issuer across issuers; it
+    should implement the new method and pass the issuers to the matcher. The new optional
+    parameters are source compatible; code compiled against 0.8.0 has to be recompiled.
+
 - `EasySsf.Receiver` references `Microsoft.Bcl.Cryptography` 10.0.16 itself.
   `Microsoft.IdentityModel.Tokens` 8.25.0 asks for 10.0.2, which is affected by the .NET denial of
   service vulnerability [GHSA-jhxf-6qff-p2jg](https://github.com/advisories/GHSA-jhxf-6qff-p2jg);

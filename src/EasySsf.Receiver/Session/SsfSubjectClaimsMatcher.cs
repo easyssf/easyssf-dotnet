@@ -26,6 +26,12 @@ namespace EasySsf.Receiver.Session;
 /// with the <c>email</c> claim match ignoring case, all others exactly.
 /// </para>
 /// <para>
+/// Most identifiers name no issuer: an email address, a phone number, a session or opaque identifier
+/// and a SCIM resource match a user of any issuer. Where users of several issuers log in, pass the
+/// issuers the transmitter of the event is responsible for (<c>SsfEventContext.SubjectIssuers</c>):
+/// only claims with an <c>iss</c> among them match then.
+/// </para>
+/// <para>
 /// A <see cref="ClaimsPrincipal"/> is read by the JWT claim names and by the claim types ASP.NET Core
 /// maps them to (<c>sub</c> to <see cref="ClaimTypes.NameIdentifier"/>, <c>email</c> to
 /// <see cref="ClaimTypes.Email"/>, ...); the issuer falls back to the <see cref="Claim.Issuer"/> of
@@ -61,10 +67,12 @@ public static class SsfSubjectClaimsMatcher
     /// <param name="subject">the subject of the event</param>
     /// <param name="principal">the user or session</param>
     /// <param name="scimAttributeClaims">the attributes of a <c>scim</c> subject and the claim each is compared with, <see cref="DefaultScimAttributeClaims"/> if <see langword="null"/></param>
-    public static bool Matches(SsfSubject subject, ClaimsPrincipal principal, IReadOnlyDictionary<string, string>? scimAttributeClaims = null)
+    /// <param name="issuers">the issuers the transmitter of the event is responsible for: the subject only matches claims whose <c>iss</c> is one of them, so claims without an <c>iss</c> never match; <see langword="null"/> to match whatever the issuer</param>
+    public static bool Matches(SsfSubject subject, ClaimsPrincipal principal, IReadOnlyDictionary<string, string>? scimAttributeClaims = null,
+            IReadOnlyCollection<string>? issuers = null)
     {
         ArgumentNullException.ThrowIfNull(principal);
-        return Matches(subject, name => ClaimValue(principal, name), null, scimAttributeClaims);
+        return Matches(subject, name => ClaimValue(principal, name), null, scimAttributeClaims, issuers);
     }
 
     /// <summary>
@@ -74,11 +82,12 @@ public static class SsfSubjectClaimsMatcher
     /// <param name="claims">the claims of the user or session, by JWT claim name</param>
     /// <param name="name">the name of the user, compared with the subject of the event if the claims have no <c>sub</c>, may be <see langword="null"/></param>
     /// <param name="scimAttributeClaims">the attributes of a <c>scim</c> subject and the claim each is compared with, <see cref="DefaultScimAttributeClaims"/> if <see langword="null"/></param>
+    /// <param name="issuers">the issuers the transmitter of the event is responsible for: the subject only matches claims whose <c>iss</c> is one of them, so claims without an <c>iss</c> never match; <see langword="null"/> to match whatever the issuer</param>
     public static bool Matches(SsfSubject subject, IReadOnlyDictionary<string, string?> claims, string? name = null,
-            IReadOnlyDictionary<string, string>? scimAttributeClaims = null)
+            IReadOnlyDictionary<string, string>? scimAttributeClaims = null, IReadOnlyCollection<string>? issuers = null)
     {
         ArgumentNullException.ThrowIfNull(claims);
-        return Matches(subject, claimName => claims.GetValueOrDefault(claimName), name, scimAttributeClaims);
+        return Matches(subject, claimName => claims.GetValueOrDefault(claimName), name, scimAttributeClaims, issuers);
     }
 
     /// <summary>
@@ -88,12 +97,21 @@ public static class SsfSubjectClaimsMatcher
     /// <param name="claim">looks a claim up by its JWT name, <see langword="null"/> if absent</param>
     /// <param name="name">the name of the user, compared with the subject of the event if the claims have no <c>sub</c>, may be <see langword="null"/></param>
     /// <param name="scimAttributeClaims">the attributes of a <c>scim</c> subject (RFC 9967) and the claim each is compared with, for example <c>externalId</c> with <c>sub</c>; the subject matches if any pair does; <see cref="DefaultScimAttributeClaims"/> if <see langword="null"/></param>
+    /// <param name="issuers">the issuers the transmitter of the event is responsible for: the subject only matches claims whose <c>iss</c> is one of them, so claims without an <c>iss</c> never match; <see langword="null"/> to match whatever the issuer</param>
     public static bool Matches(SsfSubject subject, Func<string, string?> claim, string? name = null,
-            IReadOnlyDictionary<string, string>? scimAttributeClaims = null)
+            IReadOnlyDictionary<string, string>? scimAttributeClaims = null, IReadOnlyCollection<string>? issuers = null)
     {
         ArgumentNullException.ThrowIfNull(subject);
         ArgumentNullException.ThrowIfNull(claim);
         scimAttributeClaims ??= DefaultScimAttributeClaims;
+        if (issuers is not null)
+        {
+            string? claimsIssuer = claim("iss");
+            if (claimsIssuer is null || !issuers.Contains(claimsIssuer))
+            {
+                return false;
+            }
+        }
         string? sessionId = claim("sid");
         string? userSubject = claim("sub") ?? name;
         SsfSubjectIdentifier? session = subject.Session;
