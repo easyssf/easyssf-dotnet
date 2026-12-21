@@ -112,6 +112,19 @@ dotnet format --verify-no-changes               # formatting per .editorconfig
   a subject of another issuer. The signature of a SET proves who sent it, not that the sender is
   responsible for the subject. The issuer of a SET that was rejected is not verified either: it
   only becomes a metric tag or anything else that is kept if `ISsfSetVerifier.KnowsIssuer` says so.
+- **JSON from outside is parsed with `SsfJson.Parse`**, never with `JsonDocument.Parse`: it rejects
+  text that is not Unicode (an escaped surrogate without its pair, bytes that are not UTF-8), which
+  `System.Text.Json` only notices when the string is read, with an `InvalidOperationException`
+  wherever that is. What `SsfJson.Parse` returned can be read without that.
+- **A Java collection idiom is not its .NET look-alike.** `ConcurrentHashMap.values().removeIf`
+  removes the entry it tested; finding keys in a `ConcurrentDictionary` and removing them by key
+  removes whatever is there by then. Remove the entry that was seen
+  (`TryRemove(KeyValuePair)`), or hold a lock. A store that several threads write gets a test with
+  several threads.
+- **What a store cannot keep still has to be answered.** The database tables bound what they keep
+  (`JTI VARCHAR(255)`), SQLite does not enforce it and PostgreSQL does: a test of such a limit runs
+  on PostgreSQL (`EASYSSF_DATABASE_TESTS`), and a SET beyond the limit is rejected and reported, not
+  left to be delivered again.
 - **Secrets stay out of messages**: an exception message, a log line or a health detail never
   carries a response body of the transmitter as it is, a private key or an `Authorization` header;
   `SsfReceiverConfigurationException` takes `null` as the value of a setting that is a secret.

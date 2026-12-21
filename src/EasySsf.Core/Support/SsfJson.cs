@@ -1,4 +1,5 @@
 using System.Buffers;
+using System.Text;
 using System.Text.Json;
 using System.Text.Json.Nodes;
 
@@ -17,23 +18,81 @@ public static class SsfJson
     public static JsonElement EmptyObject { get; } = Parse("{}");
 
     /// <summary>
-    /// Parses a JSON document into an element that does not depend on the document.
+    /// Parses a JSON document into an element that does not depend on the document. Every string
+    /// and member name of the element can be read: a document with text that is not Unicode is not
+    /// parsed, see <see cref="Parse(ReadOnlyMemory{byte})"/>.
     /// </summary>
     /// <exception cref="JsonException">if the text is not valid JSON</exception>
     public static JsonElement Parse(string json)
     {
-        using JsonDocument document = JsonDocument.Parse(json);
-        return document.RootElement.Clone();
+        ArgumentNullException.ThrowIfNull(json);
+        return Parse(Encoding.UTF8.GetBytes(json));
     }
 
     /// <summary>
-    /// Parses a JSON document into an element that does not depend on the document.
+    /// Parses a JSON document into an element that does not depend on the document. Every string
+    /// and member name of the element can be read: a document with text that is not Unicode, an
+    /// escaped surrogate without its pair (RFC 8259, section 8.2) or bytes that are not UTF-8, is not
+    /// parsed. <see cref="JsonDocument"/> takes such a document and only fails when the string is
+    /// read, with an <see cref="InvalidOperationException"/> wherever that happens to be; what the
+    /// receiver parses comes from outside and is rejected here instead, as a document that is not
+    /// JSON.
     /// </summary>
     /// <exception cref="JsonException">if the text is not valid JSON</exception>
     public static JsonElement Parse(ReadOnlyMemory<byte> utf8Json)
     {
         using JsonDocument document = JsonDocument.Parse(utf8Json);
+        CheckText(utf8Json.Span);
         return document.RootElement.Clone();
+    }
+
+    /// <summary>
+    /// Reads every string and member name that is escaped or not ASCII once, which is where text
+    /// that is not Unicode shows.
+    /// </summary>
+    private static void CheckText(ReadOnlySpan<byte> utf8Json)
+    {
+        Utf8JsonReader reader = new(utf8Json);
+        char[]? buffer = null;
+        try
+        {
+            while (reader.Read())
+            {
+                if (reader.TokenType is not (JsonTokenType.String or JsonTokenType.PropertyName))
+                {
+                    continue;
+                }
+                ReadOnlySpan<byte> text = reader.ValueSpan;
+                if (!reader.ValueIsEscaped && Ascii.IsValid(text))
+                {
+                    continue;
+                }
+                // unescaped UTF-16 text is never longer than its UTF-8 bytes
+                if (buffer is null || buffer.Length < text.Length)
+                {
+                    if (buffer is not null)
+                    {
+                        ArrayPool<char>.Shared.Return(buffer);
+                    }
+                    buffer = ArrayPool<char>.Shared.Rent(text.Length);
+                }
+                try
+                {
+                    reader.CopyString(buffer);
+                }
+                catch (InvalidOperationException ex)
+                {
+                    throw new JsonException("The JSON document contains text that is not Unicode (RFC 8259, section 8.2)", ex);
+                }
+            }
+        }
+        finally
+        {
+            if (buffer is not null)
+            {
+                ArrayPool<char>.Shared.Return(buffer);
+            }
+        }
     }
 
     /// <summary>

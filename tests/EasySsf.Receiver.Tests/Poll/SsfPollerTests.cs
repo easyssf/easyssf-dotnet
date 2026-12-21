@@ -540,6 +540,43 @@ public sealed class SsfPollerTests : IClassFixture<TestTransmitter>, IDisposable
         Assert.Contains("value too long", poller.LastPollError);
     }
 
+    /// <summary>
+    /// A SET whose jti is longer than the stores keep is rejected, and the rejection has to reach
+    /// the transmitter although a store cannot keep it either: the database stores have a column of
+    /// 255 characters for the jti. Left unreported, the transmitter delivers the SET again for good.
+    /// </summary>
+    [Fact]
+    public async Task SetWithAJtiTheStoresCannotKeepIsReportedAndNotDeliveredAgain()
+    {
+        JsonObject claims = _transmitter.SetClaims("CaepSessionRevoked", Opaque("session-1"));
+        string oversized = new('j', 256);
+        claims["jti"] = oversized;
+        _transmitter.QueueSet(_transmitter.SignSet(claims));
+        string fine = Queue("session-2");
+        SsfPoller poller = Poller(() => new Uri(_transmitter.PollUri), TestTransmitter.DefaultAccessToken, options =>
+            options.AckStore = new FailingAckStore
+            {
+                // as a database with a column of 255 characters does
+                Record = ack =>
+                {
+                    if (ack.Jti.Length > 255)
+                    {
+                        throw new InvalidOperationException("value too long for type character varying(255)");
+                    }
+                },
+            });
+
+        await poller.PollNowAsync();
+
+        Assert.Equal([fine], _handled);
+        Assert.Equal([fine], _transmitter.AcknowledgedSets);
+        Assert.Equal("invalid_request", _transmitter.ReportedErrors[oversized]!["err"]!.GetValue<string>());
+        Assert.Equal(0, poller.PendingAckCount);
+        Assert.Null(poller.LastPollError);
+        // nothing is delivered again
+        Assert.Equal(0, await poller.PollNowAsync());
+    }
+
     [Fact]
     public async Task ReportsFailedPollRequest()
     {

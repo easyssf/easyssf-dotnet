@@ -96,13 +96,21 @@ public class InMemorySsfTokenRevocationStore : ISsfTokenRevocationStore
             return;
         }
         Volatile.Write(ref _nextCleanupTicks, (now + _cleanupInterval).UtcTicks);
-        foreach ((string Issuer, string Id) key in _sessionExpirations.Where(entry => entry.Value <= now).Select(entry => entry.Key).ToList())
+        // the entry as it was seen, not whatever is under its key by now: a session or subject that
+        // is revoked again meanwhile has a new revocation there, which stays
+        foreach (KeyValuePair<(string Issuer, string Id), DateTimeOffset> entry in _sessionExpirations)
         {
-            _sessionExpirations.TryRemove(key, out _);
+            if (entry.Value <= now)
+            {
+                _sessionExpirations.TryRemove(entry);
+            }
         }
-        foreach ((string Issuer, string Id) key in _subjectRevocations.Where(entry => entry.Value.ExpiresAt <= now).Select(entry => entry.Key).ToList())
+        foreach (KeyValuePair<(string Issuer, string Id), SubjectRevocation> entry in _subjectRevocations)
         {
-            _subjectRevocations.TryRemove(key, out _);
+            if (entry.Value.ExpiresAt <= now)
+            {
+                _subjectRevocations.TryRemove(entry);
+            }
         }
     }
 

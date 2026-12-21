@@ -137,6 +137,34 @@ public sealed class DbSharedReceiversTests
         Assert.Equal([jti], setup.Transmitter.AcknowledgedSets);
     }
 
+    /// <summary>
+    /// The acknowledgement table keeps the jti in a column of 255 characters, which PostgreSQL
+    /// enforces and SQLite does not. A SET with a longer one is rejected, and the rejection reaches
+    /// the transmitter all the same, so that the SET is not delivered again and again.
+    /// </summary>
+    [Theory]
+    [MemberData(nameof(TestDatabase.All), MemberType = typeof(TestDatabase))]
+    public async Task SetWithAJtiTheTableCannotKeepIsReportedAndNotDeliveredAgain(string database)
+    {
+        await using Setup setup = await Setup.CreateAsync(database);
+        Receiver receiver = setup.Receiver();
+        System.Text.Json.Nodes.JsonObject claims = setup.Transmitter.SetClaims("CaepSessionRevoked", SsfSubjectIdentifiers.Opaque("session-1"));
+        string oversized = new('j', 256);
+        claims["jti"] = oversized;
+        setup.Transmitter.QueueSet(setup.Transmitter.SignSet(claims));
+        string fine = setup.Queue("session-2");
+
+        await receiver.Poller.PollNowAsync();
+
+        Assert.Equal([fine], receiver.Handled);
+        Assert.Equal([fine], setup.Transmitter.AcknowledgedSets);
+        Assert.Equal("invalid_request", setup.Transmitter.ReportedErrors[oversized]!["err"]!.GetValue<string>());
+        Assert.Null(receiver.Poller.LastPollError);
+        Assert.Equal(0, await setup.AckStore.CountAsync(setup.Transmitter.Issuer));
+        // nothing is delivered again
+        Assert.Equal(0, await receiver.Poller.PollNowAsync());
+    }
+
     [Theory]
     [MemberData(nameof(TestDatabase.All), MemberType = typeof(TestDatabase))]
     public async Task SetHandledByAnInstanceThatDiedBeforeRecordingTheSuccessIsHandledAgainAfterTheLease(string database)

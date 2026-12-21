@@ -645,7 +645,9 @@ and the `TimeProvider`. By default a SET may be signed with `RS256`, `RS384`, `R
 `PS384`, `PS512`, `ES384` or `ES512` (`SsfSetVerifierOptions.DefaultAcceptedAlgorithms`), an ECDSA
 algorithm only with a key on its curve; a `jti` longer than 255 characters
 (`SsfSetVerifierOptions.MaxJtiLength`), which the database stores could not keep, is
-`invalid_request`. While the JWK Set cannot be fetched, a SET is never rejected for its key but left
+`invalid_request`, and the poller reports it to the transmitter from memory, so that it is not
+delivered again; so is a SET with text that is not Unicode, an escaped surrogate without its pair
+for instance, which `System.Text.Json` would only stumble over where the string is read. While the JWK Set cannot be fetched, a SET is never rejected for its key but left
 for a redelivery, and after two failed fetches in a row the next one waits for
 `JwkSetRetryInterval`, 5 seconds, so that an outage does not turn every SET into a request to the
 transmitter. For several transmitters, `IssuerRoutingSsfSetVerifier` picks the verifier by the
