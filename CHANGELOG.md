@@ -17,6 +17,26 @@ prereleases follow the Java development line (`0.7.0-alpha.N` alongside `0.7.0-S
 
 ## [Unreleased]
 
+## [0.9.0] - 2026-12-21
+
+A release for receivers with several transmitters, and for authorization servers that take no
+client secret, matching easyssf for Java 0.9.0. The events of a transmitter only take effect on the
+sessions and access tokens of the issuers it is responsible for: **a transmitter that is not the
+issuer of the tokens and sessions has to be given that issuer with `SubjectIssuers`, its events are
+ignored otherwise.** Every transmitter can have a push endpoint of its own. The receiver
+authenticates at the token endpoint with `private_key_jwt`, with a client assertion of its platform
+or with its TLS client certificate, and with a certificate credential as Microsoft Entra ID asks
+for it. SETs may be signed with more algorithms than `RS256` by default, and a poll response has to
+be one (RFC 8936, section 2.3). Most of Fixed comes from the code reviews of the Java receiver and
+from a review of this port: stopping, timeouts and acknowledgements of the poller, verification
+requests that were never answered, an `Authorization` header that could reach the log, and a
+revocation the in-memory store could lose.
+
+Not in this release, as .NET has no counterpart: the session terminator for Spring Session and the
+index of the HTTP session terminator of the Java Spring Boot starter. Java's fixes for the timeout
+of its HTTP client and for SETs rejected with `invalid_key` during an outage of the JWK Set needed
+none either; tests pin both.
+
 ### Security
 
 - The events of a transmitter only take effect on the sessions and access tokens of the issuers it
@@ -49,7 +69,14 @@ prereleases follow the Java development line (`0.7.0-alpha.N` alongside `0.7.0-S
     should implement the new method and pass the issuers to the matcher. The new optional
     parameters are source compatible; code compiled against 0.8.0 has to be recompiled.
 
-- `EasySsf.Receiver` references `Microsoft.Bcl.Cryptography` 10.0.16 itself.
+- `InMemorySsfTokenRevocationStore` could remove a revocation that had just been made. The removal
+  of expired revocations looked for the expired ones and then removed them by their key: a session
+  or subject that was revoked again in between lost its new revocation, and its tokens were
+  accepted again. It takes a revocation of the same session or subject at the moment its former one
+  is removed, after `Revocation:Ttl`; in versions before this one the removal ran with every
+  revocation, not once a minute. The entry is now only removed as it was seen. The database store
+  is not affected.
+- `EasySsf.Receiver` references `Microsoft.Bcl.Cryptography` 11.0.1 itself.
   `Microsoft.IdentityModel.Tokens` 8.25.0 asks for 10.0.2, which is affected by the .NET denial of
   service vulnerability [GHSA-jhxf-6qff-p2jg](https://github.com/advisories/GHSA-jhxf-6qff-p2jg);
   an application gets the fixed version with the package instead of an `NU1903` warning at restore.
@@ -226,13 +253,6 @@ prereleases follow the Java development line (`0.7.0-alpha.N` alongside `0.7.0-S
 
 ### Fixed
 
-- `InMemorySsfTokenRevocationStore` could remove a revocation that had just been made. The removal
-  of expired revocations looked for the expired ones and then removed them by their key: a session
-  or subject that was revoked again in between lost its new revocation, and its tokens were
-  accepted again. It takes a revocation of the same session or subject at the moment its former one
-  is removed, after `Revocation:Ttl`; in versions before this one the removal ran with every
-  revocation, not once a minute. The entry is now only removed as it was seen. The database store
-  is not affected.
 - A polled SET whose `jti` is longer than 255 characters was delivered again for good with the
   database stores on PostgreSQL or MySQL: the SET is rejected, but the report of the rejection could
   not be kept in the acknowledgement table, whose column for the `jti` has that length, so the
@@ -437,7 +457,8 @@ an in-process test transmitter. Six packages under the reserved prefix `EasySsf`
   conformance suite with push and poll delivery. Both are built with the solution and not
   published.
 
-[Unreleased]: https://github.com/easyssf/easyssf-dotnet/compare/v0.8.0...HEAD
+[Unreleased]: https://github.com/easyssf/easyssf-dotnet/compare/v0.9.0...HEAD
+[0.9.0]: https://github.com/easyssf/easyssf-dotnet/compare/v0.8.0...v0.9.0
 [0.8.0]: https://github.com/easyssf/easyssf-dotnet/compare/v0.7.0...v0.8.0
 [0.7.0]: https://github.com/easyssf/easyssf-dotnet/compare/v0.6.0...v0.7.0
 [0.6.0]: https://github.com/easyssf/easyssf-dotnet/compare/v0.6.0-alpha.1...v0.6.0
