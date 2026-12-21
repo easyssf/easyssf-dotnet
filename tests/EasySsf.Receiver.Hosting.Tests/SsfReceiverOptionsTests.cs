@@ -47,6 +47,7 @@ public class SsfReceiverOptionsTests
             ["EasySsf:Receiver:Stream:Description"] = "test",
             ["EasySsf:Receiver:Poll:Interval"] = "00:00:05",
             ["EasySsf:Receiver:Poll:LongPolling"] = "true",
+            ["EasySsf:Receiver:Poll:AllowEmptyResponse"] = "true",
             ["EasySsf:Receiver:Poll:RateLimit:FallbackBackoff"] = "00:01:00",
             ["EasySsf:Receiver:SetValidation:AcceptedAlgorithms:0"] = "RS256",
             ["EasySsf:Receiver:SetValidation:AcceptedAlgorithms:1"] = "ES256",
@@ -85,6 +86,8 @@ public class SsfReceiverOptionsTests
         Assert.Equal(["AcmeLogin"], options.Stream.EventsRequested);
         Assert.Equal(TimeSpan.FromSeconds(5), options.Poll.Interval);
         Assert.True(options.Poll.LongPolling);
+        Assert.True(options.Poll.AllowEmptyResponse);
+        Assert.False(options.Transmitters["okta"].Poll.AllowEmptyResponse);
         Assert.Equal(TimeSpan.FromMinutes(1), options.Poll.RateLimit.FallbackBackoff);
         Assert.Equal(["RS256", "ES256"], options.SetValidation.AcceptedAlgorithms);
         Assert.Equal(SubjectCompatibilityMode.Legacy, options.SetValidation.SubjectCompatibility);

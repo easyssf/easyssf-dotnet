@@ -85,6 +85,19 @@ prereleases follow the Java development line (`0.7.0-alpha.N` alongside `0.7.0-S
   the keys meanwhile for a redelivery without a request. Every SET made a request to the
   transmitter during an outage before. Java's fix for SETs rejected with `invalid_key` during such
   an outage needed no counterpart, .NET never took a failed fetch for a missing key; tests pin it.
+- A SET of a poll response that fails for another reason than the expected ones, a store that
+  throws for instance, no longer fails the poll: it is logged, left unacknowledged and shown by
+  `SsfPoller.LastPollError` (`pollError` in the health data, which stays `Unhealthy` for it), and
+  the SETs that came with it are processed. `SsfPoller.PollNowAsync()` no longer throws in that
+  case.
+- A poll response has to be one: a JSON object with a `sets` member that is a JSON object, empty if
+  there are no SETs (RFC 8936, section 2.3), see Fixed. An answer with status `200` and an empty
+  body, another document, no `sets` or a `sets` that is an array or a string fails the poll like a
+  failed request, where it was taken for "no SETs" before. For a transmitter that answers a poll
+  without SETs with an empty body or without `sets`, against the RFC, set
+  `EasySsf:Receiver:Poll:AllowEmptyResponse=true` (`SsfPollerOptions.AllowEmptyResponse`); the first
+  such answer is logged with a warning. A `sets` that is not a JSON object fails the poll in any
+  case.
 - A `401` from the stream management or poll endpoint is answered with a second request only when
   `ISsfTransmitterTokenProvider.GetAccessTokenAsync` returns another token after `Invalidate()`. A
   configured access token was sent twice before, to be refused twice.
@@ -130,6 +143,11 @@ prereleases follow the Java development line (`0.7.0-alpha.N` alongside `0.7.0-S
   `ClientSecret`. The certificate belongs to the `HttpClient`: with the hosting package, configure
   the primary handler of the named clients `SsfReceiverDefaults.HttpClientName` and
   `PollHttpClientName`, see the README.
+- `SsfPollerOptions.FlushTimeout`, 5 seconds by default: how long `SsfPoller.StopAsync` goes on
+  sending pending acknowledgements, and the most one of its requests waits for the response, see
+  Fixed. No setting of the hosting package.
+- `SsfTransmitterBuilder.Logger` and a logger parameter of `SsfTransmitters`, for the warning about
+  a part that failed to stop.
 - `private_key_jwt` with the certificate of the key, for an authorization server that knows the
   client by a certificate and finds it by its thumbprint, as Microsoft Entra ID does for its
   certificate credentials. Not in easyssf for Java.
@@ -160,6 +178,34 @@ prereleases follow the Java development line (`0.7.0-alpha.N` alongside `0.7.0-S
 
 ### Fixed
 
+- `SsfPoller.StopAsync()` no longer fails when the acknowledgement store does, a database that is
+  shutting down for instance: the flush of the pending acknowledgements is best effort, and the
+  first look at the store was outside of what catches its failures. `SsfTransmitter.StopAsync()` and
+  `SsfTransmitters.StopAsync()` stop every part and every transmitter whatever the one before did,
+  with a warning for one that failed; a poller that failed to stop kept its stream registration and
+  the transmitters after it running.
+- The requests `SsfPoller.StopAsync()` sends for the pending acknowledgements are given the rest of
+  its `FlushTimeout` as their timeout, for the response as a whole. They waited for the timeout of
+  the `HttpClient` before, so one request a transmitter did not answer held the shutdown up for as
+  long as that is: 45 seconds with the poll client of the hosting package and long polling.
+- A poll endpoint that answers with something else than a poll response no longer looks healthy. A
+  `200` with `{"sets": []}`, with `{}` or without a body counted as a poll that found no SETs: the
+  time of the last successful poll moved on, the health check stayed `Healthy` and the metrics
+  counted a success, while the transmitter delivered nothing. Such an answer now fails the poll with
+  a message that names RFC 8936, shows in `SsfPoller.LastPollError` and counts as a failure. The
+  acknowledgements the request carried stay pending and are sent again, as nothing tells that the
+  transmitter took them. See Changed for the setting that accepts an answer without `sets`.
+- `SsfPoller.StopAsync()` sends all pending acknowledgements, not only the first batch. A request
+  carries at most `MaxAckBatch` of them, 1000 by default, and the flush on stop made one request, so
+  with more pending the rest was lost with an in-memory store and the transmitter delivered those
+  SETs again. The poller now sends batch after batch, for `FlushTimeout` at most, and stops when a
+  request fails or leaves as many pending as before.
+- One SET a store failed on ended the poll without an acknowledgement, and as the transmitter
+  returned it with every poll, the SETs after it in the response were never handled.
+- With long polling, a SET that could not be handled (a failing handler, another instance at work
+  on it) made the poller send the next request at once, again and again, as the transmitter returns
+  such a SET immediately. The poller now waits the interval unless a SET was acknowledged or
+  reported.
 - `client_secret_basic` failed with a client id or secret that contains characters form-urlencoding
   changes (`+`, `%`, `/`, `:`, a space, ...) against servers that decode the credentials as RFC 6749
   requires, Keycloak among them.

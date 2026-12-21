@@ -486,6 +486,7 @@ public static class SsfTransmitterFactory
             InitialDelay = poll.InitialDelay,
             MaxEvents = poll.MaxEvents,
             LongPollingHold = poll.LongPolling ? poll.LongPollingHold : null,
+            AllowEmptyResponse = poll.AllowEmptyResponse,
             RateLimitFallback = poll.RateLimit.FallbackBackoff,
             MaxPause = poll.RateLimit.MaxBackoff,
             UriPolicy = UriPolicy(options),
@@ -557,6 +558,7 @@ public static class SsfTransmitterFactory
             AutoStartPolling = options.Poll.AutoStartup,
             PushAuthorizationHeader = options.Push.ExpectedAuthHeader,
             SubjectIssuers = options.SubjectIssuers,
+            Logger = loggerFactory?.CreateLogger<SsfTransmitter>(),
         };
     }
 

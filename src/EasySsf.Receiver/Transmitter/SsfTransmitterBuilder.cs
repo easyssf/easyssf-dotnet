@@ -2,6 +2,8 @@ using EasySsf.Receiver.Poll;
 using EasySsf.Receiver.Set;
 using EasySsf.Receiver.Stream;
 
+using Microsoft.Extensions.Logging;
+
 namespace EasySsf.Receiver.Transmitter;
 
 /// <summary>
@@ -86,6 +88,11 @@ public sealed class SsfTransmitterBuilder
     /// are ignored.
     /// </summary>
     public IEnumerable<string?>? SubjectIssuers { get; set; }
+
+    /// <summary>
+    /// Logs a part that failed to stop, nothing if <see langword="null"/>.
+    /// </summary>
+    public ILogger<SsfTransmitter>? Logger { get; set; }
 
     public SsfTransmitter Build()
     {

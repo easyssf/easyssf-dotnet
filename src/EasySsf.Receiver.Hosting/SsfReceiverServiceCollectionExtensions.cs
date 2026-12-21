@@ -164,7 +164,7 @@ public static class SsfReceiverServiceCollectionExtensions
             }
             try
             {
-                return new SsfTransmitters(transmitters);
+                return new SsfTransmitters(transmitters, loggerFactory.CreateLogger<SsfTransmitters>());
             }
             catch (ArgumentException ex)
             {

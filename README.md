@@ -86,7 +86,9 @@ behaviour; the two share their test suites, their database tables and their Keyc
 - **Polls** the transmitter (RFC 8936) with short or long polling, acknowledges handled SETs and
   reports invalid ones on the next request, keeps acknowledgements in an `ISsfPollAckStore` until
   a request carried them, backs off on `Retry-After`, and authenticates with the client
-  credentials grant, renewing the token ahead of its expiry and on a 401.
+  credentials grant, renewing the token ahead of its expiry and on a 401. An answer that is not a
+  poll response (RFC 8936, section 2.3) fails the poll instead of passing for "no SETs", and a SET
+  a store fails on does not keep the SETs that came with it from being handled.
 - **Authenticates at the token endpoint** with a client secret, with a JWT it signs
   (`private_key_jwt`), with a JWT of its platform such as the service account token of a Kubernetes
   pod, or with its TLS client certificate, see
@@ -439,6 +441,7 @@ it.
 | `Poll:MaxEvents` | `100` | SETs per request. |
 | `Poll:LongPolling` | `false` | Keep one request outstanding that the transmitter holds until SETs are available, instead of polling every `Interval`. |
 | `Poll:LongPollingHold` | `00:00:30` | How long the transmitter holds a long poll request, agreed with it; the request waits that long plus a margin. |
+| `Poll:AllowEmptyResponse` | `false` | Whether a poll response with an empty body or without the `sets` member counts as a response without SETs. RFC 8936, section 2.3 requires an empty `sets` object, so such an answer fails the poll by default; the first one accepted is logged with a warning. For a transmitter that does not follow the RFC there. A `sets` that is not a JSON object fails the poll in any case. |
 | `Poll:RateLimit:FallbackBackoff` | | Pause after a `429` without `Retry-After`; unset, the next poll comes at the regular interval. |
 | `Poll:RateLimit:MaxBackoff` | `00:05:00` | Longest pause a `Retry-After` header or the fallback can cause. |
 | `Metrics:Enabled` | `true` | Record `easyssf.receiver.*` meters with `System.Diagnostics.Metrics`. |
@@ -475,7 +478,9 @@ it.
 `services.AddHealthChecks().AddSsfReceiver()` adds the check `easyssf`. It reports from what the
 receiver already knows and never calls the transmitter: `Healthy` once the transmitter was reached
 (its metadata retrieved for push, the last poll succeeded for poll) and its stream, if looked up or
-managed, is registered; `Unhealthy` when the last poll failed or the stream cannot be used;
+managed, is registered; `Unhealthy` when the last poll failed, was not answered with a poll
+response or fetched a SET that could not be processed (`pollError` in the data), or the stream
+cannot be used;
 `Degraded` while there was no contact yet, which is how the application starts. The data of the
 result lists transmitter, delivery, metadata, stream, registration state, last polls and pending
 acknowledgements, under the transmitter's name when there are several.
@@ -649,6 +654,16 @@ ClientCredentialsSsfTransmitterTokenProvider certificateCredential =
 `SsfClientCredentialsOptions` holds the scopes, the algorithm and audience of a signed assertion and
 the expiry handling. A `401` from the transmitter is answered with a second request only when the
 token provider returns another token after `Invalidate()`.
+
+A poll response has to be one: a JSON object with a `sets` member that is a JSON object, empty if
+there are no SETs (RFC 8936, section 2.3). Anything else fails the poll like a failed request, and
+the acknowledgements the request carried stay pending; `SsfPollerOptions.AllowEmptyResponse` takes
+an empty body or a missing `sets` for "no SETs" where a transmitter answers that way. A SET that
+cannot be processed for a reason nobody expected, a store that throws for instance, does not fail
+the poll: it is logged, left unacknowledged and shown by `SsfPoller.LastPollError`.
+`StopAsync()` sends all pending acknowledgements, batch after batch, for
+`SsfPollerOptions.FlushTimeout` at most (5 seconds), which is also the most a request waits for its
+response, and stops every part of a transmitter whatever the one before did.
 
 The poller sends the access token only to a poll endpoint that passes `SsfPollerOptions.UriPolicy`,
 `https` or `http` on loopback addresses, whether the endpoint was configured or taken from the

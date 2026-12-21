@@ -3,6 +3,9 @@ using System.Collections.ObjectModel;
 using EasySsf.Receiver.Set;
 using EasySsf.Receiver.Stream;
 
+using Microsoft.Extensions.Logging;
+using Microsoft.Extensions.Logging.Abstractions;
+
 namespace EasySsf.Receiver.Transmitter;
 
 /// <summary>
@@ -15,9 +18,14 @@ public sealed class SsfTransmitters
 
     private readonly ReadOnlyDictionary<string, SsfTransmitter> _byIssuer;
 
-    public SsfTransmitters(IEnumerable<SsfTransmitter> transmitters)
+    private readonly ILogger _logger;
+
+    /// <param name="transmitters">the transmitters, each with a name and an issuer of its own</param>
+    /// <param name="logger">logs a transmitter that failed to stop, nothing if <see langword="null"/></param>
+    public SsfTransmitters(IEnumerable<SsfTransmitter> transmitters, ILogger<SsfTransmitters>? logger = null)
     {
         ArgumentNullException.ThrowIfNull(transmitters);
+        _logger = (ILogger?)logger ?? NullLogger.Instance;
         OrderedDictionary<string, SsfTransmitter> byName = new(StringComparer.Ordinal);
         OrderedDictionary<string, SsfTransmitter> byIssuer = new(StringComparer.Ordinal);
         OrderedDictionary<string, ISsfSetVerifier> verifiers = new(StringComparer.Ordinal);
@@ -135,13 +143,22 @@ public sealed class SsfTransmitters
     }
 
     /// <summary>
-    /// Stops the background work of every transmitter.
+    /// Stops the background work of every transmitter. A transmitter that fails to stop does not
+    /// keep the others from stopping.
     /// </summary>
+    /// <exception cref="OperationCanceledException">if the stop was cancelled</exception>
     public async Task StopAsync(CancellationToken cancellationToken = default)
     {
         foreach (SsfTransmitter transmitter in _byName.Values)
         {
-            await transmitter.StopAsync(cancellationToken).ConfigureAwait(false);
+            try
+            {
+                await transmitter.StopAsync(cancellationToken).ConfigureAwait(false);
+            }
+            catch (Exception ex) when (ex is not OperationCanceledException || !cancellationToken.IsCancellationRequested)
+            {
+                _logger.LogWarning("Could not stop the SSF transmitter {Transmitter}: {Reason}", transmitter, ex.Message);
+            }
         }
     }
 }
