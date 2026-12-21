@@ -461,7 +461,10 @@ public sealed class SsfPollerTests : IClassFixture<TestTransmitter>, IDisposable
             await poller.StopAsync();
             TimeSpan elapsed = System.Diagnostics.Stopwatch.GetElapsedTime(started);
             Assert.Equal(1, stalling.Requests);
-            Assert.InRange(elapsed, TimeSpan.FromMilliseconds(250), TimeSpan.FromSeconds(3));
+            // not before the flush had its time, less what a timer may fire early, and long before
+            // the client would give up on the request, which is 100 seconds. The upper bound is
+            // wide on purpose: a busy CI runner took 3 seconds where a laptop takes 0.3
+            Assert.InRange(elapsed, TimeSpan.FromMilliseconds(250), TimeSpan.FromSeconds(30));
             // not acknowledged: sent with the next poll
             Assert.Equal(1, await store.CountAsync(_transmitter.Issuer));
         }
