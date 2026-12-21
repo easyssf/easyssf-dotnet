@@ -130,6 +130,24 @@ prereleases follow the Java development line (`0.7.0-alpha.N` alongside `0.7.0-S
   `ClientSecret`. The certificate belongs to the `HttpClient`: with the hosting package, configure
   the primary handler of the named clients `SsfReceiverDefaults.HttpClientName` and
   `PollHttpClientName`, see the README.
+- `private_key_jwt` with the certificate of the key, for an authorization server that knows the
+  client by a certificate and finds it by its thumbprint, as Microsoft Entra ID does for its
+  certificate credentials. Not in easyssf for Java.
+  `ClientCredentialsSsfTransmitterTokenProvider.WithCertificateCredential` takes an
+  `X509Certificate2` with its private key, which need not be exportable, and sends what Entra ID
+  asks for: the header `x5t#S256` with the SHA-256 thumbprint of the certificate (RFC 7515, section
+  4.1.8) and `typ`, the claim `nbf`, and `PS256` as the algorithm of an RSA key unless another is
+  set. In the hosting package: `OAuth2:PrivateKeyJwt:Certificate`, the certificate of the
+  `PrivateKey` in PEM format, or `OAuth2:PrivateKeyJwt:CertificateStore:Thumbprint` (with
+  `StoreLocation`, `CurrentUser` by default, and `StoreName`, `My`) for a certificate with its key
+  in the certificate store of the operating system. Without a certificate the assertion is as
+  before.
+- `TestTlsIdentity` in `EasySsf.Testing` makes a key with a self-signed certificate for `localhost`
+  and `127.0.0.1`, `TestSigningKey.FromCertificate` the key of a certificate for the
+  `TestTransmitter`, and `TestTransmitter.LastClientAssertion` shows the assertion a client sent.
+  With them `TlsClientAuth` is tested over TLS from the token request to an acknowledged SET,
+  against an authorization server on Kestrel that binds the access token to the certificate
+  (RFC 8705, section 3).
 - `TestTransmitter` authenticates clients without a secret: `RequirePrivateKeyJwt(keys)` makes the
   token endpoint verify the assertion of `private_key_jwt` (signature, `iss`, `sub`, `aud`, `exp`,
   a `jti` it has not seen), `RequireClientAssertion(issuer, subject, keys)` one the platform issued

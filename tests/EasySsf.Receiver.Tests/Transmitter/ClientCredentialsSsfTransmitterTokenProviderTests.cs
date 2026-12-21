@@ -1,10 +1,12 @@
 using System.Buffers.Text;
 using System.Net;
 using System.Security.Cryptography;
+using System.Security.Cryptography.X509Certificates;
 using System.Text;
 using System.Text.Json;
 
 using EasySsf.Receiver.Transmitter;
+using EasySsf.Testing;
 
 namespace EasySsf.Receiver.Tests.Transmitter;
 
@@ -223,6 +225,68 @@ public sealed class ClientCredentialsSsfTransmitterTokenProviderTests : IDisposa
         using ClientCredentialsSsfTransmitterTokenProvider provider =
             ClientCredentialsSsfTransmitterTokenProvider.WithPrivateKeyJwt(_client, TokenUri, "receiver", ec, null, null, log);
         Assert.Contains("ES256", Assert.Single(log.Warnings));
+    }
+
+    [Fact]
+    public async Task CertificateCredentialCarriesTheThumbprintOfTheCertificate()
+    {
+        // what Microsoft Entra ID asks of a certificate credential: x5t#S256, typ, PS256, nbf
+        using TestTlsIdentity identity = TestTlsIdentity.Create("receiver");
+        using ClientCredentialsSsfTransmitterTokenProvider provider = ClientCredentialsSsfTransmitterTokenProvider.WithCertificateCredential(
+            _client, TokenUri, "receiver", identity.Certificate, null, new SsfClientCredentialsOptions { TimeProvider = _clock });
+        _http.Respond(HttpStatusCode.OK, TokenResponse(1));
+        Assert.Equal("t-1", await provider.GetAccessTokenAsync());
+        Dictionary<string, string> form = Form(_http.Requests[0].Body!);
+        Assert.Equal("receiver", form["client_id"]);
+        Assert.Equal("urn:ietf:params:oauth:client-assertion-type:jwt-bearer", form["client_assertion_type"]);
+        (JsonElement header, JsonElement claims, byte[] signingInput, byte[] signature) = Jws(form["client_assertion"]);
+        Assert.Equal("PS256", header.GetProperty("alg").GetString());
+        Assert.Equal("JWT", header.GetProperty("typ").GetString());
+        // RFC 7515, section 4.1.8: the SHA-256 digest of the DER encoding of the certificate
+        Assert.Equal(Base64Url.EncodeToString(SHA256.HashData(identity.Certificate.RawData)), header.GetProperty("x5t#S256").GetString());
+        Assert.False(header.TryGetProperty("kid", out _));
+        using RSA publicKey = identity.Certificate.GetRSAPublicKey()!;
+        Assert.True(publicKey.VerifyData(signingInput, signature, HashAlgorithmName.SHA256, RSASignaturePadding.Pss));
+        Assert.Equal("receiver", claims.GetProperty("iss").GetString());
+        Assert.Equal("receiver", claims.GetProperty("sub").GetString());
+        Assert.Equal(_clock.GetUtcNow().ToUnixTimeSeconds(), claims.GetProperty("nbf").GetInt64());
+        Assert.Equal(_clock.GetUtcNow().AddSeconds(60).ToUnixTimeSeconds(), claims.GetProperty("exp").GetInt64());
+    }
+
+    [Fact]
+    public async Task CertificateCredentialTakesAnotherAlgorithmAKeyIdAndAnEcKey()
+    {
+        using TestTlsIdentity rsa = TestTlsIdentity.Create("receiver");
+        using ClientCredentialsSsfTransmitterTokenProvider withRs256 = ClientCredentialsSsfTransmitterTokenProvider.WithCertificateCredential(
+            _client, TokenUri, "receiver", rsa.Certificate, "key-1", new SsfClientCredentialsOptions { ClientAssertionAlgorithm = "RS256" });
+        _http.Respond(HttpStatusCode.OK, TokenResponse(1));
+        await withRs256.GetAccessTokenAsync();
+        JsonElement header = Jws(Form(_http.Requests[0].Body!)["client_assertion"]).Header;
+        Assert.Equal("RS256", header.GetProperty("alg").GetString());
+        Assert.Equal("key-1", header.GetProperty("kid").GetString());
+
+        using TestTlsIdentity ec = TestTlsIdentity.CreateEc("receiver", "P-384");
+        using ClientCredentialsSsfTransmitterTokenProvider withEcKey =
+            ClientCredentialsSsfTransmitterTokenProvider.WithCertificateCredential(_client, TokenUri, "receiver", ec.Certificate);
+        _http.Respond(HttpStatusCode.OK, TokenResponse(2));
+        await withEcKey.GetAccessTokenAsync();
+        (header, _, byte[] signingInput, byte[] signature) = Jws(Form(_http.Requests[1].Body!)["client_assertion"]);
+        Assert.Equal("ES384", header.GetProperty("alg").GetString());
+        using ECDsa publicKey = ec.Certificate.GetECDsaPublicKey()!;
+        Assert.True(publicKey.VerifyData(signingInput, signature, HashAlgorithmName.SHA384, DSASignatureFormat.IeeeP1363FixedFieldConcatenation));
+    }
+
+    [Fact]
+    public void CertificateCredentialNeedsACertificateWithItsPrivateKey()
+    {
+        Assert.Throws<ArgumentNullException>(
+            () => ClientCredentialsSsfTransmitterTokenProvider.WithCertificateCredential(_client, TokenUri, "receiver", null!));
+        using TestTlsIdentity identity = TestTlsIdentity.Create("receiver");
+        using X509Certificate2 publicOnly = X509Certificate2.CreateFromPem(identity.CertificatePem);
+        Assert.Contains("no RSA or EC private key", Assert.Throws<ArgumentException>(
+            () => ClientCredentialsSsfTransmitterTokenProvider.WithCertificateCredential(_client, TokenUri, "receiver", publicOnly)).Message);
+        Assert.Contains("does not fit", Assert.Throws<ArgumentException>(() => ClientCredentialsSsfTransmitterTokenProvider.WithCertificateCredential(
+            _client, TokenUri, "receiver", identity.Certificate, null, new SsfClientCredentialsOptions { ClientAssertionAlgorithm = "ES256" })).Message);
     }
 
     [Fact]

@@ -21,8 +21,9 @@ public sealed class SsfClientCredentialsOptions
     /// The JWS algorithm of the client assertion of <c>private_key_jwt</c>, when the default for
     /// the key does not suit the authorization server: <c>RS256</c>, <c>RS384</c>, <c>RS512</c>,
     /// <c>PS256</c>, <c>PS384</c> or <c>PS512</c> for an RSA key. <see langword="null"/>, the
-    /// default, is <c>RS256</c> for an RSA key and <c>ES256</c>, <c>ES384</c> or <c>ES512</c> by the
-    /// curve of an EC key (RFC 7518, section 3.4), which takes no other.
+    /// default, is <c>RS256</c> for an RSA key, <c>PS256</c> for the RSA key of a certificate
+    /// credential, and <c>ES256</c>, <c>ES384</c> or <c>ES512</c> by the curve of an EC key (RFC
+    /// 7518, section 3.4), which takes no other.
     /// </summary>
     public string? ClientAssertionAlgorithm { get; set; }
 

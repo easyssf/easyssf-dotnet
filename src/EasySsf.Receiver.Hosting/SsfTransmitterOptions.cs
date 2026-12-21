@@ -152,9 +152,25 @@ public sealed class SsfPrivateKeyJwtOptions
 {
     /// <summary>
     /// Private key of this receiver to sign the JWT with, an RSA or EC key in PEM format: the path
-    /// of the file (<c>/etc/ssf/receiver.key</c>) or the PEM content itself.
+    /// of the file (<c>/etc/ssf/receiver.key</c>) or the PEM content itself. Not needed with a
+    /// certificate of the <see cref="CertificateStore"/>.
     /// </summary>
     public string? PrivateKey { get; set; }
+
+    /// <summary>
+    /// Certificate of the <see cref="PrivateKey"/> in PEM format, the path of the file or the PEM
+    /// content itself, for an authorization server that knows the client by a certificate and
+    /// finds it by its thumbprint, as Microsoft Entra ID does. The JWT then carries the SHA-256
+    /// thumbprint of the certificate as <c>x5t#S256</c>, <c>typ</c> and <c>nbf</c>, and an RSA key
+    /// signs with <c>PS256</c> unless another <see cref="Algorithm"/> is set.
+    /// </summary>
+    public string? Certificate { get; set; }
+
+    /// <summary>
+    /// The certificate with its private key in a certificate store of the operating system, instead
+    /// of <see cref="PrivateKey"/> and <see cref="Certificate"/>: the key need not be exportable.
+    /// </summary>
+    public SsfCertificateStoreOptions CertificateStore { get; } = new();
 
     /// <summary>
     /// Password of the private key, if it is encrypted.
@@ -168,8 +184,8 @@ public sealed class SsfPrivateKeyJwtOptions
     public string? KeyId { get; set; }
 
     /// <summary>
-    /// JWS algorithm of the JWT. When not set: <c>RS256</c> for an RSA key, <c>ES256</c>,
-    /// <c>ES384</c> or <c>ES512</c> by the curve of an EC key.
+    /// JWS algorithm of the JWT. When not set: <c>RS256</c> for an RSA key, <c>PS256</c> for the RSA
+    /// key of a certificate, <c>ES256</c>, <c>ES384</c> or <c>ES512</c> by the curve of an EC key.
     /// </summary>
     public string? Algorithm { get; set; }
 
@@ -178,6 +194,31 @@ public sealed class SsfPrivateKeyJwtOptions
     /// The token endpoint when not set.
     /// </summary>
     public string? Audience { get; set; }
+}
+
+/// <summary>
+/// A certificate with its private key in a certificate store of the operating system
+/// (<see cref="System.Security.Cryptography.X509Certificates.X509Store"/>): the certificate store of
+/// Windows, the keychain on macOS, the store of .NET in the home directory on Linux.
+/// </summary>
+public sealed class SsfCertificateStoreOptions
+{
+    /// <summary>
+    /// Thumbprint of the certificate, the SHA-1 hash in hexadecimal as the certificate store shows
+    /// it. The newest certificate with that thumbprint and a private key is used.
+    /// </summary>
+    public string? Thumbprint { get; set; }
+
+    /// <summary>
+    /// Whose store: <c>CurrentUser</c>, the default, or <c>LocalMachine</c>.
+    /// </summary>
+    public System.Security.Cryptography.X509Certificates.StoreLocation StoreLocation { get; set; }
+        = System.Security.Cryptography.X509Certificates.StoreLocation.CurrentUser;
+
+    /// <summary>
+    /// The store, <c>My</c> (the personal certificates) by default.
+    /// </summary>
+    public string StoreName { get; set; } = "My";
 }
 
 /// <summary>

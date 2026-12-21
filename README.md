@@ -201,7 +201,33 @@ A key of the curve P-256 signs with `ES256`, which is logged with a warning, as
 draft-jones-jose-update-alg-recommendations deprecates algorithms on 256-bit curves; prefer an RSA
 key of 3072 bits or more or the curve P-384. For `TlsClientAuth` the certificate belongs to the
 HTTP clients, which also call the transmitter, so that access tokens bound to the certificate
-(RFC 8705, section 3) work at the stream management and poll endpoints:
+(RFC 8705, section 3) work at the stream management and poll endpoints, see below.
+
+An authorization server that knows the client by a certificate and finds it by its thumbprint, as
+Microsoft Entra ID does for its certificate credentials, gets the certificate with `PrivateKeyJwt`:
+either `OAuth2:PrivateKeyJwt:Certificate` next to the `PrivateKey`, in PEM format, or
+`OAuth2:PrivateKeyJwt:CertificateStore:Thumbprint` for a certificate with its key in the
+certificate store of the operating system, whose key need not be exportable. The JWT then carries
+the SHA-256 thumbprint of the certificate as `x5t#S256` (RFC 7515, section 4.1.8), `typ` and `nbf`,
+and an RSA key signs with `PS256` unless `Algorithm` says otherwise:
+
+```json
+"OAuth2": {
+  "TokenUri": "https://login.microsoftonline.com/<tenant>/oauth2/v2.0/token",
+  "ClientId": "<application id>",
+  "Scopes": [ "api://<transmitter>/.default" ],
+  "ClientAuthenticationMethod": "PrivateKeyJwt",
+  "PrivateKeyJwt": { "CertificateStore": { "Thumbprint": "5f 3a ..." } }
+}
+```
+
+The certificate store is `CurrentUser\My` unless `CertificateStore:StoreLocation` (`LocalMachine`)
+and `CertificateStore:StoreName` say otherwise: the certificate store of Windows, the keychain on
+macOS, the store of .NET in the home directory on Linux. A workload on Azure without a certificate
+uses `ClientAssertion` instead, with the federated token file of its workload identity or an
+`ISsfClientAssertionProvider` that asks the managed identity.
+
+The client certificate of `TlsClientAuth` goes on the handlers of the two HTTP clients:
 
 ```csharp
 foreach (string name in new[] { SsfReceiverDefaults.HttpClientName, SsfReceiverDefaults.PollHttpClientName })
@@ -389,10 +415,14 @@ it.
 | `OAuth2:ClientId` / `ClientSecret` | | The secret for the methods `Basic` and `Post` only; the client id is optional with `ClientAssertion`. |
 | `OAuth2:Scopes` | | |
 | `OAuth2:ClientAuthenticationMethod` | `Basic` | `Basic`, `Post`, `PrivateKeyJwt`, `ClientAssertion` or `TlsClientAuth`, see [Authenticating at the token endpoint](#authenticating-at-the-token-endpoint). |
-| `OAuth2:PrivateKeyJwt:PrivateKey` | | With `PrivateKeyJwt`: the RSA or EC private key in PEM format (PKCS #8, PKCS #1 or SEC 1), the path of the file or the PEM content itself. |
+| `OAuth2:PrivateKeyJwt:PrivateKey` | | With `PrivateKeyJwt`: the RSA or EC private key in PEM format (PKCS #8, PKCS #1 or SEC 1), the path of the file or the PEM content itself. Not needed with `CertificateStore:Thumbprint`. |
+| `OAuth2:PrivateKeyJwt:Certificate` | | The certificate of the private key in PEM format, a path or the content, for an authorization server that finds the client by the thumbprint of its certificate (Microsoft Entra ID): the JWT then carries `x5t#S256`, `typ` and `nbf`. |
+| `OAuth2:PrivateKeyJwt:CertificateStore:Thumbprint` | | Instead of `PrivateKey` and `Certificate`: the SHA-1 thumbprint, as the store shows it, of a certificate with its private key in the certificate store of the operating system. |
+| `OAuth2:PrivateKeyJwt:CertificateStore:StoreLocation` | `CurrentUser` | `CurrentUser` or `LocalMachine`. |
+| `OAuth2:PrivateKeyJwt:CertificateStore:StoreName` | `My` | The store, the personal certificates by default. |
 | `OAuth2:PrivateKeyJwt:PrivateKeyPassword` | | Password of the private key, if it is encrypted. |
 | `OAuth2:PrivateKeyJwt:KeyId` | | `kid` of the JWT, by which the authorization server picks the key from the JWK Set of the client. None is sent when not set. |
-| `OAuth2:PrivateKeyJwt:Algorithm` | by the key | `RS256` for an RSA key, which also takes `RS384`, `RS512`, `PS256`, `PS384` and `PS512`; `ES256`, `ES384` or `ES512` by the curve of an EC key. |
+| `OAuth2:PrivateKeyJwt:Algorithm` | by the key | `RS256` for an RSA key, `PS256` for the RSA key of a certificate; an RSA key also takes `RS384`, `RS512`, `PS256`, `PS384` and `PS512`; `ES256`, `ES384` or `ES512` by the curve of an EC key. |
 | `OAuth2:PrivateKeyJwt:Audience` | the token endpoint | `aud` of the JWT, for an authorization server that expects its issuer there. |
 | `OAuth2:ClientAssertion:File` | | With `ClientAssertion`: the file that holds the JWT of the platform, read for every token request. Without it the `ISsfClientAssertionProvider` service of the application provides the JWT. |
 | `OAuth2:ExpirySafetyWindow` | `00:00:30` | How long before its expiry an access token is renewed, at most a quarter of its lifetime. |
@@ -611,6 +641,9 @@ ClientCredentialsSsfTransmitterTokenProvider federated = ClientCredentialsSsfTra
     http, tokenUri, clientId: null, new FileSsfClientAssertionProvider("/var/run/secrets/tokens/receiver"));
 ClientCredentialsSsfTransmitterTokenProvider mutualTls =
     ClientCredentialsSsfTransmitterTokenProvider.WithTlsClientAuthentication(httpWithClientCertificate, tokenUri, clientId);
+// for Microsoft Entra ID: the JWT names the certificate of the key by its thumbprint (x5t#S256)
+ClientCredentialsSsfTransmitterTokenProvider certificateCredential =
+    ClientCredentialsSsfTransmitterTokenProvider.WithCertificateCredential(http, tokenUri, clientId, certificateWithPrivateKey);
 ```
 
 `SsfClientCredentialsOptions` holds the scopes, the algorithm and audience of a signed assertion and
@@ -735,7 +768,10 @@ acknowledged, `transmitter.Streams` the streams it registered. `transmitter.Requ
 makes the token endpoint verify the assertion of `private_key_jwt` (signature, `iss`, `sub`, `aud`,
 `exp`, a `jti` it has not seen), `RequireClientAssertion(issuer, subject, key)` one the platform
 issued for the client, which `SignClientAssertion` makes, and `ClientAuthenticationFailures` tells
-why a client was refused. A test with several transmitters
+why a client was refused; `LastClientAssertion` is the assertion of the most recent token request.
+`TestTlsIdentity.Create("receiver")` makes a key with a self-signed certificate for `localhost`
+and `127.0.0.1`, for tests over TLS and with certificate credentials, and
+`TestSigningKey.FromCertificate` gives the transmitter the key of a certificate. A test with several transmitters
 gives each its own host with `TestTransmitter.WithMetadata(location, "okta.example")`.
 
 ## Examples

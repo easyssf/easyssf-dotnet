@@ -1,5 +1,6 @@
 using System.Buffers.Text;
 using System.Security.Cryptography;
+using System.Security.Cryptography.X509Certificates;
 using System.Text.Json.Nodes;
 
 namespace EasySsf.Testing;
@@ -74,6 +75,32 @@ public sealed class TestSigningKey : IDisposable
             _ => throw new ArgumentException("Not a curve of RFC 7518: " + curve, nameof(curve)),
         };
         return new TestSigningKey(keyId, null, ECDsa.Create(named), curve);
+    }
+
+    /// <summary>
+    /// The key of a certificate, for a transmitter that knows a client by its certificate: the
+    /// private key if the certificate has one, else the public key, which verifies only.
+    /// </summary>
+    /// <param name="certificate">a certificate with an RSA key or an elliptic curve key on P-256, P-384 or P-521</param>
+    /// <param name="keyId">the <c>kid</c> of the key</param>
+    public static TestSigningKey FromCertificate(X509Certificate2 certificate, string keyId)
+    {
+        ArgumentNullException.ThrowIfNull(certificate);
+        RSA? rsa = (certificate.HasPrivateKey ? certificate.GetRSAPrivateKey() : null) ?? certificate.GetRSAPublicKey();
+        if (rsa is not null)
+        {
+            return new TestSigningKey(keyId, rsa, null, null);
+        }
+        ECDsa ec = (certificate.HasPrivateKey ? certificate.GetECDsaPrivateKey() : null) ?? certificate.GetECDsaPublicKey()
+            ?? throw new ArgumentException("The certificate has neither an RSA nor an elliptic curve key", nameof(certificate));
+        string curve = ec.KeySize switch
+        {
+            256 => "P-256",
+            384 => "P-384",
+            521 => "P-521",
+            _ => throw new ArgumentException("Not a curve of RFC 7518: " + ec.KeySize + " bits", nameof(certificate)),
+        };
+        return new TestSigningKey(keyId, null, ec, curve);
     }
 
     /// <summary>
