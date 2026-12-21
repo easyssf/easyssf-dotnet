@@ -603,6 +603,44 @@ public sealed class SsfPollerTests : IClassFixture<TestTransmitter>, IDisposable
     }
 
     /// <summary>
+    /// A poll goes on fetching while the transmitter has more and the last response made progress.
+    /// When none of its SETs could be settled, the next request would return the same ones: the
+    /// poll ends there instead of asking up to a hundred times for nothing.
+    /// </summary>
+    [Fact]
+    public async Task PollDoesNotAskForMoreWhenNoSetOfAResponseCouldBeSettled()
+    {
+        // a SET that cannot be reported, and a SET a handler fails on: with one SET per request the
+        // transmitter returns the first again and again, and says that there is more
+        JsonObject claims = _transmitter.SetClaims("CaepSessionRevoked", Opaque("session-1"));
+        claims["jti"] = new string('j', 8 * 1024 + 1);
+        _transmitter.QueueSet(_transmitter.SignSet(claims));
+        Queue("session-2");
+        SsfPoller poller = Poller(() => new Uri(_transmitter.PollUri), TestTransmitter.DefaultAccessToken, options => options.MaxEvents = 1);
+        Assert.Equal(1, await poller.PollNowAsync());
+        Assert.Equal(1, _transmitter.PollRequests);
+        Assert.Empty(_handled);
+    }
+
+    [Fact]
+    public async Task PollDoesNotAskForMoreWhenTheHandlerFailsOnEverySetOfAResponse()
+    {
+        Queue("session-1");
+        Queue("session-2");
+        for (int i = 0; i < 1000; i++)
+        {
+            _failures.Enqueue(new InvalidOperationException("store is down"));
+        }
+        SsfPoller poller = Poller(() => new Uri(_transmitter.PollUri), TestTransmitter.DefaultAccessToken, options => options.MaxEvents = 1);
+        Assert.Equal(1, await poller.PollNowAsync());
+        Assert.Equal(1, _transmitter.PollRequests);
+        // the handler recovers: the backlog is fetched in one poll, request after request
+        _failures.Clear();
+        Assert.Equal(2, await poller.PollNowAsync());
+        Assert.Equal(2, _handled.Count);
+    }
+
+    /// <summary>
     /// A request carries at most <see cref="SsfPollerOptions.MaxAckBatch"/> acknowledgements and
     /// error reports, the reports kept in memory for a jti no store can keep included.
     /// </summary>

@@ -506,7 +506,9 @@ public sealed class SsfPoller : IDisposable
                 (int processed, int processedSettled) = await ProcessSetsAsync(key, response, failures, cancellationToken).ConfigureAwait(false);
                 fetched += processed;
                 settled += processedSettled;
-                moreAvailable = response.Member("moreAvailable") is { ValueKind: JsonValueKind.True } && processed > 0;
+                // more is only asked for after progress: SETs that were neither acknowledged nor
+                // reported come back with the next request, so that it would fetch the same ones
+                moreAvailable = response.Member("moreAvailable") is { ValueKind: JsonValueKind.True } && processedSettled > 0;
             }
             if (!hold && await GetPendingAckCountAsync(cancellationToken).ConfigureAwait(false) > 0)
             {
