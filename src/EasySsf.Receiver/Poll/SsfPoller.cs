@@ -591,21 +591,18 @@ public sealed class SsfPoller : IDisposable
             string message = $"The SET has the jti '{setJti}' but is listed under '{jti}'";
             _logger.LogWarning("Rejecting polled SET {Jti}: {Reason}", jti, message);
             _options.Metrics.SetReceived(_options.Transmitter, SsfDeliveryMethod.Poll, SsfSetOutcome.Invalid);
-            await RecordAsync(key, SsfPendingAck.Error(jti, SsfSetVerificationException.InvalidRequest, message), cancellationToken)
+            return await RecordAsync(key, SsfPendingAck.Error(jti, SsfSetVerificationException.InvalidRequest, message), cancellationToken)
                 .ConfigureAwait(false);
-            return true;
         }
         try
         {
             await _processor.ProcessAsync(encodedSet, SsfDeliveryMethod.Poll, cancellationToken).ConfigureAwait(false);
-            await RecordAsync(key, SsfPendingAck.Ack(jti), cancellationToken).ConfigureAwait(false);
-            return true;
+            return await RecordAsync(key, SsfPendingAck.Ack(jti), cancellationToken).ConfigureAwait(false);
         }
         catch (SsfSetVerificationException ex)
         {
             _logger.LogWarning("Rejecting polled SET {Jti}: {Reason}", jti, ex.Message);
-            await RecordAsync(key, SsfPendingAck.Error(jti, ex.ErrorCode, ex.Message), cancellationToken).ConfigureAwait(false);
-            return true;
+            return await RecordAsync(key, SsfPendingAck.Error(jti, ex.ErrorCode, ex.Message), cancellationToken).ConfigureAwait(false);
         }
         catch (SsfSetInProgressException ex)
         {
@@ -628,7 +625,12 @@ public sealed class SsfPoller : IDisposable
     /// reported is delivered again for good. Such a SET is never acknowledged, the verifier rejects
     /// it. After a restart the transmitter delivers it once more and it is reported then.
     /// </summary>
-    private async Task RecordAsync(string key, SsfPendingAck ack, CancellationToken cancellationToken)
+    /// <returns>
+    /// whether the transmitter will be told: <see langword="false"/> for a report that is not kept,
+    /// as its <c>jti</c> is longer still or too many such reports wait. That SET is not settled, the
+    /// transmitter delivers it again.
+    /// </returns>
+    private async Task<bool> RecordAsync(string key, SsfPendingAck ack, CancellationToken cancellationToken)
     {
         if (ack.Jti.Length > SsfSetVerifierOptions.MaxJtiLength)
         {
@@ -639,7 +641,7 @@ public sealed class SsfPoller : IDisposable
                     // a transmitter that is broken beyond that keeps its SETs
                     _logger.LogWarning("Not reporting the polled SET with a jti of {Length} characters to the transmitter:"
                         + " it is too long, or too many such SETs wait to be reported", ack.Jti.Length);
-                    return;
+                    return false;
                 }
                 _unstoredReports.RemoveAll(report => report.Jti == ack.Jti);
                 _unstoredReports.Add(ack);
@@ -650,6 +652,7 @@ public sealed class SsfPoller : IDisposable
             await _options.AckStore.RecordAsync(key, ack, cancellationToken).ConfigureAwait(false);
         }
         _pendingAckCount = await _options.AckStore.CountAsync(key, cancellationToken).ConfigureAwait(false) + UnstoredReportCount();
+        return true;
     }
 
     /// <summary>
@@ -667,12 +670,16 @@ public sealed class SsfPoller : IDisposable
             CancellationToken cancellationToken)
     {
         CheckEndpoint(endpoint);
-        IReadOnlyList<SsfPendingAck> pending = await _options.AckStore.PendingAsync(key, _options.MaxAckBatch, cancellationToken).ConfigureAwait(false);
+        // a request carries a batch at most, of both kinds. The reports kept in memory go first:
+        // they are the ones a restart loses
         List<SsfPendingAck> unstored;
         lock (_unstoredReports)
         {
-            unstored = [.. _unstoredReports];
+            unstored = _unstoredReports.Take(_options.MaxAckBatch).ToList();
         }
+        int room = _options.MaxAckBatch - unstored.Count;
+        IReadOnlyList<SsfPendingAck> pending = (room > 0)
+            ? await _options.AckStore.PendingAsync(key, room, cancellationToken).ConfigureAwait(false) : [];
         JsonArray acks = [];
         JsonObject errors = [];
         foreach (SsfPendingAck ack in pending.Concat(unstored))
