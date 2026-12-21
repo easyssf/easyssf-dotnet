@@ -301,6 +301,10 @@ prereleases follow the Java development line (`0.7.0-alpha.N` alongside `0.7.0-S
   on it) made the poller send the next request at once, again and again, as the transmitter returns
   such a SET immediately. The poller now waits the interval unless a SET was acknowledged or
   reported.
+- A poll whose response held only SETs that could not be handled asked for more all the same when
+  the transmitter said that there was more, up to 100 requests in a row that each returned the
+  same SETs. A poll now goes on fetching only after a response of which a SET was acknowledged or
+  reported.
 - `client_secret_basic` failed with a client id or secret that contains characters form-urlencoding
   changes (`+`, `%`, `/`, `:`, a space, ...) against servers that decode the credentials as RFC 6749
   requires, Keycloak among them.
