@@ -577,6 +577,64 @@ public sealed class SsfPollerTests : IClassFixture<TestTransmitter>, IDisposable
         Assert.Equal(0, await poller.PollNowAsync());
     }
 
+    /// <summary>
+    /// A SET the poller cannot even report, its jti is longer than what is kept in memory for a
+    /// transmitter that does not follow the rules, is not settled: the transmitter returns it at
+    /// once, so a long poll has to wait the interval before it asks again, as for a SET a handler
+    /// fails on.
+    /// </summary>
+    [Fact]
+    public async Task LongPollWaitsTheIntervalForASetThatCannotBeReported()
+    {
+        JsonObject claims = _transmitter.SetClaims("CaepSessionRevoked", Opaque("session-1"));
+        claims["jti"] = new string('j', 8 * 1024 + 1);
+        _transmitter.QueueSet(_transmitter.SignSet(claims));
+        SsfPoller poller = Poller(() => new Uri(_transmitter.PollUri), TestTransmitter.DefaultAccessToken, options =>
+        {
+            options.LongPollingHold = TimeSpan.FromSeconds(5);
+            options.Interval = TimeSpan.FromMinutes(5);
+        });
+        poller.Start();
+        await Eventually.UntilAsync(() => _transmitter.PollRequests >= 1);
+        await Eventually.DuringAsync(() => _transmitter.PollRequests == 1, TimeSpan.FromMilliseconds(500));
+        await poller.StopAsync();
+        Assert.Empty(_transmitter.ReportedErrors);
+        Assert.Equal(0, poller.PendingAckCount);
+    }
+
+    /// <summary>
+    /// A request carries at most <see cref="SsfPollerOptions.MaxAckBatch"/> acknowledgements and
+    /// error reports, the reports kept in memory for a jti no store can keep included.
+    /// </summary>
+    [Fact]
+    public async Task ReportsKeptInMemoryCountForTheAckBatch()
+    {
+        JsonObject claims = _transmitter.SetClaims("CaepSessionRevoked", Opaque("session-1"));
+        string oversized = new('j', 256);
+        claims["jti"] = oversized;
+        _transmitter.QueueSet(_transmitter.SignSet(claims));
+        string fine = Queue("session-2");
+        SsfPoller poller = Poller(() => new Uri(_transmitter.PollUri), TestTransmitter.DefaultAccessToken, options => options.MaxAckBatch = 1);
+
+        // the poll, and the one request that acknowledges right away
+        await poller.PollNowAsync();
+        Assert.Equal(1, Sent(_transmitter.LastPollRequest));
+        Assert.Equal(1, poller.PendingAckCount);
+        Assert.Equal(1, _transmitter.AcknowledgedSets.Count + _transmitter.ReportedErrors.Count);
+
+        // the rest with the next poll
+        await poller.PollNowAsync();
+        Assert.Equal(1, Sent(_transmitter.LastPollRequest));
+        Assert.Equal(0, poller.PendingAckCount);
+        Assert.Equal([fine], _transmitter.AcknowledgedSets);
+        Assert.Equal([oversized], _transmitter.ReportedErrors.Keys);
+
+        static int Sent(JsonObject request)
+        {
+            return ((request["ack"] as JsonArray)?.Count ?? 0) + ((request["setErrs"] as JsonObject)?.Count ?? 0);
+        }
+    }
+
     [Fact]
     public async Task ReportsFailedPollRequest()
     {

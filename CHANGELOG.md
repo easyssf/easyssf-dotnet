@@ -236,9 +236,11 @@ prereleases follow the Java development line (`0.7.0-alpha.N` alongside `0.7.0-S
 - A polled SET whose `jti` is longer than 255 characters was delivered again for good with the
   database stores on PostgreSQL or MySQL: the SET is rejected, but the report of the rejection could
   not be kept in the acknowledgement table, whose column for the `jti` has that length, so the
-  transmitter was never told. `SsfPoller` now keeps such a report in memory until the next request
-  carried it, whatever the acknowledgement store, for at most 100 SETs and a `jti` of up to 8192
-  characters. SQLite does not enforce the length of a column and was not affected.
+  transmitter was never told. `SsfPoller` now keeps such a report in memory until a request carried
+  it, whatever the acknowledgement store, for at most 100 SETs and a `jti` of up to 8192
+  characters; these reports count for `MaxAckBatch` like the others. A SET beyond those bounds is
+  not reported and not settled: it is logged with a warning, and a long poll waits the interval
+  before it asks for it again. SQLite does not enforce the length of a column and was not affected.
 - JSON text that is not Unicode, an escaped surrogate without its pair such as `"\uD800"` or bytes
   that are not UTF-8, is rejected where it is parsed. `System.Text.Json` takes such a document and
   only fails when the string is read: a pushed SET with such an `iss` was answered with `500`
