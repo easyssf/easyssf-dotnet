@@ -28,10 +28,10 @@ order:
 | Project | Holds | Depends on |
 |---|---|---|
 | `src/EasySsf.Core` | The vocabulary: SETs, subjects, event types, the typed CAEP, RISC and SCIM events, stream configuration, transmitter metadata, as immutable records over `JsonElement` | BCL only |
-| `src/EasySsf.Testing` | `TestTransmitter`, an in-process transmitter that signs SETs, serves its JWK Set and metadata, issues tokens and emulates stream management and polling through an `HttpMessageHandler` | Core |
+| `src/EasySsf.Testing` | `TestTransmitter`, an in-process transmitter that signs SETs, serves its JWK Set and metadata, issues tokens (to a client with a secret, a signed assertion or an assertion of its platform) and emulates stream management and polling through an `HttpMessageHandler`; `TestSigningKey` and `TestTlsIdentity` for keys and self-signed certificates | Core |
 | `src/EasySsf.Receiver` | The receiver without a framework: verification, de-duplication, push and poll, stream management, transmitter assembly, handlers (generic and per event family), the revocation store and session termination, metrics | Core, `Microsoft.IdentityModel.JsonWebTokens`, `Microsoft.Extensions.Logging.Abstractions` |
 | `src/EasySsf.Receiver.Hosting` | Options bound from `EasySsf:Receiver`, `AddSsfReceiver()`, `SsfTransmitterFactory`, options validation, the hosted service and the health check | Receiver, `Microsoft.Extensions.Hosting.Abstractions`, `.Http`, `.Options.ConfigurationExtensions`, `.Diagnostics.HealthChecks` |
-| `src/EasySsf.Receiver.AspNetCore` | `MapSsfPush()`, the push endpoint; `AddSsfTokenRevocation()` and `AddSsfSessionRevocation()`, the JwtBearer and cookie hooks | Hosting, `Microsoft.AspNetCore.App`, `Microsoft.AspNetCore.Authentication.JwtBearer` |
+| `src/EasySsf.Receiver.AspNetCore` | `MapSsfPush()`, the push endpoints, shared and per transmitter; `AddSsfTokenRevocation()` and `AddSsfSessionRevocation()`, the JwtBearer and cookie hooks | Hosting, `Microsoft.AspNetCore.App`, `Microsoft.AspNetCore.Authentication.JwtBearer` |
 | `src/EasySsf.Receiver.Data` | The database stores (processed SETs, revocations, poll acknowledgements) in plain SQL over `ISsfDbOperations`, `DbSsfSchema` with the SQL and migrations, `AddDatabaseStores()`, the cleanup hosted service | Hosting, `System.Data.Common` |
 | `src/EasySsf.Testing.Conformance` | The conformance harness: the suite in Testcontainers, its API client, the receiver plans, the scenarios a receiver plays (`ConformanceRun`), the expected outcome per module and `ConformancePlanRunner` | Receiver, Testcontainers |
 | `tests/EasySsf.Conformance.Receiver` | The receiver under test for the suite, an ASP.NET Core application (`CtsApplication`) with the `/cts/*` control endpoints and `/ssf/push`; also runs by hand against a local suite | Testing.Conformance, ASP.NET Core |
@@ -77,7 +77,8 @@ dotnet format --verify-no-changes               # formatting per .editorconfig
 - The conformance plans (`tests/EasySsf.Conformance.Tests`, the four `...ReceiverConformanceTests`
   classes) are `[ConformanceTheory]`s, skipped unless `EASYSSF_CONFORMANCE_TESTS` is set; with it,
   the suite starts in Docker at `https://localhost:18443` and the modules of a plan are discovered
-  from it when the tests are collected. Minutes per plan: run only the plan that covers the behaviour
+  from it when the tests are collected. Minutes per plan, and more than the ten minutes of a single
+  command for all four: run only the plan that covers the behaviour
   you changed (`--filter "FullyQualifiedName~CaepInterop10PushReceiverConformanceTests"`) and report
   the suite's result, not only the xUnit outcome. The suite images are named in one place,
   `ConformanceSettings`, pinned by digest; a module that fails prints the suite's failures and
@@ -106,6 +107,19 @@ dotnet format --verify-no-changes               # formatting per .editorconfig
   `PrepareTableAsync` adds it where it may create tables; `MigrationScriptsLeadToTheCurrentSchema`
   checks that the scripts end at the current schema. `DbSharedReceiversTests` is the place for
   multi-instance scenarios (two pollers, one database).
+- **A transmitter speaks for its own issuer only**, and for the `SubjectIssuers` it is given: a
+  handler that acts on users, sessions or tokens checks `SsfEventContext.SubjectIssuers` and ignores
+  a subject of another issuer. The signature of a SET proves who sent it, not that the sender is
+  responsible for the subject. The issuer of a SET that was rejected is not verified either: it
+  only becomes a metric tag or anything else that is kept if `ISsfSetVerifier.KnowsIssuer` says so.
+- **Secrets stay out of messages**: an exception message, a log line or a health detail never
+  carries a response body of the transmitter as it is, a private key or an `Authorization` header;
+  `SsfReceiverConfigurationException` takes `null` as the value of a setting that is a secret.
+- **The `TestTransmitter` sees no TLS handshake**, it is an `HttpMessageHandler`. What needs one, the
+  client certificate of `TlsClientAuth`, is tested with Kestrel in front of it
+  (`MutualTlsClientAuthenticationTests`). A test that writes to the certificate store of the
+  operating system returns early on macOS, where that is the keychain of the user; it runs on Linux
+  and Windows in CI.
 - **Authentication hooks are options extensions** (`UseSsfTokenRevocation()` on `JwtBearerOptions`,
   `UseSsfSessionRevocation()` on `CookieAuthenticationOptions`) that chain the existing event
   handler, plus `AddSsf...()` service extensions that apply them with `PostConfigure` so the

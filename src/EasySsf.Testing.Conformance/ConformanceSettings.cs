@@ -39,15 +39,16 @@ public static class ConformanceSettings
     public const string ReceiverPushUrlVariable = "CTS_RECEIVER_PUSH_URL";
 
     /// <summary>
-    /// The suite release the default images are, for messages: <c>release-v5.3.2</c> (2026-10-09),
-    /// the first release with the SSF receiver test fixes made since <c>release-v5.3.1</c>. The
-    /// images are pinned by digest here, the single place to change them.
+    /// The suite release the default images are, for messages: <c>release-v5.3.5</c> (2026-11-24).
+    /// Its SSF receiver tests are those of <c>release-v5.3.2</c>, the first release with the fixes
+    /// made since <c>release-v5.3.1</c>; not older than that. The images are pinned by digest here,
+    /// the single place to change them.
     /// </summary>
-    public const string DefaultSuiteVersion = "release-v5.3.2";
+    public const string DefaultSuiteVersion = "release-v5.3.5";
 
-    public const string DefaultSuiteImage = "registry.gitlab.com/openid/conformance-suite@sha256:c795df1b151e0c2f2e40f17a2470991cc38bc91628449e9bb090e2372fe8b822";
+    public const string DefaultSuiteImage = "registry.gitlab.com/openid/conformance-suite@sha256:576ad9d6ea4230a6d58623a03c17c74e2ae1438cceec252f8721daa53a705961";
 
-    public const string DefaultSuiteNginxImage = "registry.gitlab.com/openid/conformance-suite/nginx@sha256:607458218abb58204201e4d283af90177d6b542535a99a21041d399a1505a6a0";
+    public const string DefaultSuiteNginxImage = "registry.gitlab.com/openid/conformance-suite/nginx@sha256:fd5ae05bf2a8f246f600b16a198dd670051bbad44f0b59d903da6e294e02707d";
 
     /// <summary>
     /// The suite's own compose file runs MongoDB 6.0.13, as the suite does in production. For the

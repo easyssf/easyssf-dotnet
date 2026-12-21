@@ -115,6 +115,13 @@ prereleases follow the Java development line (`0.7.0-alpha.N` alongside `0.7.0-S
   `EasySsf:Receiver:Poll:AllowEmptyResponse=true` (`SsfPollerOptions.AllowEmptyResponse`); the first
   such answer is logged with a warning. A `sets` that is not a JSON object fails the poll in any
   case.
+- The README has a section "Sizing": what limits a receiver under load and which settings change
+  those limits, from the throughput of SETs and what a slow handler does to push and poll to the
+  memory of the in-memory stores, the cost per request of the revocation check and several
+  instances.
+- The conformance tests run `release-v5.3.5` of the OpenID conformance suite (was `release-v5.3.2`),
+  pinned by digest in `ConformanceSettings` of `EasySsf.Testing.Conformance`. The SSF receiver tests
+  of the suite did not change between the two releases.
 - A `401` from the stream management or poll endpoint is answered with a second request only when
   `ISsfTransmitterTokenProvider.GetAccessTokenAsync` returns another token after `Invalidate()`. A
   configured access token was sent twice before, to be refused twice.
