@@ -1,3 +1,4 @@
+using System.Net;
 using System.Text.Json.Nodes;
 
 using EasySsf.Core;
@@ -126,6 +127,68 @@ public sealed class SsfStreamManagementTests : IClassFixture<TestTransmitter>, I
 
         await _streamClient.DeleteStreamAsync(created.StreamId!);
         Assert.Empty(await _streamClient.GetStreamsAsync());
+    }
+
+    [Fact]
+    public async Task FailedCallDoesNotReportTheBodyOfTheTransmitterAsItIs()
+    {
+        // a transmitter that echoes the rejected stream configuration: the message of the exception
+        // is logged and shown by the health check
+        string echo = "{\"err\":\"invalid_delivery\",\"description\":\"cannot push with 'Bearer top-secret'\","
+            + "\"request\":{\"delivery\":{\"authorization_header\":\"Bearer top-secret\"}}}";
+        ScriptedHttpMessageHandler scripted = new ScriptedHttpMessageHandler()
+            .Respond(HttpStatusCode.BadRequest, echo)
+            .Respond(HttpStatusCode.InternalServerError, "<html>Bearer top-secret</html>")
+            .Respond(HttpStatusCode.BadRequest, "{\"error\":\"invalid_request\",\"error_description\":\"" + new string('x', 400) + "\"}")
+            .Respond(HttpStatusCode.BadRequest, "[\"Bearer top-secret\"]");
+        using HttpClient scriptedHttp = new(scripted);
+        using SsfTransmitterMetadataResolver metadataResolver = new(_transmitter.Issuer, null, _http);
+        SsfStreamClient client = new(scriptedHttp, SsfTransmitterTokenProviders.Fixed("token"), metadataResolver);
+        SsfStreamConfiguration stream = SsfStreamConfiguration.Push(PushEndpoint, "Bearer top-secret", ["CaepSessionRevoked"], null);
+
+        SsfStreamException ex = await Assert.ThrowsAsync<SsfStreamException>(() => client.CreateStreamAsync(stream));
+        Assert.Equal(400, ex.StatusCode);
+        Assert.DoesNotContain("top-secret", ex.Message);
+        Assert.Contains("failed with status 400: invalid_delivery, cannot push with '***'", ex.Message);
+        ex = await Assert.ThrowsAsync<SsfStreamException>(() => client.CreateStreamAsync(stream));
+        Assert.DoesNotContain("top-secret", ex.Message);
+        Assert.EndsWith("status 500", ex.Message);
+        // a long description is cut, a document that is no object says nothing
+        ex = await Assert.ThrowsAsync<SsfStreamException>(() => client.CreateStreamAsync(stream));
+        Assert.EndsWith("xxx...", ex.Message);
+        Assert.True(ex.Message.Length < 500);
+        ex = await Assert.ThrowsAsync<SsfStreamException>(() => client.CreateStreamAsync(stream));
+        Assert.EndsWith("status 400", ex.Message);
+    }
+
+    [Fact]
+    public async Task RegistrarSendsAChangedAuthorizationHeaderToTheExistingStream()
+    {
+        // the transmitter does not return the header, so the receiver cannot tell whether the one it
+        // expects now is the one the transmitter sends
+        string streamId = (await Registrar(SsfStreamConfiguration.Push(PushEndpoint, "Bearer old", ["CaepSessionRevoked"], null))
+            .RegisterAsync()).StreamId!;
+        Assert.Equal("Bearer old", _transmitter.PushAuthorizationHeader(streamId));
+
+        SsfStreamConfiguration stream = await Registrar(SsfStreamConfiguration.Push(PushEndpoint, "Bearer new", ["CaepSessionRevoked"], null))
+            .RegisterAsync();
+
+        Assert.Equal(streamId, stream.StreamId);
+        Assert.Equal("Bearer new", _transmitter.PushAuthorizationHeader(streamId));
+        Assert.Single(_transmitter.Streams);
+    }
+
+    [Fact]
+    public async Task RegistrarLeavesAStreamWithoutAuthorizationHeaderAlone()
+    {
+        // nothing to keep in line: the stream is only looked up, as before
+        SsfStreamConfiguration desired = SsfStreamConfiguration.Push(PushEndpoint, null, ["CaepSessionRevoked"], null);
+        string streamId = (await Registrar(desired).RegisterAsync()).StreamId!;
+        int requests = _transmitter.Requests;
+        Assert.Equal(streamId, (await Registrar(desired).RegisterAsync()).StreamId);
+        // the look-up only
+        Assert.Equal(requests + 1, _transmitter.Requests);
+        Assert.Null(_transmitter.PushAuthorizationHeader(streamId));
     }
 
     [Fact]

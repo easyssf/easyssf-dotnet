@@ -19,6 +19,10 @@ namespace EasySsf.Receiver.Stream;
 /// </summary>
 public sealed class SsfStreamClient
 {
+    private static readonly string[] ErrorMembers = ["err", "error", "description", "error_description"];
+
+    private const int MaxErrorLength = 300;
+
     private static readonly MediaTypeWithQualityHeaderValue JsonMediaType = new("application/json");
 
     private readonly HttpClient _httpClient;
@@ -256,6 +260,51 @@ public sealed class SsfStreamClient
         return result;
     }
 
+    /// <summary>
+    /// What the transmitter says about a failed call, for the message of the exception, which is
+    /// logged and shown by health checks. Only the error code and description of an error document
+    /// are taken (SSF 1.0 leaves the body of an error response open, transmitters answer with
+    /// <c>err</c> and <c>description</c> or with the <c>error</c> and <c>error_description</c> of
+    /// OAuth 2.0), not the body as it is: a transmitter that echoes the rejected stream
+    /// configuration would put the <c>authorization_header</c> of the push endpoint into the logs.
+    /// </summary>
+    private static string ErrorOf(string? responseBody, JsonObject? requestBody)
+    {
+        if (string.IsNullOrWhiteSpace(responseBody))
+        {
+            return "";
+        }
+        JsonElement error;
+        try
+        {
+            error = SsfJson.Parse(responseBody);
+        }
+        catch (JsonException)
+        {
+            return "";
+        }
+        if (error.ValueKind != JsonValueKind.Object)
+        {
+            return "";
+        }
+        StringBuilder text = new();
+        foreach (string member in ErrorMembers)
+        {
+            if (error.StringMember(member) is { } value && !string.IsNullOrWhiteSpace(value))
+            {
+                text.Append((text.Length == 0) ? ": " : ", ").Append(value.Trim());
+            }
+        }
+        string result = (text.Length > MaxErrorLength) ? text.ToString(0, MaxErrorLength) + "..." : text.ToString();
+        // a description may quote the request all the same
+        if (requestBody?["delivery"] is JsonObject delivery && delivery["authorization_header"] is JsonValue header
+                && header.TryGetValue(out string? secret) && !string.IsNullOrEmpty(secret))
+        {
+            result = result.Replace(secret, "***", StringComparison.Ordinal);
+        }
+        return result;
+    }
+
     /// <returns>the parsed response body, <see langword="null"/> if the response had none</returns>
     private async Task<JsonElement?> ExchangeAsync(HttpMethod method, Uri uri, JsonObject? body, CancellationToken cancellationToken)
     {
@@ -292,7 +341,7 @@ public sealed class SsfStreamClient
             string text = await response.Content.ReadAsStringAsync(cancellationToken).ConfigureAwait(false);
             if (!response.IsSuccessStatusCode)
             {
-                throw new SsfStreamException($"{method} {uri} failed with status {(int)response.StatusCode}: {text}",
+                throw new SsfStreamException($"{method} {uri} failed with status {(int)response.StatusCode}{ErrorOf(text, body)}",
                     (int)response.StatusCode, null);
             }
             if (string.IsNullOrWhiteSpace(text))

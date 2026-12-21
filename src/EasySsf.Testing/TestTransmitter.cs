@@ -78,6 +78,8 @@ public sealed class TestTransmitter : IDisposable
 
     private volatile string? _lastUserAgent;
 
+    private readonly ConcurrentDictionary<string, string> _pushAuthorizationHeaders = new(StringComparer.Ordinal);
+
     private volatile ClientAuthentication _clientAuthentication = ClientAuthentication.ClientSecret;
 
     private volatile IReadOnlyList<TestSigningKey> _clientKeys = [];
@@ -354,6 +356,7 @@ public sealed class TestTransmitter : IDisposable
         _validAccessToken = DefaultAccessToken;
         StreamIssuer = null;
         SeveralStreamsAllowed = false;
+        _pushAuthorizationHeaders.Clear();
         RequireClientSecret();
         _lastClientAssertion = null;
         lock (_clientAuthenticationFailures)
@@ -525,6 +528,16 @@ public sealed class TestTransmitter : IDisposable
     }
 
     /// <summary>
+    /// The <c>Authorization</c> header the receiver last asked the transmitter to send with a push
+    /// on the stream; the stream configurations the transmitter returns do not contain it.
+    /// </summary>
+    /// <returns>the header, <see langword="null"/> if none was set</returns>
+    public string? PushAuthorizationHeader(string streamId)
+    {
+        return _pushAuthorizationHeaders.GetValueOrDefault(streamId);
+    }
+
+    /// <summary>
     /// Registers a stream the way the transmitter does for a create request: assigns the identifier,
     /// the audience and, for POLL delivery, the poll endpoint.
     /// </summary>
@@ -541,6 +554,11 @@ public sealed class TestTransmitter : IDisposable
         stream["aud"] = new JsonArray(ClientId + "/" + streamId);
         stream["events_delivered"] = stream["events_requested"]?.DeepClone() ?? new JsonArray();
         JsonObject delivery = (stream["delivery"] as JsonObject)?.DeepClone() as JsonObject ?? new JsonObject();
+        // kept to itself, as transmitters do with the secret of the receiver
+        if (delivery["authorization_header"] is JsonValue authorizationHeader && authorizationHeader.TryGetValue(out string? header))
+        {
+            _pushAuthorizationHeaders[streamId] = header;
+        }
         delivery.Remove("authorization_header");
         if (delivery["method"]?.GetValue<string>() == "urn:ietf:rfc:8936")
         {

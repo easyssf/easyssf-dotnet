@@ -3,6 +3,7 @@ using System.Text.Json.Nodes;
 using EasySsf.Core;
 using EasySsf.Core.Event;
 using EasySsf.Core.Stream;
+using EasySsf.Core.Support;
 
 using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Logging.Abstractions;
@@ -15,7 +16,9 @@ namespace EasySsf.Receiver.Stream;
 /// <para>
 /// Either looks up a stream that was created at the transmitter by its identifier, or manages the
 /// stream itself: it reuses the stream the receiver already has at the transmitter, brings it in
-/// line with the desired configuration, or creates it.
+/// line with the desired configuration, or creates it. The delivery of a push stream with an
+/// <c>Authorization</c> header is sent to the transmitter on every registration unless the
+/// transmitter returns that very header, so that a changed header arrives.
 /// </para>
 /// <para>
 /// <see cref="AddListener">Listeners</see> learn when the stream is registered;
@@ -407,7 +410,7 @@ public sealed class SsfStreamRegistrar : IDisposable
         SsfStreamConfiguration? existing = streams
             .Where(stream => stream.StreamId is null || !deleting.Contains(stream.StreamId))
             .FirstOrDefault(HasDesiredDelivery);
-        if (existing is not null && HasDesiredEvents(existing))
+        if (existing is not null && HasDesiredEvents(existing) && HasDesiredAuthorizationHeader(existing))
         {
             return new Registration(existing, "Using existing", false);
         }
@@ -542,6 +545,24 @@ public sealed class SsfStreamRegistrar : IDisposable
             return false;
         }
         return stream.DeliveryMethod == SsfDeliveryMethod.Poll.Uri() || stream.DeliveryEndpointUrl == _desiredStream.DeliveryEndpointUrl;
+    }
+
+    /// <summary>
+    /// Whether the transmitter is known to send the <c>Authorization</c> header the receiver expects
+    /// with a push (SSF 1.0, section 8.1.1, <c>authorization_header</c> of the delivery). A
+    /// transmitter that does not return the header, as it is a secret, leaves that open: the
+    /// delivery is sent again then, a header that was changed since the stream was created would
+    /// otherwise never reach the transmitter and every push would be answered with 401.
+    /// </summary>
+    private bool HasDesiredAuthorizationHeader(SsfStreamConfiguration stream)
+    {
+        string? desired = AuthorizationHeader(_desiredStream!);
+        return desired is null || desired == AuthorizationHeader(stream);
+    }
+
+    private static string? AuthorizationHeader(SsfStreamConfiguration stream)
+    {
+        return stream.Delivery?.StringMember("authorization_header");
     }
 
     private JsonObject Changes()
