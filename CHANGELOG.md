@@ -85,6 +85,15 @@ prereleases follow the Java development line (`0.7.0-alpha.N` alongside `0.7.0-S
   the keys meanwhile for a redelivery without a request. Every SET made a request to the
   transmitter during an outage before. Java's fix for SETs rejected with `invalid_key` during such
   an outage needed no counterpart, .NET never took a failed fetch for a missing key; tests pin it.
+- `SsfTokenRevocationEventHandler` constructed with one list of event types treats every event type
+  but `CaepSessionRevoked` as a user event, see Fixed; with `userEventTypes`, an empty list
+  included, the two lists are taken apart as before. The hosting package always passes both,
+  `Revocation:SessionEventTypes` and `Revocation:UserEventTypes`, and is not affected.
+- A user event whose subject names only a session revokes the tokens of that session; it revoked
+  nothing before, with a warning.
+- `InMemorySsfTokenRevocationStore` is no longer sealed: what the store keeps for a subject that is
+  revoked again is decided by the new protected method `Merge`, for a subclass with another rule.
+  `Count` tells the number of revocations in memory.
 - A stream the receiver manages with PUSH delivery and an `Authorization` header
   (`EasySsf:Receiver:Push:ExpectedAuthHeader`) is updated at the transmitter on every start, unless
   the transmitter returns that very header in the stream configuration, see Fixed. Transmitters keep
@@ -192,6 +201,15 @@ prereleases follow the Java development line (`0.7.0-alpha.N` alongside `0.7.0-S
 
 ### Fixed
 
+- `InMemorySsfTokenRevocationStore` no longer goes through all revocations with every new one,
+  which made a burst of revocations take quadratic time, seconds for some ten thousand. Expired
+  revocations are removed at most once a minute, or once per `ttl` if that is shorter; they are no
+  longer answered from the moment they expire, as before, and do not count for a revocation of the
+  same subject that follows.
+- A user event such as `CaepCredentialChange` or `RiscAccountDisabled` given to
+  `SsfTokenRevocationEventHandler` in its one list of event types only revoked the access tokens of
+  one session when its subject named a session next to the user. It now revokes all tokens of the
+  user issued up to the event.
 - The `Authorization` header of the push endpoint could end up in the log and in the health data
   (`streamRegistrationError`): the message of an `SsfStreamException` carried the response body of
   the transmitter, and a transmitter that echoes the rejected stream configuration returns the

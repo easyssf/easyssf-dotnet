@@ -281,10 +281,12 @@ builder.Services.AddSsfSessionRevocation();    // signs revoked cookie sessions 
 | `session-revoked` | names a session (`complex` subject with a `session` member) | access tokens with that `sid`, and cookies of that session, are rejected |
 | `session-revoked` | names only a user (`iss_sub`) | access tokens and cookies of that `sub` issued up to the time of the event are rejected |
 | a `Revocation:UserEventTypes` event, e.g. `credential-change` | names a user, with or without a session | as above, for the user |
+| a `Revocation:UserEventTypes` event | names only a session | as `session-revoked` for that session, as the subject tells no user |
 
 The check reads `iss`, `sub`, `sid` and `iat` from the principal, by their JWT names or the claim
 types ASP.NET Core maps them to; a cookie is compared by the time it was issued. The revocations
-live in the `ISsfTokenRevocationStore`, in memory for `Revocation:Ttl` (24 hours by default), which
+live in the `ISsfTokenRevocationStore`, in memory for `Revocation:Ttl` (24 hours by default; an
+expired revocation is no longer answered, and removed from memory at most once a minute), which
 must cover the longest token or cookie lifetime: a revocation that is forgotten before the token
 expires makes the token usable again. `AddSsfSessionRevocation()` therefore fails the start when the
 cookie's `ExpireTimeSpan` exceeds the TTL, and warns about sliding expiration, which has no bound.
@@ -465,8 +467,8 @@ it.
 | `Data:AckRetention` | `7.00:00:00` | How long the database store keeps a poll acknowledgement no request managed to deliver. |
 | `Data:AckDeleteBatchSize` | `100` | How many delivered acknowledgements one `DELETE` of the database store removes at once. |
 | `Revocation:Enabled` | `true` | Record revocations and reject tokens of revoked sessions and users. |
-| `Revocation:SessionEventTypes` | `CaepSessionRevoked` | Events that revoke the session they name, or the user if they name none. |
-| `Revocation:UserEventTypes` | | Events that revoke the user they name, session or not; `CaepCredentialChange` for cookie sessions. |
+| `Revocation:SessionEventTypes` | `CaepSessionRevoked` | Events that revoke the session they name, or the user if they name none. An event that is about the user, such as `CaepCredentialChange` or `RiscAccountDisabled`, belongs into `UserEventTypes`: listed here it only revokes the tokens of one session when its subject names a session next to the user. |
+| `Revocation:UserEventTypes` | | Events that revoke the user they name, session or not; `CaepCredentialChange` for cookie sessions. If the subject names only a session, that session is revoked. |
 | `Revocation:Ttl` | `1.00:00:00` | How long a revocation is remembered; at least the longest access token or cookie lifetime, or a revoked token is accepted again once the revocation is forgotten. `AddSsfSessionRevocation()` refuses to start when the cookie's `ExpireTimeSpan` is longer. |
 | `SessionTermination:Enabled` | `true` | End server-side sessions through the registered `ISsfSessionTerminator`. |
 | `SessionTermination:SessionEventTypes` | `CaepSessionRevoked` | Events that terminate the session (or user sessions) of their subject. |

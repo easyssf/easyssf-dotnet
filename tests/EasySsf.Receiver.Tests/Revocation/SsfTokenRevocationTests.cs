@@ -18,13 +18,17 @@ public class SsfTokenRevocationTests
 
     private readonly TestClock _clock = new(Now);
 
+    private readonly InMemorySsfTokenRevocationStore _memory;
+
+    /// <summary>the store by its interface, whose default methods a class does not show</summary>
     private readonly ISsfTokenRevocationStore _store;
 
     private readonly SsfTokenRevocationEventHandler _handler;
 
     public SsfTokenRevocationTests()
     {
-        _store = new InMemorySsfTokenRevocationStore(TimeSpan.FromMinutes(10), _clock);
+        _memory = new InMemorySsfTokenRevocationStore(TimeSpan.FromMinutes(10), _clock);
+        _store = _memory;
         _handler = new SsfTokenRevocationEventHandler(_store, ["CaepSessionRevoked"]);
     }
 
@@ -55,6 +59,42 @@ public class SsfTokenRevocationTests
         Assert.False(await IsValidAsync(Token("alice", "session-2", Now.AddSeconds(-60))));
         Assert.False(await _store.IsSessionRevokedAsync(Issuer, "session-1"));
         Assert.True(await IsValidAsync(Token("alice", "session-2", Now.AddSeconds(1))));
+    }
+
+    [Fact]
+    public async Task UserEventRevokesAllTokensOfTheUserEvenIfItsSubjectNamesASession()
+    {
+        // one list of event types: only session-revoked is about a session
+        SsfTokenRevocationEventHandler handler = new(_store, ["CaepSessionRevoked", "CaepCredentialChange"]);
+        await handler.HandleAsync(Event(SsfEventTypes.CaepCredentialChange, Complex(IssSub("https://idp.example", "alice"), Opaque("session-1"))));
+        // the tokens of the other sessions are those of the old credential as well
+        Assert.False(await IsValidAsync(Token("alice", "session-2", Now.AddSeconds(-60))));
+        Assert.False(await IsValidAsync(Token("alice", "session-1", Now.AddSeconds(-60))));
+        Assert.True(await IsValidAsync(Token("alice", "session-3", Now.AddSeconds(1))));
+        Assert.True(await IsValidAsync(Token("bob", "session-4", Now.AddSeconds(-60))));
+        // and session-revoked still revokes the session
+        await handler.HandleAsync(SessionRevoked(Complex(IssSub("https://idp.example", "carol"), Opaque("session-5"))));
+        Assert.True(await _store.IsSessionRevokedAsync(Issuer, "session-5"));
+        Assert.Null(await _store.GetSubjectRevokedAtAsync(Issuer, "carol"));
+    }
+
+    [Fact]
+    public async Task SessionEventTypesThatWereToldApartStaySessionEvents()
+    {
+        // two lists: the caller decided, an empty list of user events included
+        SsfTokenRevocationEventHandler handler = new(_store, ["CaepSessionRevoked", "CaepCredentialChange"], []);
+        await handler.HandleAsync(Event(SsfEventTypes.CaepCredentialChange, Complex(IssSub("https://idp.example", "alice"), Opaque("session-1"))));
+        Assert.True(await _store.IsSessionRevokedAsync(Issuer, "session-1"));
+        Assert.Null(await _store.GetSubjectRevokedAtAsync(Issuer, "alice"));
+    }
+
+    [Fact]
+    public async Task UserEventThatOnlyNamesASessionRevokesThatSession()
+    {
+        SsfTokenRevocationEventHandler handler = new(_store, [], ["CaepCredentialChange"]);
+        await handler.HandleAsync(Event(SsfEventTypes.CaepCredentialChange, new JsonObject { ["format"] = "complex", ["session"] = Opaque("session-1") }));
+        Assert.False(await IsValidAsync(Token("alice", "session-1", Now.AddSeconds(-60))));
+        Assert.True(await IsValidAsync(Token("alice", "session-2", Now.AddSeconds(-60))));
     }
 
     [Fact]
@@ -136,6 +176,84 @@ public class SsfTokenRevocationTests
         await _store.RevokeSubjectAsync(Issuer, "alice", Now);
         await _store.RevokeSubjectAsync(Issuer, "alice", Now.AddSeconds(-120));
         Assert.Equal(Now, await _store.GetSubjectRevokedAtAsync(Issuer, "alice"));
+    }
+
+    [Fact]
+    public async Task ExpiredRevocationsAreRemovedNowAndThenNotWithEveryRevocation()
+    {
+        await _store.RevokeSessionAsync(Issuer, "session-1");
+        await _store.RevokeSubjectAsync(Issuer, "alice", Now);
+        _clock.Advance(TimeSpan.FromMinutes(10) - TimeSpan.FromSeconds(1));
+        // goes through the revocations, none of which is expired yet
+        await _store.RevokeSessionAsync(Issuer, "session-2");
+        Assert.Equal(3, _memory.Count);
+
+        // expired, and no longer answered, but a revocation right after another one does not go
+        // through all of them again
+        _clock.Advance(TimeSpan.FromSeconds(2));
+        await _store.RevokeSessionAsync(Issuer, "session-3");
+        Assert.False(await _store.IsSessionRevokedAsync(Issuer, "session-1"));
+        Assert.Null(await _store.GetSubjectRevokedAtAsync(Issuer, "alice"));
+        Assert.Equal(4, _memory.Count);
+
+        _clock.Advance(TimeSpan.FromMinutes(1));
+        await _store.RevokeSessionAsync(Issuer, "session-4");
+        Assert.Equal(3, _memory.Count);
+        Assert.True(await _store.IsSessionRevokedAsync(Issuer, "session-2"));
+    }
+
+    /// <summary>
+    /// An expired revocation stays in memory until the next removal. It must not count for a
+    /// revocation that follows: the store would answer with a time of revocation that had expired.
+    /// </summary>
+    [Fact]
+    public async Task ExpiredRevocationThatWasNotRemovedYetDoesNotCountForARevocationThatFollows()
+    {
+        await _store.RevokeSubjectAsync(Issuer, "alice", Now);
+        _clock.Advance(TimeSpan.FromMinutes(9) + TimeSpan.FromSeconds(30));
+        // removes what is expired, nothing yet, and will not again for a minute
+        await _store.RevokeSessionAsync(Issuer, "session-1");
+        _clock.Advance(TimeSpan.FromSeconds(31));
+        Assert.Null(await _store.GetSubjectRevokedAtAsync(Issuer, "alice"));
+        Assert.Equal(2, _memory.Count);
+
+        // an event of an earlier revocation, delivered late
+        DateTimeOffset earlier = Now.AddSeconds(-60);
+        await _store.RevokeSubjectAsync(Issuer, "alice", earlier);
+        Assert.Equal(earlier, await _store.GetSubjectRevokedAtAsync(Issuer, "alice"));
+        Assert.False(await _store.IsRevokedAsync(Issuer, null, "alice", Now.AddSeconds(-30)));
+        Assert.True(await _store.IsRevokedAsync(Issuer, null, "alice", earlier));
+    }
+
+    [Fact]
+    public async Task ManyRevocationsAtOnceDoNotGoThroughAllRevocationsEachTime()
+    {
+        InMemorySsfTokenRevocationStore store = new(TimeSpan.FromHours(1));
+        long started = System.Diagnostics.Stopwatch.GetTimestamp();
+        for (int i = 0; i < 200_000; i++)
+        {
+            await store.RevokeSessionAsync(Issuer, "session-" + i);
+        }
+        // seconds to minutes when every revocation scans the ones before it
+        Assert.True(System.Diagnostics.Stopwatch.GetElapsedTime(started) < TimeSpan.FromSeconds(5));
+        Assert.Equal(200_000, store.Count);
+    }
+
+    [Fact]
+    public async Task SubclassDecidesWhatIsKeptForASubjectThatIsRevokedAgain()
+    {
+        ISsfTokenRevocationStore store = new LatestWins(TimeSpan.FromMinutes(10), _clock);
+        await store.RevokeSubjectAsync(Issuer, "alice", Now);
+        await store.RevokeSubjectAsync(Issuer, "alice", Now.AddSeconds(-120));
+        Assert.Equal(Now.AddSeconds(-120), await store.GetSubjectRevokedAtAsync(Issuer, "alice"));
+    }
+
+    private sealed class LatestWins(TimeSpan ttl, TimeProvider timeProvider) : InMemorySsfTokenRevocationStore(ttl, timeProvider)
+    {
+        protected override SubjectRevocation Merge(SubjectRevocation existing, SubjectRevocation added, DateTimeOffset now)
+        {
+            return added;
+        }
     }
 
     [Fact]
