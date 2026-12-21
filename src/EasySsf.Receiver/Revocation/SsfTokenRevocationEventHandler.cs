@@ -10,9 +10,11 @@ namespace EasySsf.Receiver.Revocation;
 /// Records the session or subject of revocation events (by default CAEP <c>session-revoked</c>) in
 /// the <see cref="ISsfTokenRevocationStore"/>.
 /// <para>
-/// An event that names a session revokes the tokens of that session. An event that only names a
-/// user revokes all tokens of that user issued up to the time of the event. User event types (for
-/// example CAEP <c>credential-change</c>) revoke the user whether or not the event names a session.
+/// A session event (CAEP <c>session-revoked</c>) that names a session revokes the tokens of that
+/// session; if it only names a user, all tokens of that user issued up to the time of the event. A
+/// user event (CAEP <c>credential-change</c> or RISC <c>account-disabled</c> for instance) is about
+/// the user even if its subject names a session as well: it revokes all tokens of the user issued
+/// up to the time of the event, and the session only where the subject tells no user.
 /// </para>
 /// <para>
 /// Tokens are revoked at the issuer the subject names, else at the transmitter, and only at an
@@ -31,8 +33,17 @@ public sealed class SsfTokenRevocationEventHandler : ISsfEventHandler
     private readonly ILogger _logger;
 
     /// <param name="revocationStore">records the revocations</param>
-    /// <param name="eventTypes">the event types (alias or URI) that revoke the session they name, or the user if they name none</param>
-    /// <param name="userEventTypes">the event types (alias or URI) that revoke the user they name, session or not; none if <see langword="null"/></param>
+    /// <param name="eventTypes">
+    /// the event types (alias or URI) that revoke the tokens of the session their subject names, or
+    /// of the user if it names no session. Without <paramref name="userEventTypes"/> these are all
+    /// the event types that revoke tokens: CAEP <c>session-revoked</c> is taken as a session event
+    /// then, every other as a user event
+    /// </param>
+    /// <param name="userEventTypes">
+    /// the event types (alias or URI) that revoke the tokens of the user of their subject, whether
+    /// or not it names a session; <see langword="null"/> to tell them from
+    /// <paramref name="eventTypes"/>, empty for none
+    /// </param>
     /// <param name="logger">logs the revocations, nothing if <see langword="null"/></param>
     public SsfTokenRevocationEventHandler(ISsfTokenRevocationStore revocationStore, IEnumerable<string> eventTypes,
             IEnumerable<string>? userEventTypes = null, ILogger<SsfTokenRevocationEventHandler>? logger = null)
@@ -40,8 +51,18 @@ public sealed class SsfTokenRevocationEventHandler : ISsfEventHandler
         ArgumentNullException.ThrowIfNull(revocationStore);
         ArgumentNullException.ThrowIfNull(eventTypes);
         _revocationStore = revocationStore;
-        _sessionEventTypes = eventTypes.Select(SsfEventTypes.Resolve).ToList().AsReadOnly();
-        _userEventTypes = (userEventTypes ?? []).Select(SsfEventTypes.Resolve).ToList().AsReadOnly();
+        List<string> resolved = eventTypes.Select(SsfEventTypes.Resolve).ToList();
+        if (userEventTypes is null)
+        {
+            // one list: only session-revoked is about a session
+            _sessionEventTypes = resolved.Where(eventType => eventType == SsfEventTypes.CaepSessionRevoked).ToList().AsReadOnly();
+            _userEventTypes = resolved.Where(eventType => eventType != SsfEventTypes.CaepSessionRevoked).ToList().AsReadOnly();
+        }
+        else
+        {
+            _sessionEventTypes = resolved.AsReadOnly();
+            _userEventTypes = userEventTypes.Select(SsfEventTypes.Resolve).ToList().AsReadOnly();
+        }
         _logger = logger ?? NullLogger<SsfTokenRevocationEventHandler>.Instance;
     }
 
@@ -59,7 +80,11 @@ public sealed class SsfTokenRevocationEventHandler : ISsfEventHandler
         {
             if (eventContext.HasEvent(eventType))
             {
-                await RevokeAsync(eventContext, eventType, eventContext.SubjectFor(eventType).WithoutSession(), cancellationToken).ConfigureAwait(false);
+                SsfSubject subject = eventContext.SubjectFor(eventType);
+                // widened to the user where the subject tells one; a subject that only names a
+                // session still revokes that
+                SsfSubject user = subject.WithoutSession();
+                await RevokeAsync(eventContext, eventType, (user.Subject is not null) ? user : subject, cancellationToken).ConfigureAwait(false);
             }
         }
     }
