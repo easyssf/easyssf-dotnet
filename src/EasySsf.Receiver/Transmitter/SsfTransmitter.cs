@@ -2,6 +2,9 @@ using EasySsf.Receiver.Poll;
 using EasySsf.Receiver.Set;
 using EasySsf.Receiver.Stream;
 
+using Microsoft.Extensions.Logging;
+using Microsoft.Extensions.Logging.Abstractions;
+
 namespace EasySsf.Receiver.Transmitter;
 
 /// <summary>
@@ -16,8 +19,11 @@ public sealed class SsfTransmitter
     /// </summary>
     public const string DefaultName = "default";
 
+    private readonly ILogger _logger;
+
     internal SsfTransmitter(SsfTransmitterBuilder builder)
     {
+        _logger = (ILogger?)builder.Logger ?? NullLogger.Instance;
         Name = builder.Name;
         Issuer = builder.Issuer;
         MetadataResolver = builder.MetadataResolver!;
@@ -111,17 +117,33 @@ public sealed class SsfTransmitter
     }
 
     /// <summary>
-    /// Stops the background work: the poller first, then the registrar.
+    /// Stops the background work: the poller first, then the registrar. Each part gets to stop,
+    /// whatever the one before it did: a part that fails to stop is logged with a warning.
     /// </summary>
+    /// <exception cref="OperationCanceledException">if the stop was cancelled</exception>
     public async Task StopAsync(CancellationToken cancellationToken = default)
     {
         if (Poller is not null)
         {
-            await Poller.StopAsync(cancellationToken).ConfigureAwait(false);
+            try
+            {
+                await Poller.StopAsync(cancellationToken).ConfigureAwait(false);
+            }
+            catch (Exception ex) when (ex is not OperationCanceledException || !cancellationToken.IsCancellationRequested)
+            {
+                _logger.LogWarning("Could not stop the poller of the SSF transmitter {Transmitter}: {Reason}", this, ex.Message);
+            }
         }
         if (StreamRegistrar is not null)
         {
-            await StreamRegistrar.StopAsync(cancellationToken).ConfigureAwait(false);
+            try
+            {
+                await StreamRegistrar.StopAsync(cancellationToken).ConfigureAwait(false);
+            }
+            catch (Exception ex) when (ex is not OperationCanceledException || !cancellationToken.IsCancellationRequested)
+            {
+                _logger.LogWarning("Could not stop the stream registration of the SSF transmitter {Transmitter}: {Reason}", this, ex.Message);
+            }
         }
     }
 

@@ -105,6 +105,11 @@ public sealed class SsfPoller : IDisposable
 
     private volatile string? _lastPollError;
 
+    /// <summary>
+    /// Whether the warning about an answer without <c>sets</c> was logged: once is enough.
+    /// </summary>
+    private int _emptyResponseSeen;
+
     private volatile int _pendingAckCount;
 
     /// <summary>the endpoint and policy last checked, so that an endpoint is checked once, not per poll</summary>
@@ -174,8 +179,10 @@ public sealed class SsfPoller : IDisposable
 
     /// <summary>
     /// Stops polling: ends the polling loop, cancelling an outstanding long poll, and sends the
-    /// pending acknowledgements with a last request unless <see cref="SsfPollerOptions.FlushOnStop"/>
-    /// says otherwise.
+    /// pending acknowledgements, in as many requests as their number takes and for
+    /// <see cref="SsfPollerOptions.FlushTimeout"/> at most, unless
+    /// <see cref="SsfPollerOptions.FlushOnStop"/> says otherwise. Neither the transmitter nor an
+    /// acknowledgement store that fails keeps the poller from stopping.
     /// </summary>
     public async Task StopAsync(CancellationToken cancellationToken = default)
     {
@@ -258,7 +265,9 @@ public sealed class SsfPoller : IDisposable
     public DateTimeOffset? LastSuccessfulPollAt => Instant(Volatile.Read(ref _lastSuccessfulPollAtTicks));
 
     /// <summary>
-    /// Why the last poll failed, <see langword="null"/> if it succeeded or none was made yet.
+    /// Why the last poll failed or, if it succeeded, why a SET it fetched could not be processed
+    /// for a reason nobody expected, a failing store for instance; <see langword="null"/> if neither
+    /// or no poll was made yet.
     /// </summary>
     public string? LastPollError => _lastPollError;
 
@@ -325,7 +334,11 @@ public sealed class SsfPoller : IDisposable
                     else if (IsLongPolling)
                     {
                         TimeSpan elapsed = _options.TimeProvider.GetElapsedTime(started);
-                        bool held = result.Fetched > 0 || elapsed >= MinHold;
+                        // a SET that was neither acknowledged nor reported, as a handler failed on
+                        // it, is returned at once by the next request: without a pause the
+                        // transmitter and the handler would be called back to back until the
+                        // handler recovers
+                        bool held = result.Settled > 0 || elapsed >= MinHold;
                         pause = held ? TimeSpan.Zero : _options.Interval;
                     }
                 }
@@ -418,7 +431,10 @@ public sealed class SsfPoller : IDisposable
     /// the number of SETs fetched, <c>0</c> as well if the poll endpoint is not known yet, the
     /// transmitter asked to slow down or a poll is in progress
     /// </returns>
-    /// <exception cref="SsfPollException">if the poll request failed</exception>
+    /// <exception cref="SsfPollException">
+    /// if the poll request failed, or was not answered with a poll response (RFC 8936, section 2.3).
+    /// A SET that could not be processed does not fail the poll, see <see cref="LastPollError"/>.
+    /// </exception>
     /// <exception cref="ArgumentException">
     /// if the poll endpoint does not pass the <see cref="SsfPollerOptions.UriPolicy"/>
     /// </exception>
@@ -457,25 +473,32 @@ public sealed class SsfPoller : IDisposable
         try
         {
             int fetched = 0;
+            int settled = 0;
+            List<string> failures = [];
             bool moreAvailable = true;
             for (int request = 0; moreAvailable && request < MaxRequestsPerPoll; request++)
             {
                 // only the first request of a poll is held, a backlog is fetched right away
-                JsonElement response = await PollAsync(endpoint, key, _options.MaxEvents, !(hold && request == 0), cancellationToken).ConfigureAwait(false);
-                int processed = await ProcessSetsAsync(key, response, cancellationToken).ConfigureAwait(false);
+                JsonElement response = await PollAsync(endpoint, key, _options.MaxEvents, !(hold && request == 0), null, cancellationToken).ConfigureAwait(false);
+                (int processed, int processedSettled) = await ProcessSetsAsync(key, response, failures, cancellationToken).ConfigureAwait(false);
                 fetched += processed;
+                settled += processedSettled;
                 moreAvailable = response.Member("moreAvailable") is { ValueKind: JsonValueKind.True } && processed > 0;
             }
             if (!hold && await GetPendingAckCountAsync(cancellationToken).ConfigureAwait(false) > 0)
             {
                 // acknowledge right away instead of with the next poll; a long poll sends its next
                 // request at once anyway
-                JsonElement response = await PollAsync(endpoint, key, 0, true, cancellationToken).ConfigureAwait(false);
-                fetched += await ProcessSetsAsync(key, response, cancellationToken).ConfigureAwait(false);
+                JsonElement response = await PollAsync(endpoint, key, 0, true, null, cancellationToken).ConfigureAwait(false);
+                (int processed, int processedSettled) = await ProcessSetsAsync(key, response, failures, cancellationToken).ConfigureAwait(false);
+                fetched += processed;
+                settled += processedSettled;
             }
             Volatile.Write(ref _lastSuccessfulPollAtTicks, Now.UtcTicks);
-            _lastPollError = null;
-            return new PollResult(fetched, false, false);
+            // the poll itself succeeded; a SET that could not be processed for a reason nobody
+            // expected still shows, in the health details for instance
+            _lastPollError = (failures.Count > 0) ? failures[0] : null;
+            return new PollResult(fetched, settled, false, false);
         }
         catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
         {
@@ -488,23 +511,52 @@ public sealed class SsfPoller : IDisposable
         }
     }
 
-    private async Task<int> ProcessSetsAsync(string key, JsonElement response, CancellationToken cancellationToken)
+    /// <param name="key">the key of the acknowledgements</param>
+    /// <param name="response">the poll response</param>
+    /// <param name="failures">collects what kept a SET from being processed that is not one of the expected reasons</param>
+    /// <param name="cancellationToken">cancels the processing</param>
+    /// <returns>
+    /// the number of SETs in the response, and the number of them that were settled: acknowledged or
+    /// reported as invalid, so that the transmitter does not deliver them again
+    /// </returns>
+    private async Task<(int Fetched, int Settled)> ProcessSetsAsync(string key, JsonElement response, List<string> failures,
+            CancellationToken cancellationToken)
     {
         if (response.Member("sets") is not { ValueKind: JsonValueKind.Object } sets)
         {
-            return 0;
+            return (0, 0);
         }
         int count = 0;
+        int settled = 0;
         foreach (JsonProperty set in sets.EnumerateObject())
         {
             string encodedSet = (set.Value.ValueKind == JsonValueKind.String) ? set.Value.GetString()! : set.Value.GetRawText();
-            await ProcessAsync(key, set.Name, encodedSet, cancellationToken).ConfigureAwait(false);
             count++;
+            try
+            {
+                if (await ProcessAsync(key, set.Name, encodedSet, cancellationToken).ConfigureAwait(false))
+                {
+                    settled++;
+                }
+            }
+            catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+            {
+                throw;
+            }
+            catch (Exception ex)
+            {
+                // a store that fails on this SET, for instance: not acknowledged, and the SETs that
+                // came with it are processed all the same
+                _logger.LogWarning("Could not process polled SET {Jti}: {Reason}", set.Name, ex.Message);
+                _logger.LogDebug(ex, "Cause of the failed SET");
+                failures.Add($"Could not process SET {set.Name}: {ex.Message}");
+            }
         }
-        return count;
+        return (count, settled);
     }
 
-    private async Task ProcessAsync(string key, string jti, string encodedSet, CancellationToken cancellationToken)
+    /// <returns>whether the SET was settled, see <see cref="ProcessSetsAsync"/></returns>
+    private async Task<bool> ProcessAsync(string key, string jti, string encodedSet, CancellationToken cancellationToken)
     {
         // the key of a SET in the response is its jti (RFC 8936, section 2.4). A SET listed under
         // another key would be acknowledged under a key that is not its own, so it is reported under
@@ -518,17 +570,19 @@ public sealed class SsfPoller : IDisposable
             _options.Metrics.SetReceived(_options.Transmitter, SsfDeliveryMethod.Poll, SsfSetOutcome.Invalid);
             await RecordAsync(key, SsfPendingAck.Error(jti, SsfSetVerificationException.InvalidRequest, message), cancellationToken)
                 .ConfigureAwait(false);
-            return;
+            return true;
         }
         try
         {
             await _processor.ProcessAsync(encodedSet, SsfDeliveryMethod.Poll, cancellationToken).ConfigureAwait(false);
             await RecordAsync(key, SsfPendingAck.Ack(jti), cancellationToken).ConfigureAwait(false);
+            return true;
         }
         catch (SsfSetVerificationException ex)
         {
             _logger.LogWarning("Rejecting polled SET {Jti}: {Reason}", jti, ex.Message);
             await RecordAsync(key, SsfPendingAck.Error(jti, ex.ErrorCode, ex.Message), cancellationToken).ConfigureAwait(false);
+            return true;
         }
         catch (SsfSetInProgressException ex)
         {
@@ -540,6 +594,7 @@ public sealed class SsfPoller : IDisposable
             // not acknowledged, the transmitter delivers the SET again
             _logger.LogWarning("Could not process polled SET {Jti}: {Reason}", jti, ex.Message);
         }
+        return false;
     }
 
     private async Task RecordAsync(string key, SsfPendingAck ack, CancellationToken cancellationToken)
@@ -553,7 +608,14 @@ public sealed class SsfPoller : IDisposable
     /// flushed on <see cref="StopAsync"/>: the endpoint is checked here, so that no path sends the
     /// access token around the policy.
     /// </summary>
-    private async Task<JsonElement> PollAsync(Uri endpoint, string key, int maxEvents, bool returnImmediately, CancellationToken cancellationToken)
+    /// <param name="endpoint">the poll endpoint</param>
+    /// <param name="key">the key of the acknowledgements</param>
+    /// <param name="maxEvents">the number of SETs asked for</param>
+    /// <param name="returnImmediately">whether the transmitter is asked not to hold the request</param>
+    /// <param name="timeout">how long the request may take, for the flush on <see cref="StopAsync"/>; <see langword="null"/> for the timeout of the client or of a long poll</param>
+    /// <param name="cancellationToken">cancels the request</param>
+    private async Task<JsonElement> PollAsync(Uri endpoint, string key, int maxEvents, bool returnImmediately, TimeSpan? timeout,
+            CancellationToken cancellationToken)
     {
         CheckEndpoint(endpoint);
         IReadOnlyList<SsfPendingAck> pending = await _options.AckStore.PendingAsync(key, _options.MaxAckBatch, cancellationToken).ConfigureAwait(false);
@@ -591,7 +653,7 @@ public sealed class SsfPoller : IDisposable
         try
         {
             string? accessToken = await _tokenProvider.GetAccessTokenAsync(cancellationToken).ConfigureAwait(false);
-            httpResponse = await SendAsync(endpoint, json, returnImmediately, accessToken, cancellationToken).ConfigureAwait(false);
+            httpResponse = await SendAsync(endpoint, json, returnImmediately, accessToken, timeout, cancellationToken).ConfigureAwait(false);
             if (httpResponse.StatusCode == HttpStatusCode.Unauthorized)
             {
                 // the access token expired or was revoked: try once more with a new one. A provider
@@ -602,7 +664,7 @@ public sealed class SsfPoller : IDisposable
                 if (newAccessToken != accessToken)
                 {
                     httpResponse.Dispose();
-                    httpResponse = await SendAsync(endpoint, json, returnImmediately, newAccessToken, cancellationToken).ConfigureAwait(false);
+                    httpResponse = await SendAsync(endpoint, json, returnImmediately, newAccessToken, timeout, cancellationToken).ConfigureAwait(false);
                 }
             }
             using (httpResponse)
@@ -615,7 +677,7 @@ public sealed class SsfPoller : IDisposable
                     throw new SsfPollException($"Poll request to {endpoint} failed with status {(int)httpResponse.StatusCode}",
                         (int)httpResponse.StatusCode, null);
                 }
-                response = string.IsNullOrWhiteSpace(body) ? SsfJson.EmptyObject : SsfJson.Parse(body);
+                response = PollResponse(body);
             }
         }
         catch (SsfPollException)
@@ -631,6 +693,8 @@ public sealed class SsfPoller : IDisposable
             _options.Metrics.PollCompleted(_options.Transmitter, _options.TimeProvider.GetElapsedTime(started), false);
             throw new SsfPollException($"Poll request to {endpoint} failed: {ex.Message}", 0, ex);
         }
+        // only a poll response tells that the transmitter took the acknowledgements: after any other
+        // answer they stay pending and are sent again, which does no harm
         if (pending.Count > 0)
         {
             await _options.AckStore.RemoveAsync(key, pending.Select(ack => ack.Jti), cancellationToken).ConfigureAwait(false);
@@ -640,8 +704,57 @@ public sealed class SsfPoller : IDisposable
         return response;
     }
 
+    /// <summary>
+    /// RFC 8936, section 2.3: the response to a poll request is a JSON document with the member
+    /// <c>sets</c>, a JSON object that is empty if there are no SETs. Anything else is not the answer
+    /// of a poll endpoint: taken for "no SETs" it would let a transmitter that does not deliver look
+    /// like one that has nothing to deliver. An empty body and a JSON object without <c>sets</c> are
+    /// taken for that only where <see cref="SsfPollerOptions.AllowEmptyResponse"/> says so.
+    /// </summary>
+    /// <exception cref="InvalidOperationException">if the body is not a poll response</exception>
+    private JsonElement PollResponse(string? body)
+    {
+        bool empty = string.IsNullOrWhiteSpace(body);
+        JsonElement response = SsfJson.EmptyObject;
+        if (!empty)
+        {
+            try
+            {
+                response = SsfJson.Parse(body!);
+            }
+            catch (JsonException)
+            {
+                throw new InvalidOperationException("the response is not a JSON object (RFC 8936, section 2.3)");
+            }
+            if (response.ValueKind != JsonValueKind.Object)
+            {
+                throw new InvalidOperationException("the response is not a JSON object (RFC 8936, section 2.3)");
+            }
+        }
+        if (empty || !response.TryGetProperty("sets", out JsonElement sets))
+        {
+            if (!_options.AllowEmptyResponse)
+            {
+                throw new InvalidOperationException(empty ? "the response has no body (RFC 8936, section 2.3)"
+                    : "the response has no 'sets' member (RFC 8936, section 2.3)");
+            }
+            if (Interlocked.Exchange(ref _emptyResponseSeen, 1) == 0)
+            {
+                _logger.LogWarning("The poll endpoint answered {Answer}, which is taken for a response without SETs as configured."
+                    + " RFC 8936, section 2.3 requires an empty 'sets' object; this is logged once.",
+                    empty ? "without a body" : "without a 'sets' member");
+            }
+            return response;
+        }
+        if (sets.ValueKind != JsonValueKind.Object)
+        {
+            throw new InvalidOperationException("the 'sets' member of the response is not a JSON object (RFC 8936, section 2.3)");
+        }
+        return response;
+    }
+
     private async Task<HttpResponseMessage> SendAsync(Uri endpoint, string json, bool returnImmediately, string? accessToken,
-            CancellationToken cancellationToken)
+            TimeSpan? timeout, CancellationToken cancellationToken)
     {
         using HttpRequestMessage request = new(HttpMethod.Post, endpoint);
         request.Headers.Accept.Add(JsonMediaType);
@@ -650,13 +763,29 @@ public sealed class SsfPoller : IDisposable
             request.Headers.Authorization = new AuthenticationHeaderValue("Bearer", accessToken);
         }
         request.Content = new StringContent(json, Encoding.UTF8, new MediaTypeHeaderValue("application/json"));
-        if (!returnImmediately && _options.LongPollingHold is { } hold)
+        if (timeout is { } remaining)
         {
-            using CancellationTokenSource timeout = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
-            timeout.CancelAfter(hold + LongPollMargin);
+            // the time the flush on stop has left, for the response as a whole (ResponseContentRead),
+            // so that a transmitter that does not answer, or sends the head and then no body, holds
+            // the shutdown up no longer than that
+            using CancellationTokenSource flushEnded = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+            flushEnded.CancelAfter(remaining);
             try
             {
-                return await _httpClient.SendAsync(request, HttpCompletionOption.ResponseContentRead, timeout.Token).ConfigureAwait(false);
+                return await _httpClient.SendAsync(request, HttpCompletionOption.ResponseContentRead, flushEnded.Token).ConfigureAwait(false);
+            }
+            catch (OperationCanceledException ex) when (!cancellationToken.IsCancellationRequested)
+            {
+                throw new TimeoutException("The request was not answered within the " + remaining + " the flush had left", ex);
+            }
+        }
+        if (!returnImmediately && _options.LongPollingHold is { } hold)
+        {
+            using CancellationTokenSource holdEnded = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+            holdEnded.CancelAfter(hold + LongPollMargin);
+            try
+            {
+                return await _httpClient.SendAsync(request, HttpCompletionOption.ResponseContentRead, holdEnded.Token).ConfigureAwait(false);
             }
             catch (OperationCanceledException ex) when (!cancellationToken.IsCancellationRequested)
             {
@@ -688,20 +817,55 @@ public sealed class SsfPoller : IDisposable
     }
 
     /// <summary>
-    /// Sends the pending acknowledgements with a request that asks for no SETs, best effort.
+    /// Sends the pending acknowledgements with requests that ask for no SETs, best effort: a
+    /// request carries <see cref="SsfPollerOptions.MaxAckBatch">a batch</see>, so there are as many
+    /// as it takes, until one fails, one leaves as many pending as there were or
+    /// <see cref="SsfPollerOptions.FlushTimeout"/> is over, which is also the most a request waits
+    /// for its response. What is left is sent with the next poll, by a store that outlives the
+    /// process, or delivered again by the transmitter.
     /// </summary>
     private async Task FlushAcksAsync(CancellationToken cancellationToken)
     {
-        Uri? endpoint = _endpoint();
-        string? key = AckKey(endpoint);
-        if (key is null || await GetPendingAckCountAsync(cancellationToken).ConfigureAwait(false) == 0 || !_polling.Wait(0, CancellationToken.None))
-        {
-            return;
-        }
+        bool locked = false;
         try
         {
-            await PollAsync(endpoint!, key, 0, true, cancellationToken).ConfigureAwait(false);
-            _logger.LogDebug("Acknowledged the pending SETs before stopping");
+            Uri? endpoint = _endpoint();
+            string? key = AckKey(endpoint);
+            if (key is null || await GetPendingAckCountAsync(cancellationToken).ConfigureAwait(false) == 0)
+            {
+                return;
+            }
+            locked = _polling.Wait(0, CancellationToken.None);
+            if (!locked)
+            {
+                return;
+            }
+            // real time, as the timeouts of the requests: a shutdown is not paced by a test clock
+            long started = System.Diagnostics.Stopwatch.GetTimestamp();
+            int pending = _pendingAckCount;
+            while (pending > 0)
+            {
+                TimeSpan remaining = _options.FlushTimeout - System.Diagnostics.Stopwatch.GetElapsedTime(started);
+                if (remaining <= TimeSpan.Zero)
+                {
+                    break;
+                }
+                await PollAsync(endpoint!, key, 0, true, remaining, cancellationToken).ConfigureAwait(false);
+                int left = await GetPendingAckCountAsync(cancellationToken).ConfigureAwait(false);
+                if (left >= pending)
+                {
+                    break;
+                }
+                pending = left;
+            }
+            if (pending > 0)
+            {
+                _logger.LogDebug("Stopping with {Pending} pending acknowledgement(s), they are sent with the next poll", pending);
+            }
+            else
+            {
+                _logger.LogDebug("Acknowledged the pending SETs before stopping");
+            }
         }
         catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
         {
@@ -709,11 +873,16 @@ public sealed class SsfPoller : IDisposable
         }
         catch (Exception ex)
         {
+            // best effort: neither the transmitter nor a store that fails, a database that is
+            // shutting down for instance, keeps the poller from stopping
             _logger.LogDebug("Could not acknowledge the pending SETs before stopping, they are sent with the next poll: {Reason}", ex.Message);
         }
         finally
         {
-            _polling.Release();
+            if (locked)
+            {
+                _polling.Release();
+            }
         }
     }
 
@@ -751,10 +920,14 @@ public sealed class SsfPoller : IDisposable
 
     private sealed record CheckedEndpoint(string Endpoint, SsfTransmitterUriPolicy Policy);
 
-    private readonly record struct PollResult(int Fetched, bool IsSkipped, bool EndpointUnknown)
+    /// <param name="Fetched">the number of SETs the transmitter returned</param>
+    /// <param name="Settled">the number of them that were acknowledged or reported as invalid</param>
+    /// <param name="IsSkipped">whether no request was sent</param>
+    /// <param name="EndpointUnknown">whether that was because the poll endpoint is not known yet</param>
+    private readonly record struct PollResult(int Fetched, int Settled, bool IsSkipped, bool EndpointUnknown)
     {
-        public static PollResult Skipped { get; } = new(0, true, false);
+        public static PollResult Skipped { get; } = new(0, 0, true, false);
 
-        public static PollResult NoEndpoint { get; } = new(0, true, true);
+        public static PollResult NoEndpoint { get; } = new(0, 0, true, true);
     }
 }

@@ -1,9 +1,12 @@
 using System.Text;
 using System.Text.Json.Nodes;
 
+using EasySsf.Core.Stream;
 using EasySsf.Receiver.Event;
+using EasySsf.Receiver.Poll;
 using EasySsf.Receiver.Push;
 using EasySsf.Receiver.Set;
+using EasySsf.Receiver.Stream;
 using EasySsf.Receiver.Transmitter;
 using EasySsf.Testing;
 
@@ -118,6 +121,62 @@ public sealed class SsfTransmittersTests : IDisposable
         processor.Options.SubjectIssuers = _ => ["https://tokens.example"];
         await processor.ProcessAsync(Set(_okta));
         Assert.Equal<IEnumerable<string>>([[_keycloak.Issuer], [_okta.Issuer], [_okta.Issuer, "https://tokens.example"]], issuers);
+    }
+
+    /// <summary>
+    /// A part that fails to stop, here a poller that was disposed of before, keeps neither the
+    /// stream registration of its transmitter nor the transmitters after it from stopping.
+    /// </summary>
+    [Fact]
+    public async Task EveryPartOfEveryTransmitterIsStoppedWhateverTheOneBeforeDid()
+    {
+        RecordingLogger<SsfTransmitter> log = new();
+        SsfTransmitter failing = Stoppable("keycloak", _keycloak, log);
+        SsfTransmitter fine = Stoppable("okta", _okta, log);
+        SsfTransmitters transmitters = new([failing, fine]);
+        transmitters.Start();
+        Assert.True(failing.StreamRegistrar!.IsRunning);
+        Assert.True(fine.StreamRegistrar!.IsRunning);
+        failing.Poller!.Dispose();
+
+        await transmitters.StopAsync();
+
+        Assert.False(failing.StreamRegistrar.IsRunning);
+        Assert.False(fine.StreamRegistrar.IsRunning);
+        Assert.Contains("Could not stop the poller of the SSF transmitter keycloak", Assert.Single(log.Warnings));
+
+        // a stop that is cancelled is not a part that failed
+        using CancellationTokenSource cancelled = new();
+        await cancelled.CancelAsync();
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(() => transmitters.StopAsync(cancelled.Token));
+    }
+
+    private SsfTransmitter Stoppable(string name, TestTransmitter transmitter, RecordingLogger<SsfTransmitter> log)
+    {
+        HttpClient http = transmitter.CreateHttpClient();
+        _disposables.Add(http);
+        SsfTransmitterMetadataResolver metadataResolver = new(transmitter.Issuer, null, http);
+        _disposables.Add(metadataResolver);
+        JwtSsfSetVerifier verifier = new(transmitter.Issuer, new Uri(transmitter.JwksUri), http);
+        _disposables.Add(verifier);
+        SsfReceiverStream receiverStream = new();
+        // no token the transmitter takes: the registrar keeps trying until it is stopped
+        ISsfTransmitterTokenProvider noToken = SsfTransmitterTokenProviders.Fixed("no-token");
+        SsfStreamClient streamClient = new(http, noToken, metadataResolver);
+        SsfStreamRegistrar registrar = SsfStreamRegistrar.ForManagedStream(streamClient, receiverStream,
+            SsfStreamConfiguration.Poll(["CaepSessionRevoked"], null));
+        SsfPoller poller = new(http, noToken, () => null, new SsfSetProcessor(verifier, null, []));
+        return new SsfTransmitterBuilder(name, transmitter.Issuer)
+        {
+            MetadataResolver = metadataResolver,
+            Verifier = verifier,
+            StreamClient = streamClient,
+            ReceiverStream = receiverStream,
+            StreamRegistrar = registrar,
+            Poller = poller,
+            AutoStartPolling = false,
+            Logger = log,
+        }.Build();
     }
 
     [Fact]

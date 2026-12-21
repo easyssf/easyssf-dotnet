@@ -147,8 +147,10 @@ public sealed class DbSharedReceiversTests
         Receiver b = setup.Receiver(setup.NewDedupStore());
         string jti = setup.Queue("session-1");
 
-        InvalidOperationException ex = await Assert.ThrowsAsync<InvalidOperationException>(() => a.Poller.PollNowAsync());
-        Assert.Contains("died", ex.Message);
+        // the failure does not end the poll, the SETs that came with this one are processed all the
+        // same; it is not acknowledged
+        Assert.Equal(1, await a.Poller.PollNowAsync());
+        Assert.Contains("died", a.Poller.LastPollError);
         Assert.Equal([jti], a.Handled);
         Assert.Empty(setup.Transmitter.AcknowledgedSets);
         Assert.Equal("IN_PROGRESS", await setup.StateAsync(jti));

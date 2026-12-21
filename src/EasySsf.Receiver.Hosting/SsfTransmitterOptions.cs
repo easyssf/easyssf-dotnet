@@ -383,6 +383,13 @@ public sealed class SsfPollOptions
     public TimeSpan LongPollingHold { get; set; } = TimeSpan.FromSeconds(30);
 
     /// <summary>
+    /// Whether a poll response with an empty body or without the <c>sets</c> member counts as a
+    /// response without SETs. RFC 8936 requires an empty <c>sets</c> object, so such an answer
+    /// fails the poll by default. For a transmitter that does not follow the RFC there.
+    /// </summary>
+    public bool AllowEmptyResponse { get; set; }
+
+    /// <summary>
     /// How the poller reacts when the transmitter rate-limits the poll endpoint.
     /// </summary>
     public SsfRateLimitOptions RateLimit { get; } = new();

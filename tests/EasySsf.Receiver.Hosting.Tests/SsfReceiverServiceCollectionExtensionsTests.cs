@@ -80,6 +80,7 @@ public sealed class SsfReceiverServiceCollectionExtensionsTests : IDisposable
             ["EasySsf:Receiver:Transmitters:b:DeliveryMethod"] = "Poll",
             ["EasySsf:Receiver:Transmitters:b:Poll:EndpointUrl"] = _okta.PollUri,
             ["EasySsf:Receiver:Transmitters:b:Poll:AutoStartup"] = "false",
+            ["EasySsf:Receiver:Transmitters:b:Poll:AllowEmptyResponse"] = "true",
         }, _keycloak, _okta);
         using ServiceProvider provider = services.BuildServiceProvider();
         SsfTransmitters transmitters = provider.GetRequiredService<SsfTransmitters>();
@@ -87,6 +88,7 @@ public sealed class SsfReceiverServiceCollectionExtensionsTests : IDisposable
         Assert.Null(transmitters.Primary);
         Assert.NotNull(transmitters.Get("b")!.Poller);
         Assert.False(transmitters.Get("b")!.AutoStartPolling);
+        Assert.True(transmitters.Get("b")!.Poller!.Options.AllowEmptyResponse);
         Assert.Null(transmitters.Get("a")!.Poller);
     }
 

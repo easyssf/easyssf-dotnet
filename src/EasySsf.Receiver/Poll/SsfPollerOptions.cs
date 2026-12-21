@@ -54,11 +54,29 @@ public sealed class SsfPollerOptions
     public TimeSpan? LongPollingHold { get; set; }
 
     /// <summary>
-    /// Whether <see cref="SsfPoller.StopAsync"/> sends the pending acknowledgements with a last
-    /// request, so that the transmitter does not deliver the SETs again after a restart;
+    /// Whether <see cref="SsfPoller.StopAsync"/> sends the pending acknowledgements with last
+    /// requests, so that the transmitter does not deliver the SETs again after a restart;
     /// <see langword="true"/> by default.
     /// </summary>
     public bool FlushOnStop { get; set; } = true;
+
+    /// <summary>
+    /// How long <see cref="SsfPoller.StopAsync"/> goes on sending pending acknowledgements, batch
+    /// after batch, 5 seconds by default. Every request is given the time that is left as its
+    /// timeout, for the response as a whole, so a transmitter that does not answer holds the
+    /// shutdown up no longer than that.
+    /// </summary>
+    public TimeSpan FlushTimeout { get; set; } = TimeSpan.FromSeconds(5);
+
+    /// <summary>
+    /// A poll response is a JSON object with a <c>sets</c> member, which is an empty JSON object if
+    /// there are no SETs (RFC 8936, section 2.3); any other answer fails the poll. For a transmitter
+    /// that answers a poll without SETs with an empty body or with a JSON object without
+    /// <c>sets</c>, against the RFC, such an answer can be taken for a response without SETs: set
+    /// this to <see langword="true"/>. A <c>sets</c> member that is not a JSON object fails the
+    /// poll all the same. <see langword="false"/> by default.
+    /// </summary>
+    public bool AllowEmptyResponse { get; set; }
 
     /// <summary>
     /// The maximum number of SETs fetched with one request, 100 by default.
@@ -108,6 +126,7 @@ public sealed class SsfPollerOptions
         ArgumentOutOfRangeException.ThrowIfLessThan(InitialDelay, TimeSpan.Zero, nameof(InitialDelay));
         ArgumentOutOfRangeException.ThrowIfLessThanOrEqual(EndpointRetry, TimeSpan.Zero, nameof(EndpointRetry));
         ArgumentOutOfRangeException.ThrowIfLessThanOrEqual(MaxPause, TimeSpan.Zero, nameof(MaxPause));
+        ArgumentOutOfRangeException.ThrowIfLessThanOrEqual(FlushTimeout, TimeSpan.Zero, nameof(FlushTimeout));
         if (LongPollingHold is { } hold)
         {
             ArgumentOutOfRangeException.ThrowIfLessThanOrEqual(hold, TimeSpan.Zero, nameof(LongPollingHold));
