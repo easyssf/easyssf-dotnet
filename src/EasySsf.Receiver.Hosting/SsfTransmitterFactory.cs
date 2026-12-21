@@ -1,4 +1,5 @@
 using System.Security.Cryptography;
+using System.Security.Cryptography.X509Certificates;
 
 using EasySsf.Core;
 using EasySsf.Core.Stream;
@@ -244,33 +245,141 @@ public static class SsfTransmitterFactory
     {
         SsfPrivateKeyJwtOptions jwt = oauth2.PrivateKeyJwt;
         string setting = prefix + "OAuth2:PrivateKeyJwt:";
-        if (string.IsNullOrWhiteSpace(jwt.PrivateKey))
+        if (MissingPrivateKey(prefix, jwt) is { } missing)
         {
-            throw new SsfReceiverConfigurationException(setting + "PrivateKey", null,
-                "The private key to sign the client assertion with is required for " + prefix + "OAuth2:ClientAuthenticationMethod=PrivateKeyJwt");
+            throw new SsfReceiverConfigurationException(setting + missing.Setting, null, missing.Reason);
         }
-        AsymmetricAlgorithm privateKey;
+        credentials.ClientAssertionAlgorithm = string.IsNullOrWhiteSpace(jwt.Algorithm) ? null : jwt.Algorithm;
+        ILogger<ClientCredentialsSsfTransmitterTokenProvider>? logger = loggerFactory?.CreateLogger<ClientCredentialsSsfTransmitterTokenProvider>();
+        // the provider lives as long as the application, and so do the key and the certificate
+        X509Certificate2? certificate = null;
+        AsymmetricAlgorithm? privateKey = null;
         try
         {
-            // a path or the PEM content itself
-            string pem = jwt.PrivateKey.Contains("-----BEGIN", StringComparison.Ordinal) ? jwt.PrivateKey : File.ReadAllText(jwt.PrivateKey);
-            privateKey = ReadPrivateKey(pem, jwt.PrivateKeyPassword);
+            if (!string.IsNullOrWhiteSpace(jwt.CertificateStore.Thumbprint))
+            {
+                certificate = FindCertificate(setting, jwt.CertificateStore);
+            }
+            else
+            {
+                try
+                {
+                    // a path or the PEM content itself
+                    privateKey = ReadPrivateKey(ReadPem(jwt.PrivateKey!), jwt.PrivateKeyPassword);
+                }
+                catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or CryptographicException or ArgumentException)
+                {
+                    // never the value: it may be the key itself
+                    throw new SsfReceiverConfigurationException(setting + "PrivateKey", null, "The private key could not be read: " + ex.Message);
+                }
+                if (!string.IsNullOrWhiteSpace(jwt.Certificate))
+                {
+                    certificate = ReadCertificate(setting, jwt.Certificate, privateKey);
+                    privateKey.Dispose();
+                    privateKey = null;
+                }
+            }
+            try
+            {
+                return (certificate is not null)
+                    ? ClientCredentialsSsfTransmitterTokenProvider.WithCertificateCredential(httpClient, oauth2.TokenUri!, oauth2.ClientId!,
+                        certificate, jwt.KeyId, credentials, logger)
+                    : ClientCredentialsSsfTransmitterTokenProvider.WithPrivateKeyJwt(httpClient, oauth2.TokenUri!, oauth2.ClientId!, privateKey!,
+                        jwt.KeyId, credentials, logger);
+            }
+            catch (ArgumentException ex)
+            {
+                throw new SsfReceiverConfigurationException(setting + (string.IsNullOrWhiteSpace(jwt.Algorithm) ? "PrivateKey" : "Algorithm"),
+                    jwt.Algorithm, ex.Message);
+            }
+        }
+        catch
+        {
+            certificate?.Dispose();
+            privateKey?.Dispose();
+            throw;
+        }
+    }
+
+    /// <summary>
+    /// Which setting a client that signs its assertion lacks or has too much of, <see langword="null"/>
+    /// if the key is configured in one way: as PEM, or as a certificate of the certificate store.
+    /// </summary>
+    private static (string Setting, string Reason)? MissingPrivateKey(string prefix, SsfPrivateKeyJwtOptions jwt)
+    {
+        bool store = !string.IsNullOrWhiteSpace(jwt.CertificateStore.Thumbprint);
+        bool pem = !string.IsNullOrWhiteSpace(jwt.PrivateKey);
+        if (!store && !pem)
+        {
+            return ("PrivateKey", "The private key to sign the client assertion with is required for " + prefix
+                + "OAuth2:ClientAuthenticationMethod=PrivateKeyJwt: " + prefix + "OAuth2:PrivateKeyJwt:PrivateKey, or the certificate with its key"
+                + " in the certificate store, " + prefix + "OAuth2:PrivateKeyJwt:CertificateStore:Thumbprint");
+        }
+        if (store && (pem || !string.IsNullOrWhiteSpace(jwt.Certificate)))
+        {
+            return ("CertificateStore:Thumbprint", "The key comes from the certificate store or from " + prefix
+                + "OAuth2:PrivateKeyJwt:PrivateKey and Certificate, not from both");
+        }
+        return null;
+    }
+
+    private static string ReadPem(string pathOrContent)
+    {
+        return pathOrContent.Contains("-----BEGIN", StringComparison.Ordinal) ? pathOrContent : File.ReadAllText(pathOrContent);
+    }
+
+    /// <summary>
+    /// The certificate of the configured private key, with that key.
+    /// </summary>
+    private static X509Certificate2 ReadCertificate(string setting, string pathOrContent, AsymmetricAlgorithm privateKey)
+    {
+        try
+        {
+            using X509Certificate2 certificate = X509Certificate2.CreateFromPem(ReadPem(pathOrContent));
+            return privateKey switch
+            {
+                RSA rsa => certificate.CopyWithPrivateKey(rsa),
+                ECDsa ec => certificate.CopyWithPrivateKey(ec),
+                _ => throw new ArgumentException("Not an RSA or EC key"),
+            };
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or CryptographicException or ArgumentException)
         {
-            // never the value: it may be the key itself
-            throw new SsfReceiverConfigurationException(setting + "PrivateKey", null, "The private key could not be read: " + ex.Message);
+            throw new SsfReceiverConfigurationException(setting + "Certificate", null,
+                "The certificate could not be read, or it is not the one of the private key: " + ex.Message);
         }
-        credentials.ClientAssertionAlgorithm = string.IsNullOrWhiteSpace(jwt.Algorithm) ? null : jwt.Algorithm;
+    }
+
+    /// <summary>
+    /// The newest certificate with the thumbprint and a private key in the certificate store.
+    /// </summary>
+    private static X509Certificate2 FindCertificate(string setting, SsfCertificateStoreOptions options)
+    {
+        // as the certificate store shows it: with spaces or colons, in either case
+        string thumbprint = new(options.Thumbprint!.Where(char.IsAsciiHexDigit).ToArray());
+        string where = options.StoreLocation + "\\" + options.StoreName;
         try
         {
-            return ClientCredentialsSsfTransmitterTokenProvider.WithPrivateKeyJwt(httpClient, oauth2.TokenUri!, oauth2.ClientId!, privateKey,
-                jwt.KeyId, credentials, loggerFactory?.CreateLogger<ClientCredentialsSsfTransmitterTokenProvider>());
+            using X509Store store = new(options.StoreName, options.StoreLocation);
+            store.Open(OpenFlags.ReadOnly | OpenFlags.OpenExistingOnly);
+            // not only valid ones: whether the certificate is trusted is for the authorization server to say
+            X509Certificate2Collection found = store.Certificates.Find(X509FindType.FindByThumbprint, thumbprint, validOnly: false);
+            X509Certificate2? certificate = found.Where(candidate => candidate.HasPrivateKey).OrderByDescending(candidate => candidate.NotBefore).FirstOrDefault();
+            foreach (X509Certificate2 other in found)
+            {
+                if (!ReferenceEquals(other, certificate))
+                {
+                    other.Dispose();
+                }
+            }
+            return certificate ?? throw new SsfReceiverConfigurationException(setting + "CertificateStore:Thumbprint", options.Thumbprint,
+                (found.Count == 0) ? "The certificate store " + where + " has no certificate with this thumbprint"
+                    : "The certificate with this thumbprint in the certificate store " + where + " has no private key");
         }
-        catch (ArgumentException ex)
+        catch (CryptographicException ex)
         {
-            privateKey.Dispose();
-            throw new SsfReceiverConfigurationException(setting + "Algorithm", jwt.Algorithm, ex.Message);
+            throw new SsfReceiverConfigurationException(setting + "CertificateStore:Thumbprint", options.Thumbprint,
+                "The certificate store " + where + " could not be read: " + ex.Message);
         }
     }
 
@@ -505,10 +614,9 @@ public static class SsfTransmitterFactory
                 failures.Add($"{prefix}OAuth2:ClientId: {missing}");
             }
             if (options.OAuth2.ClientAuthenticationMethod == SsfClientAuthenticationMethod.PrivateKeyJwt
-                    && string.IsNullOrWhiteSpace(options.OAuth2.PrivateKeyJwt.PrivateKey))
+                    && MissingPrivateKey(prefix, options.OAuth2.PrivateKeyJwt) is { } missingKey)
             {
-                failures.Add($"{prefix}OAuth2:PrivateKeyJwt:PrivateKey: The private key to sign the client assertion with is required for"
-                    + $" {prefix}OAuth2:ClientAuthenticationMethod=PrivateKeyJwt");
+                failures.Add($"{prefix}OAuth2:PrivateKeyJwt:{missingKey.Setting}: {missingKey.Reason}");
             }
         }
         if (options.Stream.Management == SsfStreamManagement.Receiver)

@@ -86,6 +86,8 @@ public sealed class TestTransmitter : IDisposable
 
     private volatile string? _assertionSubject;
 
+    private volatile string? _lastClientAssertion;
+
     private readonly HashSet<string> _usedAssertionIds = new(StringComparer.Ordinal);
 
     private readonly List<string> _clientAuthenticationFailures = [];
@@ -353,6 +355,7 @@ public sealed class TestTransmitter : IDisposable
         StreamIssuer = null;
         SeveralStreamsAllowed = false;
         RequireClientSecret();
+        _lastClientAssertion = null;
         lock (_clientAuthenticationFailures)
         {
             _clientAuthenticationFailures.Clear();
@@ -427,6 +430,12 @@ public sealed class TestTransmitter : IDisposable
         };
         return Sign(issuerKey, (issuerKey.Ec is null) ? "RS256" : AlgorithmOf(issuerKey), JwtType, claims);
     }
+
+    /// <summary>
+    /// The <c>client_assertion</c> of the most recent token request, accepted or not,
+    /// <see langword="null"/> if none carried one: to look at the header and claims a client sends.
+    /// </summary>
+    public string? LastClientAssertion => _lastClientAssertion;
 
     /// <summary>
     /// Why the token endpoint refused clients, in the order of the requests.
@@ -758,6 +767,10 @@ public sealed class TestTransmitter : IDisposable
     private HttpResponseMessage HandleToken(HttpRequestMessage request, string body)
     {
         Dictionary<string, string> form = Form(body);
+        if (form.TryGetValue("client_assertion", out string? clientAssertion))
+        {
+            _lastClientAssertion = clientAssertion;
+        }
         string? failure = AuthenticateClient(request, form);
         if (failure is not null)
         {

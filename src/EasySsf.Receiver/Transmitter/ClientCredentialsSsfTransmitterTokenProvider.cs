@@ -3,6 +3,7 @@ using System.Buffers.Text;
 using System.Net;
 using System.Net.Http.Headers;
 using System.Security.Cryptography;
+using System.Security.Cryptography.X509Certificates;
 using System.Text;
 using System.Text.Json;
 
@@ -19,8 +20,9 @@ namespace EasySsf.Receiver.Transmitter;
 /// The client authenticates with its secret (<c>client_secret_basic</c>, or
 /// <c>client_secret_post</c> with <see cref="SsfClientCredentialsOptions.AuthenticateWithRequestBody"/>),
 /// or with its TLS client certificate, see <see cref="WithTlsClientAuthentication"/>, or with a JWT
-/// it signs with its private key, see <see cref="WithPrivateKeyJwt"/>, or with a JWT of the platform
-/// it runs on, see <see cref="WithClientAssertion"/>.
+/// it signs with its private key, see <see cref="WithPrivateKeyJwt"/>, or with the key of its
+/// certificate, see <see cref="WithCertificateCredential"/>, or with a JWT of the platform it runs
+/// on, see <see cref="WithClientAssertion"/>.
 /// </para>
 /// </summary>
 public sealed class ClientCredentialsSsfTransmitterTokenProvider : ISsfTransmitterTokenProvider, IDisposable
@@ -42,6 +44,17 @@ public sealed class ClientCredentialsSsfTransmitterTokenProvider : ISsfTransmitt
     private readonly AsymmetricAlgorithm? _assertionKey;
 
     private readonly string? _assertionKeyId;
+
+    /// <summary>
+    /// The <c>x5t#S256</c> header of the assertion (RFC 7515, section 4.1.8), <see langword="null"/>
+    /// for a client that signs with a key without a certificate.
+    /// </summary>
+    private readonly string? _assertionCertificateThumbprint;
+
+    /// <summary>
+    /// Whether the key was taken from a certificate by this provider, which then disposes of it.
+    /// </summary>
+    private readonly bool _ownsAssertionKey;
 
     private readonly ISsfClientAssertionProvider? _assertionProvider;
 
@@ -69,8 +82,14 @@ public sealed class ClientCredentialsSsfTransmitterTokenProvider : ISsfTransmitt
 
     private ClientCredentialsSsfTransmitterTokenProvider(HttpClient httpClient, Uri tokenUri, string? clientId, string? clientSecret,
             AsymmetricAlgorithm? assertionKey, string? assertionKeyId, ISsfClientAssertionProvider? assertionProvider,
-            SsfClientCredentialsOptions? options)
+            SsfClientCredentialsOptions? options, X509Certificate2? assertionCertificate = null)
     {
+        if (assertionCertificate is not null)
+        {
+            // RFC 7515, section 4.1.8: the SHA-256 digest of the DER encoding, base64url
+            _assertionCertificateThumbprint = Base64Url.EncodeToString(SHA256.HashData(assertionCertificate.RawData));
+            _ownsAssertionKey = true;
+        }
         ArgumentNullException.ThrowIfNull(httpClient);
         ArgumentNullException.ThrowIfNull(tokenUri);
         _httpClient = httpClient;
@@ -87,7 +106,7 @@ public sealed class ClientCredentialsSsfTransmitterTokenProvider : ISsfTransmitt
         }
         if (_assertionKey is not null)
         {
-            _ = AssertionAlgorithm(_assertionKey, _options.ClientAssertionAlgorithm);
+            _ = AssertionAlgorithm(_assertionKey, _options.ClientAssertionAlgorithm, _assertionCertificateThumbprint is not null);
         }
         else if (!string.IsNullOrWhiteSpace(_options.ClientAssertionAlgorithm))
         {
@@ -152,12 +171,54 @@ public sealed class ClientCredentialsSsfTransmitterTokenProvider : ISsfTransmitt
         ArgumentNullException.ThrowIfNull(privateKey);
         ClientCredentialsSsfTransmitterTokenProvider provider = new(httpClient, tokenUri, RequireClientId(clientId), null, privateKey, keyId,
             null, options);
-        if (AssertionAlgorithm(privateKey, provider._options.ClientAssertionAlgorithm) == "ES256")
+        provider.WarnAboutEs256(logger);
+        return provider;
+    }
+
+    /// <summary>
+    /// A provider for a client that authenticates with a JWT it signs with the private key of its
+    /// X.509 certificate: <c>private_key_jwt</c> as <see cref="WithPrivateKeyJwt"/>, for an
+    /// authorization server that knows the client by a certificate and finds it by its thumbprint,
+    /// as Microsoft Entra ID does for its certificate credentials. The assertion differs in what
+    /// Entra ID asks for: the header <c>x5t#S256</c> with the SHA-256 thumbprint of the certificate
+    /// (RFC 7515, section 4.1.8) and <c>typ</c> of <c>JWT</c>, the claim <c>nbf</c>, and
+    /// <c>PS256</c> instead of <c>RS256</c> as the algorithm of an RSA key unless
+    /// <see cref="SsfClientCredentialsOptions.ClientAssertionAlgorithm"/> names another.
+    /// </summary>
+    /// <param name="httpClient">calls the token endpoint</param>
+    /// <param name="tokenUri">the token endpoint of the authorization server of the transmitter</param>
+    /// <param name="clientId">the client identifier of the receiver</param>
+    /// <param name="certificate">
+    /// the certificate with its RSA or EC private key, which need not be exportable: a certificate
+    /// of the certificate store of Windows works as one read from a file. The caller owns the
+    /// certificate and keeps it alive as long as the provider.
+    /// </param>
+    /// <param name="keyId">the <c>kid</c> header of the assertion; <see langword="null"/> to send none, the thumbprint tells the key</param>
+    /// <param name="options">scopes, the algorithm and audience of the assertion and expiry handling, the defaults if <see langword="null"/></param>
+    /// <param name="logger">warns about a key of the curve P-256, nothing if <see langword="null"/></param>
+    /// <exception cref="ArgumentException">if the certificate has no RSA or EC private key, or the algorithm does not fit it</exception>
+    public static ClientCredentialsSsfTransmitterTokenProvider WithCertificateCredential(HttpClient httpClient, Uri tokenUri, string clientId,
+            X509Certificate2 certificate, string? keyId = null, SsfClientCredentialsOptions? options = null,
+            ILogger<ClientCredentialsSsfTransmitterTokenProvider>? logger = null)
+    {
+        ArgumentNullException.ThrowIfNull(certificate);
+        AsymmetricAlgorithm? privateKey = (AsymmetricAlgorithm?)certificate.GetRSAPrivateKey() ?? certificate.GetECDsaPrivateKey();
+        if (privateKey is null)
         {
-            // draft-jones-jose-update-alg-recommendations-00, section 3.1: deprecated
-            logger?.LogWarning("The client assertions of {ClientId} for {TokenUri} are signed with ES256: algorithms on 256-bit elliptic curves"
-                + " are being deprecated for JOSE, use an RSA key of 3072 bits or more or an EC key of the curve P-384 or P-521", clientId, tokenUri);
+            throw new ArgumentException("The certificate " + certificate.Subject + " has no RSA or EC private key", nameof(certificate));
         }
+        ClientCredentialsSsfTransmitterTokenProvider provider;
+        try
+        {
+            provider = new ClientCredentialsSsfTransmitterTokenProvider(httpClient, tokenUri, RequireClientId(clientId), null, privateKey, keyId,
+                null, options, certificate);
+        }
+        catch
+        {
+            privateKey.Dispose();
+            throw;
+        }
+        provider.WarnAboutEs256(logger);
         return provider;
     }
 
@@ -185,6 +246,16 @@ public sealed class ClientCredentialsSsfTransmitterTokenProvider : ISsfTransmitt
     /// How tokens are obtained.
     /// </summary>
     public SsfClientCredentialsOptions Options => _options;
+
+    private void WarnAboutEs256(ILogger? logger)
+    {
+        if (AssertionAlgorithm(_assertionKey!, _options.ClientAssertionAlgorithm, _assertionCertificateThumbprint is not null) == "ES256")
+        {
+            // draft-jones-jose-update-alg-recommendations-00, section 3.1: deprecated
+            logger?.LogWarning("The client assertions of {ClientId} for {TokenUri} are signed with ES256: algorithms on 256-bit elliptic curves"
+                + " are being deprecated for JOSE, use an RSA key of 3072 bits or more or an EC key of the curve P-384 or P-521", _clientId, _tokenUri);
+        }
+    }
 
     private static string RequireClientId(string clientId)
     {
@@ -232,11 +303,14 @@ public sealed class ClientCredentialsSsfTransmitterTokenProvider : ISsfTransmitt
     /// The algorithm a key signs client assertions with: the one asked for if it fits the key, else
     /// the default of the key.
     /// </summary>
-    private static string AssertionAlgorithm(AsymmetricAlgorithm key, string? configured)
+    /// <param name="key">the key of the client</param>
+    /// <param name="configured">the algorithm asked for, <see langword="null"/> or blank for the default</param>
+    /// <param name="certificateCredential">whether the key is the one of a certificate the authorization server knows the client by: Microsoft Entra ID asks for <c>PS256</c> there</param>
+    private static string AssertionAlgorithm(AsymmetricAlgorithm key, string? configured, bool certificateCredential)
     {
         string defaultAlgorithm = key switch
         {
-            RSA => "RS256",
+            RSA => certificateCredential ? "PS256" : "RS256",
             // RFC 7518, section 3.4: the curve decides the algorithm
             ECDsa { KeySize: 256 } => "ES256",
             ECDsa { KeySize: 384 } => "ES384",
@@ -269,7 +343,7 @@ public sealed class ClientCredentialsSsfTransmitterTokenProvider : ISsfTransmitt
         string algorithm;
         try
         {
-            algorithm = AssertionAlgorithm(key, _options.ClientAssertionAlgorithm);
+            algorithm = AssertionAlgorithm(key, _options.ClientAssertionAlgorithm, _assertionCertificateThumbprint is not null);
         }
         catch (ArgumentException ex)
         {
@@ -282,6 +356,12 @@ public sealed class ClientCredentialsSsfTransmitterTokenProvider : ISsfTransmitt
             {
                 writer.WriteString("kid", _assertionKeyId);
             }
+            if (_assertionCertificateThumbprint is not null)
+            {
+                // what Microsoft Entra ID asks of a certificate credential
+                writer.WriteString("typ", "JWT");
+                writer.WriteString("x5t#S256", _assertionCertificateThumbprint);
+            }
         });
         string claims = Encode(writer =>
         {
@@ -290,6 +370,10 @@ public sealed class ClientCredentialsSsfTransmitterTokenProvider : ISsfTransmitt
             writer.WriteString("aud", string.IsNullOrWhiteSpace(_options.ClientAssertionAudience) ? _tokenUri.ToString() : _options.ClientAssertionAudience);
             writer.WriteString("jti", Guid.NewGuid().ToString());
             writer.WriteNumber("iat", now.ToUnixTimeSeconds());
+            if (_assertionCertificateThumbprint is not null)
+            {
+                writer.WriteNumber("nbf", now.ToUnixTimeSeconds());
+            }
             writer.WriteNumber("exp", (now + ClientAssertionLifetime).ToUnixTimeSeconds());
         });
         byte[] signingInput = Encoding.ASCII.GetBytes(header + "." + claims);
@@ -431,6 +515,10 @@ public sealed class ClientCredentialsSsfTransmitterTokenProvider : ISsfTransmitt
 
     public void Dispose()
     {
+        if (_ownsAssertionKey)
+        {
+            _assertionKey?.Dispose();
+        }
         _lock.Dispose();
     }
 }

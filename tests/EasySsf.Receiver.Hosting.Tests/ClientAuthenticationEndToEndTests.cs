@@ -1,4 +1,7 @@
+using System.Buffers.Text;
 using System.Security.Cryptography;
+using System.Security.Cryptography.X509Certificates;
+using System.Text.Json;
 using System.Text.Json.Nodes;
 
 using EasySsf.Receiver.Event;
@@ -110,6 +113,105 @@ public sealed class ClientAuthenticationEndToEndTests : IDisposable
             ("EasySsf:Receiver:OAuth2:PrivateKeyJwt:PrivateKeyPassword", "s3cr3t"),
             ("EasySsf:Receiver:OAuth2:PrivateKeyJwt:Audience", _transmitter.Issuer));
         await DeliversASetAsync(provider);
+    }
+
+    /// <summary>
+    /// A client the authorization server knows by its certificate, as Microsoft Entra ID does: the
+    /// assertion names the certificate by its thumbprint.
+    /// </summary>
+    [Fact]
+    public async Task PrivateKeyJwtWithTheCertificateOfTheKey()
+    {
+        using TestTlsIdentity identity = TestTlsIdentity.Create("receiver");
+        using TestSigningKey key = TestSigningKey.FromCertificate(identity.Certificate, "receiver-certificate");
+        string certificateFile = Path.Combine(_directory, "receiver.crt");
+        await File.WriteAllTextAsync(certificateFile, identity.CertificatePem);
+        _transmitter.RequirePrivateKeyJwt(key);
+        using ServiceProvider provider = Receiver(
+            ("EasySsf:Receiver:OAuth2:ClientAuthenticationMethod", "PrivateKeyJwt"),
+            ("EasySsf:Receiver:OAuth2:PrivateKeyJwt:PrivateKey", identity.PrivateKeyPem),
+            ("EasySsf:Receiver:OAuth2:PrivateKeyJwt:Certificate", certificateFile));
+        await DeliversASetAsync(provider);
+        AssertNamesTheCertificate(identity, "PS256");
+    }
+
+    /// <summary>
+    /// The certificate and its key from the certificate store of the operating system. Not on
+    /// macOS, where the store is the keychain of the user who runs the tests, which a test should
+    /// not write to.
+    /// </summary>
+    [Fact]
+    public async Task PrivateKeyJwtWithACertificateOfTheCertificateStore()
+    {
+        if (OperatingSystem.IsMacOS())
+        {
+            return;
+        }
+        using TestTlsIdentity identity = TestTlsIdentity.Create("easyssf-test-" + Guid.NewGuid());
+        using TestSigningKey key = TestSigningKey.FromCertificate(identity.Certificate, "receiver-certificate");
+        _transmitter.RequirePrivateKeyJwt(key);
+        using X509Store store = new(StoreName.My, StoreLocation.CurrentUser);
+        store.Open(OpenFlags.ReadWrite);
+        store.Add(identity.Certificate);
+        try
+        {
+            // as the certificate store of Windows shows a thumbprint
+            string thumbprint = string.Join(' ', identity.Certificate.Thumbprint.Chunk(2).Select(pair => new string(pair))).ToLowerInvariant();
+            using ServiceProvider provider = Receiver(
+                ("EasySsf:Receiver:OAuth2:ClientAuthenticationMethod", "PrivateKeyJwt"),
+                ("EasySsf:Receiver:OAuth2:PrivateKeyJwt:CertificateStore:Thumbprint", thumbprint),
+                ("EasySsf:Receiver:OAuth2:PrivateKeyJwt:Algorithm", "RS256"));
+            await DeliversASetAsync(provider);
+            AssertNamesTheCertificate(identity, "RS256");
+        }
+        finally
+        {
+            store.Remove(identity.Certificate);
+        }
+    }
+
+    [Fact]
+    public void CertificateThatIsMissingOrNotTheOneOfTheKeyIsReported()
+    {
+        using TestTlsIdentity identity = TestTlsIdentity.Create("receiver");
+        using TestTlsIdentity other = TestTlsIdentity.Create("other");
+        using ServiceProvider notInStore = Receiver(
+            ("EasySsf:Receiver:OAuth2:ClientAuthenticationMethod", "PrivateKeyJwt"),
+            ("EasySsf:Receiver:OAuth2:PrivateKeyJwt:CertificateStore:Thumbprint", "00112233445566778899AABBCCDDEEFF00112233"));
+        SsfReceiverConfigurationException ex = Assert.Throws<SsfReceiverConfigurationException>(() => notInStore.GetRequiredService<SsfTransmitters>());
+        Assert.Equal("EasySsf:Receiver:OAuth2:PrivateKeyJwt:CertificateStore:Thumbprint", ex.Key);
+        Assert.Contains("CurrentUser\\My", ex.Message);
+
+        using ServiceProvider mismatch = Receiver(
+            ("EasySsf:Receiver:OAuth2:ClientAuthenticationMethod", "PrivateKeyJwt"),
+            ("EasySsf:Receiver:OAuth2:PrivateKeyJwt:PrivateKey", identity.PrivateKeyPem),
+            ("EasySsf:Receiver:OAuth2:PrivateKeyJwt:Certificate", other.CertificatePem));
+        ex = Assert.Throws<SsfReceiverConfigurationException>(() => mismatch.GetRequiredService<SsfTransmitters>());
+        Assert.Equal("EasySsf:Receiver:OAuth2:PrivateKeyJwt:Certificate", ex.Key);
+        Assert.DoesNotContain("BEGIN", ex.Message);
+
+        // the key comes from one place
+        using ServiceProvider both = Receiver(
+            ("EasySsf:Receiver:OAuth2:ClientAuthenticationMethod", "PrivateKeyJwt"),
+            ("EasySsf:Receiver:OAuth2:PrivateKeyJwt:PrivateKey", identity.PrivateKeyPem),
+            ("EasySsf:Receiver:OAuth2:PrivateKeyJwt:CertificateStore:Thumbprint", identity.Certificate.Thumbprint));
+        Exception invalid = Assert.ThrowsAny<Exception>(() => both.GetRequiredService<SsfTransmitters>());
+        Assert.Contains("EasySsf:Receiver:OAuth2:PrivateKeyJwt:CertificateStore:Thumbprint", invalid.Message);
+        Assert.Contains("not from both", invalid.Message);
+    }
+
+    /// <summary>
+    /// The assertion the transmitter accepted carries what Microsoft Entra ID asks for.
+    /// </summary>
+    private void AssertNamesTheCertificate(TestTlsIdentity identity, string algorithm)
+    {
+        string[] parts = _transmitter.LastClientAssertion!.Split('.');
+        using JsonDocument header = JsonDocument.Parse(Base64Url.DecodeFromChars(parts[0]));
+        using JsonDocument claims = JsonDocument.Parse(Base64Url.DecodeFromChars(parts[1]));
+        Assert.Equal(algorithm, header.RootElement.GetProperty("alg").GetString());
+        Assert.Equal("JWT", header.RootElement.GetProperty("typ").GetString());
+        Assert.Equal(Base64Url.EncodeToString(SHA256.HashData(identity.Certificate.RawData)), header.RootElement.GetProperty("x5t#S256").GetString());
+        Assert.True(claims.RootElement.TryGetProperty("nbf", out _));
     }
 
     [Fact]
