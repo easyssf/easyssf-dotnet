@@ -54,6 +54,15 @@ public sealed class SsfPoller : IDisposable
     private const int MaxRequestsPerPoll = 100;
 
     /// <summary>
+    /// The most reports about SETs with a <c>jti</c> no store can keep that wait for the next
+    /// request, and the longest such <c>jti</c> that is reported at all, in characters: what is
+    /// kept in memory for a transmitter that does not follow the rules is bounded.
+    /// </summary>
+    private const int MaxUnstoredReports = 100;
+
+    private const int MaxReportedJtiLength = 8 * 1024;
+
+    /// <summary>
     /// How much longer than the hold time of the transmitter a long poll waits for the response.
     /// </summary>
     private static readonly TimeSpan LongPollMargin = TimeSpan.FromSeconds(10);
@@ -111,6 +120,12 @@ public sealed class SsfPoller : IDisposable
     private int _emptyResponseSeen;
 
     private volatile int _pendingAckCount;
+
+    /// <summary>
+    /// The error reports for SETs whose <c>jti</c> a store cannot keep, see
+    /// <see cref="RecordAsync"/>; guarded by itself.
+    /// </summary>
+    private readonly List<SsfPendingAck> _unstoredReports = [];
 
     /// <summary>the endpoint and policy last checked, so that an endpoint is checked once, not per poll</summary>
     private volatile CheckedEndpoint? _checkedEndpoint;
@@ -293,9 +308,17 @@ public sealed class SsfPoller : IDisposable
         {
             return 0;
         }
-        int count = await _options.AckStore.CountAsync(key, cancellationToken).ConfigureAwait(false);
+        int count = await _options.AckStore.CountAsync(key, cancellationToken).ConfigureAwait(false) + UnstoredReportCount();
         _pendingAckCount = count;
         return count;
+    }
+
+    private int UnstoredReportCount()
+    {
+        lock (_unstoredReports)
+        {
+            return _unstoredReports.Count;
+        }
     }
 
     private static DateTimeOffset? Instant(long ticks)
@@ -597,10 +620,36 @@ public sealed class SsfPoller : IDisposable
         return false;
     }
 
+    /// <summary>
+    /// Remembers what the transmitter is to be told about a SET with the next request. A report
+    /// about a SET whose <c>jti</c> is longer than <see cref="SsfSetVerifierOptions.MaxJtiLength"/>
+    /// is kept in memory instead of the store: the store need not be able to keep such a
+    /// <c>jti</c>, the database stores have a column of that length for it, and a SET that is not
+    /// reported is delivered again for good. Such a SET is never acknowledged, the verifier rejects
+    /// it. After a restart the transmitter delivers it once more and it is reported then.
+    /// </summary>
     private async Task RecordAsync(string key, SsfPendingAck ack, CancellationToken cancellationToken)
     {
-        await _options.AckStore.RecordAsync(key, ack, cancellationToken).ConfigureAwait(false);
-        _pendingAckCount = await _options.AckStore.CountAsync(key, cancellationToken).ConfigureAwait(false);
+        if (ack.Jti.Length > SsfSetVerifierOptions.MaxJtiLength)
+        {
+            lock (_unstoredReports)
+            {
+                if (ack.Jti.Length > MaxReportedJtiLength || _unstoredReports.Count >= MaxUnstoredReports)
+                {
+                    // a transmitter that is broken beyond that keeps its SETs
+                    _logger.LogWarning("Not reporting the polled SET with a jti of {Length} characters to the transmitter:"
+                        + " it is too long, or too many such SETs wait to be reported", ack.Jti.Length);
+                    return;
+                }
+                _unstoredReports.RemoveAll(report => report.Jti == ack.Jti);
+                _unstoredReports.Add(ack);
+            }
+        }
+        else
+        {
+            await _options.AckStore.RecordAsync(key, ack, cancellationToken).ConfigureAwait(false);
+        }
+        _pendingAckCount = await _options.AckStore.CountAsync(key, cancellationToken).ConfigureAwait(false) + UnstoredReportCount();
     }
 
     /// <summary>
@@ -619,9 +668,14 @@ public sealed class SsfPoller : IDisposable
     {
         CheckEndpoint(endpoint);
         IReadOnlyList<SsfPendingAck> pending = await _options.AckStore.PendingAsync(key, _options.MaxAckBatch, cancellationToken).ConfigureAwait(false);
+        List<SsfPendingAck> unstored;
+        lock (_unstoredReports)
+        {
+            unstored = [.. _unstoredReports];
+        }
         JsonArray acks = [];
         JsonObject errors = [];
-        foreach (SsfPendingAck ack in pending)
+        foreach (SsfPendingAck ack in pending.Concat(unstored))
         {
             if (ack.IsError)
             {
@@ -698,7 +752,17 @@ public sealed class SsfPoller : IDisposable
         if (pending.Count > 0)
         {
             await _options.AckStore.RemoveAsync(key, pending.Select(ack => ack.Jti), cancellationToken).ConfigureAwait(false);
-            _pendingAckCount = await _options.AckStore.CountAsync(key, cancellationToken).ConfigureAwait(false);
+        }
+        if (unstored.Count > 0)
+        {
+            lock (_unstoredReports)
+            {
+                _unstoredReports.RemoveAll(unstored.Contains);
+            }
+        }
+        if (pending.Count > 0 || unstored.Count > 0)
+        {
+            _pendingAckCount = await _options.AckStore.CountAsync(key, cancellationToken).ConfigureAwait(false) + UnstoredReportCount();
         }
         _options.Metrics.PollCompleted(_options.Transmitter, _options.TimeProvider.GetElapsedTime(started), true);
         return response;

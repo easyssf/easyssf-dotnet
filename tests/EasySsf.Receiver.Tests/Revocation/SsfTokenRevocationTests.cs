@@ -239,6 +239,42 @@ public class SsfTokenRevocationTests
         Assert.Equal(200_000, store.Count);
     }
 
+    /// <summary>
+    /// The removal of expired revocations runs while other threads revoke: a session or subject that
+    /// is revoked again in that moment has a new revocation under the key of the expired one, which
+    /// must not be removed with it. A revoked token would be accepted again.
+    /// </summary>
+    [Fact]
+    public async Task RemovalOfExpiredRevocationsDoesNotRemoveTheOnesThatWereRenewedMeanwhile()
+    {
+        const int count = 50_000;
+        TestClock clock = new(Now);
+        InMemorySsfTokenRevocationStore store = new(TimeSpan.FromMinutes(1), clock);
+        for (int i = 0; i < count; i++)
+        {
+            await store.RevokeSessionAsync(Issuer, "session-" + i);
+            await store.RevokeSubjectAsync(Issuer, "user-" + i, Now);
+        }
+        // all expired, and due for removal with the next revocation
+        clock.Advance(TimeSpan.FromMinutes(2));
+        DateTimeOffset again = clock.GetUtcNow();
+
+        await Parallel.ForAsync(0, count, async (i, _) =>
+        {
+            await store.RevokeSessionAsync(Issuer, "session-" + i);
+            await store.RevokeSubjectAsync(Issuer, "user-" + i, again);
+        });
+
+        int lostSessions = 0;
+        int lostSubjects = 0;
+        for (int i = 0; i < count; i++)
+        {
+            lostSessions += await store.IsSessionRevokedAsync(Issuer, "session-" + i) ? 0 : 1;
+            lostSubjects += (await store.GetSubjectRevokedAtAsync(Issuer, "user-" + i) is null) ? 1 : 0;
+        }
+        Assert.Equal((0, 0), (lostSessions, lostSubjects));
+    }
+
     [Fact]
     public async Task SubclassDecidesWhatIsKeptForASubjectThatIsRevokedAgain()
     {

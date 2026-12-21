@@ -226,6 +226,26 @@ prereleases follow the Java development line (`0.7.0-alpha.N` alongside `0.7.0-S
 
 ### Fixed
 
+- `InMemorySsfTokenRevocationStore` could remove a revocation that had just been made. The removal
+  of expired revocations looked for the expired ones and then removed them by their key: a session
+  or subject that was revoked again in between lost its new revocation, and its tokens were
+  accepted again. It takes a revocation of the same session or subject at the moment its former one
+  is removed, after `Revocation:Ttl`; in versions before this one the removal ran with every
+  revocation, not once a minute. The entry is now only removed as it was seen. The database store
+  is not affected.
+- A polled SET whose `jti` is longer than 255 characters was delivered again for good with the
+  database stores on PostgreSQL or MySQL: the SET is rejected, but the report of the rejection could
+  not be kept in the acknowledgement table, whose column for the `jti` has that length, so the
+  transmitter was never told. `SsfPoller` now keeps such a report in memory until the next request
+  carried it, whatever the acknowledgement store, for at most 100 SETs and a `jti` of up to 8192
+  characters. SQLite does not enforce the length of a column and was not affected.
+- JSON text that is not Unicode, an escaped surrogate without its pair such as `"\uD800"` or bytes
+  that are not UTF-8, is rejected where it is parsed. `System.Text.Json` takes such a document and
+  only fails when the string is read: a pushed SET with such an `iss` was answered with `500`
+  instead of `400 invalid_request`, one with such text in a claim the verifier does not read was
+  accepted and failed in the handler that read it, and a polled one was never acknowledged nor
+  reported, so it came back with every poll. `SsfJson.Parse` now throws a `JsonException` for such a
+  document, which makes a SET `invalid_request` and fails a poll response as one that is not JSON.
 - `InMemorySsfTokenRevocationStore` no longer goes through all revocations with every new one,
   which made a burst of revocations take quadratic time, seconds for some ten thousand. Expired
   revocations are removed at most once a minute, or once per `ttl` if that is shorter; they are no
