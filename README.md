@@ -429,6 +429,66 @@ builder.AddSsfReceiver().AddDatabaseStores(() => new SqliteConnection(connection
   parameter prefix and the error detection of an unusual provider) or over your own data access,
   and `PrepareTableAsync(create)` checks or creates a store's table.
 
+### Sizing
+
+This section lists what limits a receiver under load and which settings change those limits. The
+numbers are orders of magnitude, from one core of a laptop with the in-memory stores and a handler
+that does nothing; they vary with the machine, and your handlers and the network to the transmitter
+add to them.
+
+#### Throughput
+
+The receiver needs on the order of 100 µs to verify a SET (`RS256`, a 2048-bit key), check it for a
+duplicate and call the handlers, which is roughly 10,000 SETs per second on one thread. With the
+stores in the database, every SET also costs the statements of the duplicate check, and those of a
+revocation if it is one, so the database sets the pace.
+
+- The receiver handles the SETs of a poll one after the other, and it handles a pushed SET before it
+  answers the push with `202`. A slow handler therefore delays the delivery: the transmitter waits
+  for the answer, and a poll does not fetch the next SETs until the handler returns. If a handler
+  has slow work to do, a call to another system for instance, let it pass the work on and return.
+- A push carries one SET, so the transmitter decides how many arrive at a time. Kestrel handles the
+  requests in parallel.
+- A poll fetches `Poll:MaxEvents` (100) SETs per request and makes at most 100 requests in a row,
+  which is 10,000 SETs with the defaults. Then it waits `Poll:Interval` (30 seconds) or, with long
+  polling, asks again at once. If the transmitter holds more SETs than that for long, raise
+  `Poll:MaxEvents` if the transmitter accepts a larger value, shorten the interval or use long
+  polling.
+- The receiver acknowledges SETs with its next request, at most 1000 per request.
+
+#### Memory without a database
+
+- **Processed SETs**: the receiver remembers the last `Dedup:Capacity` (10,000) `jti` values. When
+  more SETs arrive before the oldest ones are delivered again, it forgets the oldest, and a SET the
+  transmitter delivers again after that is handled a second time. Handlers have to be idempotent
+  anyway. Set the capacity to the number of SETs you expect within the time the transmitter retries,
+  or keep the state in the database, which remembers SETs for `Dedup:Retention` (7 days).
+- **Revocations**: one entry per revoked session and per revoked user, kept for `Revocation:Ttl`
+  (24 hours). That is about as many entries as `session-revoked` events arrive in a day. Expired
+  entries are removed at most once a minute.
+- **Pending acknowledgements**: the SETs that were handled since the last request. There are only a
+  few of them unless the transmitter cannot be reached.
+
+#### Cost per request of your application
+
+- **Access tokens** (`AddSsfTokenRevocation()`) and **cookies** (`AddSsfSessionRevocation()`): every
+  request with a token or a cookie asks the revocation store once. In memory that is a lookup or
+  two in a dictionary. With the store in the database it is one `SELECT` on the primary key of the
+  table, for the session and the user together, and it runs for every request. Give the connection pool and the database the capacity for it, or
+  provide your own `ISsfTokenRevocationStore` with a cache in front if you can accept the delay of
+  the cache.
+- **Server-side sessions**: nothing per request. What an event costs is up to your
+  `ISsfSessionTerminator`: look sessions up by `sid` or `sub` where the subject names one, rather
+  than comparing every session with `SsfSubjectClaimsMatcher`.
+
+#### Several instances
+
+A pushed SET reaches one instance, and a polled SET reaches the instance that polled. The
+revocations and processed SETs an instance keeps in memory are known to that instance only. If you
+run more than one instance, keep the state in the database, see
+[Sharing state between instances](#sharing-state-between-instances); cookies are stateless, so a
+revocation in the database ends a cookie session on every instance.
+
 ### Configuration
 
 Every setting of `EasySsf:Receiver`, with its default. The settings of a transmitter, from
@@ -878,7 +938,7 @@ EASYSSF_CONFORMANCE_TESTS=true dotnet test tests/EasySsf.Conformance.Tests
 ```
 
 See the [README of the receiver under test](tests/EasySsf.Conformance.Receiver/README.md) for the
-plans, the suite image (`release-v5.3.2`, pinned by digest) and manual runs against a suite of
+plans, the suite image (`release-v5.3.5`, pinned by digest) and manual runs against a suite of
 your own.
 
 ## Build

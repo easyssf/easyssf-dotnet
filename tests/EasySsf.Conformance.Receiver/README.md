@@ -62,16 +62,16 @@ to the host gateway.
 
 | Environment variable | Default | |
 |---|---|---|
-| `CTS_SUITE_IMAGE` | `registry.gitlab.com/openid/conformance-suite@sha256:…` (`release-v5.3.2`, pinned by digest) | the suite image |
-| `CTS_SUITE_NGINX_IMAGE` | `registry.gitlab.com/openid/conformance-suite/nginx@sha256:…` (`release-v5.3.2`) | its nginx image |
+| `CTS_SUITE_IMAGE` | `registry.gitlab.com/openid/conformance-suite@sha256:…` (`release-v5.3.5`, pinned by digest) | the suite image |
+| `CTS_SUITE_NGINX_IMAGE` | `registry.gitlab.com/openid/conformance-suite/nginx@sha256:…` (`release-v5.3.5`) | its nginx image |
 | `CTS_SUITE_MONGODB_IMAGE` | `mongo@sha256:…` (`9.0.4`, pinned by digest; the suite itself runs 6.0.13 in production, older 8.x and 9.x releases do not start on current Ubuntu kernels) | its MongoDB image |
 | `CTS_SUITE_PORT` | `18443` | host port of the Testcontainers-started suite |
 | `CTS_RECEIVER_PORT` | `9444` | port of the receiver under test |
 | `CTS_RECEIVER_PUSH_URL` | `https://host.docker.internal:<receiver port>/ssf/push` | the push URL the receiver registers |
 
-**Which suite.** `release-v5.3.2` (2026-10-09) is the first release with the SSF receiver test fixes
-made since `release-v5.3.1`, so the tests run that release, pinned by digest in `ConformanceSettings`,
-the single place to change the images. To run a build of your own, build the image from a checkout
+**Which suite.** The tests run the suite's last release, `release-v5.3.5` (2026-11-24), pinned by
+digest in `ConformanceSettings`, the single place to change the images. Not older than
+`release-v5.3.2`, the first release with the SSF receiver test fixes made since `release-v5.3.1`. To run a build of your own, build the image from a checkout
 like the suite's CI does (`.gitlab-ci.yml`, job `build-image`: `mvn package`, then
 `docker build -t conformance-suite .`) and name it; Testcontainers uses images of the local Docker
 daemon as they are:
