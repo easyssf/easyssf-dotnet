@@ -258,6 +258,44 @@ builder.AddSsfReceiver().AddTransmitterCustomizer(transmitter =>
 });
 ```
 
+#### An endpoint per transmitter
+
+By default all transmitters push to one endpoint, `/ssf/push`, and the `iss` of a SET tells its
+transmitter. With `Push:Endpoints` set to `PerTransmitter`, `MapSsfPush()` gives every transmitter
+that delivers by push an endpoint of its own at the endpoint path followed by its name:
+`/ssf/push/default` for the one at `EasySsf:Receiver`, `/ssf/push/<name>` for the others. `Both`
+keeps the shared endpoint as well.
+
+```json
+{
+  "EasySsf": {
+    "Receiver": {
+      "Push": { "Endpoints": "PerTransmitter" },
+      "Transmitters": {
+        "acme": {
+          "TransmitterIssuer": "https://login.acme.example",
+          "Push": { "ExpectedAuthHeader": "Bearer acme-secret", "DeliveryEndpointUrl": "https://my-app.example/ssf/push/acme" }
+        }
+      }
+    }
+  }
+}
+```
+
+- The endpoint of a transmitter checks the `ExpectedAuthHeader` of that transmitter before it reads
+  the body. The shared endpoint of a receiver with several transmitters cannot: the expected header
+  depends on the issuer of the SET, so the body, up to 256 KiB, is read first. With one transmitter
+  the shared endpoint checks the header first as well.
+- A valid SET of another transmitter of the receiver is rejected with `invalid_issuer`: it came to
+  the wrong endpoint.
+- A name that is not the one of a transmitter that delivers by push is answered with `404`.
+- A stream the receiver manages has to name the endpoint of its transmitter in
+  `Push:DeliveryEndpointUrl`; with `PerTransmitter` a URL that does not end with the path of the
+  transmitter is logged with a warning on startup.
+
+What is added to the result of `MapSsfPush()`, a rate limiter for instance, applies to all push
+endpoints.
+
 Your own `ISsfJtiDedupStore`, `ISsfPollAckStore` or `ISsfReceiverMetrics` registered before
 `AddSsfReceiver()` replace the in-memory store, the in-memory acknowledgements and the
 `System.Diagnostics.Metrics` meter.
@@ -453,7 +491,8 @@ it.
 | `SetValidation:SubjectCompatibility` | `Strict` | Requires the top-level `sub_id` claim of SSF 1.0. `Legacy` accepts SETs of transmitters following earlier drafts, which put the subject into the event. |
 | `SetValidation:ClockSkew` | `00:01:00` | Tolerance for `iat` in the future. |
 | `SetValidation:AllowAnyAudience` | `false` | Accepts SETs with any `aud` when no audience is configured or known from a stream. For a transmitter that sends no `aud` only; with it the receiver also accepts SETs the transmitter issued for other receivers. |
-| `Push:EndpointPath` | `/ssf/push` | Where `MapSsfPush()` maps the endpoint; a pattern given to `MapSsfPush` wins. |
+| `Push:EndpointPath` | `/ssf/push` | Where `MapSsfPush()` maps the endpoint; a pattern given to `MapSsfPush` wins. Read from `EasySsf:Receiver:Push` only. |
+| `Push:Endpoints` | `Shared` | Which push endpoints `MapSsfPush()` maps: `Shared`, one for all transmitters at the endpoint path; `PerTransmitter`, one for each transmitter that delivers by push at the endpoint path followed by its name (`/ssf/push/default`, `/ssf/push/<name>`); or `Both`. See [An endpoint per transmitter](#an-endpoint-per-transmitter). Read from `EasySsf:Receiver:Push` only. |
 | `Push:ExpectedAuthHeader` | | Exact `Authorization` header value the transmitter must send. With a stream managed by the receiver the header is sent to the transmitter on every start, unless the transmitter returns that very header in the stream configuration, so that a changed header reaches an existing stream: expect one `PATCH` of the stream per start. |
 | `Push:DeliveryEndpointUrl` | | How the transmitter reaches the push endpoint, for a stream managed by the receiver. |
 | `Dedup:Enabled` | `true` | |
@@ -575,13 +614,26 @@ SsfPushHandler pushHandler = new(processor, expectedAuthorizationHeader: "Bearer
 // in the endpoint the transmitter posts to, for example a minimal API:
 app.MapPost("/ssf/push", async (HttpRequest request, CancellationToken cancellationToken) =>
 {
-    using MemoryStream body = new();
-    await request.Body.CopyToAsync(body, cancellationToken);
-    SsfPushResponse response = await pushHandler.HandleAsync(request.Headers.Authorization, body.ToArray(), cancellationToken);
+    // before the body is read: only the transmitter makes the endpoint read a SET
+    SsfPushResponse? response = pushHandler.Authenticate(request.Headers.Authorization);
+    if (response is null)
+    {
+        using MemoryStream body = new();
+        await request.Body.CopyToAsync(body, cancellationToken);
+        response = await pushHandler.HandleAsync(request.Headers.Authorization, body.ToArray(), cancellationToken);
+    }
     return response.Body is null ? Results.StatusCode(response.Status)
         : Results.Text(response.Body, SsfPushResponse.ContentType, statusCode: response.Status);
 });
 ```
+
+`Authenticate` is optional, `HandleAsync` checks the header as well; a SET larger than
+`SsfPushHandler.MaxSetSize`, 256 KiB, is answered with `413`, so an endpoint need not read more
+than one byte beyond it. A receiver with several transmitters may give each an endpoint of its own,
+at a path with its name for instance, and call `Authenticate(transmitterIssuer, authorizationHeader)`
+and `HandleAsync(transmitterIssuer, authorizationHeader, body)`: the header of that transmitter is
+checked before the body is read, and a SET of another transmitter is rejected with
+`invalid_issuer`. `MapSsfPush()` of `EasySsf.Receiver.AspNetCore` offers both kinds of endpoint.
 
 Handlers are called for every SET and must be idempotent: a SET is handled at least once, not
 exactly once. Throwing from a handler makes the push handler answer `500`, so the transmitter

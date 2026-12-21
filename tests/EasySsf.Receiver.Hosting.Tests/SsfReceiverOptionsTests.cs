@@ -54,6 +54,7 @@ public class SsfReceiverOptionsTests
             ["EasySsf:Receiver:SetValidation:SubjectCompatibility"] = "Legacy",
             ["EasySsf:Receiver:Push:ExpectedAuthHeader"] = "Bearer secret",
             ["EasySsf:Receiver:Push:EndpointPath"] = "/events",
+            ["EasySsf:Receiver:Push:Endpoints"] = "PerTransmitter",
             ["EasySsf:Receiver:Transmitters:okta:TransmitterIssuer"] = "https://okta.example",
             ["EasySsf:Receiver:Transmitters:okta:Poll:MaxEvents"] = "7",
         };
@@ -93,6 +94,7 @@ public class SsfReceiverOptionsTests
         Assert.Equal(SubjectCompatibilityMode.Legacy, options.SetValidation.SubjectCompatibility);
         Assert.Equal("Bearer secret", options.Push.ExpectedAuthHeader);
         Assert.Equal("/events", options.Push.EndpointPath);
+        Assert.Equal(SsfPushEndpoints.PerTransmitter, options.Push.Endpoints);
         Assert.Equal(7, options.Transmitters["okta"].Poll.MaxEvents);
         Assert.Equal(["default", "okta"], options.ConfiguredTransmitters().Keys);
         Assert.Same(options, options.ConfiguredTransmitters()[SsfTransmitter.DefaultName]);
@@ -114,6 +116,7 @@ public class SsfReceiverOptionsTests
         Assert.Equal(["RS256", "RS384", "RS512", "PS256", "PS384", "PS512", "ES384", "ES512"], options.SetValidation.EffectiveAcceptedAlgorithms);
         Assert.Equal(2048, options.SetValidation.MinRsaKeySize);
         Assert.Equal("/ssf/push", options.Push.EndpointPath);
+        Assert.Equal(SsfPushEndpoints.Shared, options.Push.Endpoints);
         Assert.Equal(10_000, options.Dedup.Capacity);
         Assert.Equal(TimeSpan.FromSeconds(60), options.Dedup.Lease);
         Assert.Equal(TimeSpan.FromSeconds(5), options.Http.Timeout);
