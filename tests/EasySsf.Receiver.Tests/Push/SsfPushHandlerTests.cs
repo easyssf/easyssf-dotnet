@@ -171,6 +171,118 @@ public sealed class SsfPushHandlerTests : IClassFixture<TestTransmitter>
         Assert.Equal(202, (await handler.HandleAsync(Authorization, Bytes(set))).Status);
     }
 
+    [Fact]
+    public void RejectsTransmitterThatDoesNotAuthenticateBeforeTheBodyIsRead()
+    {
+        foreach (string? authorization in new[] { null, "Bearer wrong" })
+        {
+            SsfPushResponse? response = _pushHandler.Authenticate(authorization);
+            Assert.Equal(401, response!.Status);
+            Assert.Equal("authentication_failed", Error(response)["err"]!.GetValue<string>());
+        }
+        Assert.Null(_pushHandler.Authenticate(Authorization));
+        Assert.Equal(2, _metrics.Sets.Count(set => set.Outcome == SsfSetOutcome.Unauthenticated));
+    }
+
+    [Fact]
+    public async Task LeavesTheHeaderThatDependsOnTheIssuerToTheHandlingOfTheSet()
+    {
+        SsfSetProcessor processor = new(
+            new DelegateVerifier(_ => throw new SsfSetVerificationException(SsfSetVerificationException.InvalidRequest, "not read")), null, []);
+        SsfPushHandler perIssuer = new(processor, _ => Authorization);
+        Assert.Null(perIssuer.Authenticate("Bearer wrong"));
+        Assert.Equal(401, (await perIssuer.HandleAsync("Bearer wrong", Bytes("x"))).Status);
+    }
+
+    // ---- an endpoint per transmitter
+
+    [Fact]
+    public async Task EndpointOfATransmitterRejectsTheSetOfAnotherTransmitter()
+    {
+        using TestTransmitter other = TestTransmitter.WithMetadata(TestTransmitter.MetadataLocation.Ssf, "other.example");
+        SsfPushHandler twoTransmitters = TwoTransmitters(_transmitter, other);
+        // a valid SET of the other transmitter, with the header of the other one
+        SsfPushResponse response = await twoTransmitters.HandleAsync(_transmitter.Issuer, "Bearer other", Bytes(Set(other)));
+        Assert.Equal(401, response.Status);
+        // and with the header of the endpoint
+        response = await twoTransmitters.HandleAsync(_transmitter.Issuer, Authorization, Bytes(Set(other)));
+        Assert.Equal(400, response.Status);
+        Assert.Equal("invalid_issuer", Error(response)["err"]!.GetValue<string>());
+        Assert.Empty(_revoked);
+        Assert.Equal((_transmitter.Issuer, SsfDeliveryMethod.Push, SsfSetOutcome.Invalid), _metrics.Sets[^1]);
+        // the endpoint of all transmitters takes it
+        Assert.Equal(202, (await twoTransmitters.HandleAsync("Bearer other", Bytes(Set(other)))).Status);
+    }
+
+    [Fact]
+    public void EndpointOfATransmitterChecksItsHeaderBeforeTheBodyIsRead()
+    {
+        using TestTransmitter other = TestTransmitter.WithMetadata(TestTransmitter.MetadataLocation.Ssf, "other.example");
+        SsfPushHandler twoTransmitters = TwoTransmitters(_transmitter, other);
+        // the endpoint of all transmitters cannot tell without the SET
+        Assert.Null(twoTransmitters.Authenticate("Bearer wrong"));
+        Assert.Equal(401, twoTransmitters.Authenticate(_transmitter.Issuer, "Bearer wrong")!.Status);
+        Assert.Equal(401, twoTransmitters.Authenticate(_transmitter.Issuer, null)!.Status);
+        Assert.Equal(401, twoTransmitters.Authenticate(_transmitter.Issuer, "Bearer other")!.Status);
+        Assert.Null(twoTransmitters.Authenticate(_transmitter.Issuer, Authorization));
+        Assert.Null(twoTransmitters.Authenticate(other.Issuer, "Bearer other"));
+        Assert.Throws<ArgumentException>(() => twoTransmitters.Authenticate(" ", Authorization));
+    }
+
+    [Fact]
+    public async Task EndpointOfATransmitterRejectsWhatIsNoSet()
+    {
+        SsfPushResponse response = await _pushHandler.HandleAsync(_transmitter.Issuer, Authorization, Bytes("not a jwt"));
+        Assert.Equal(400, response.Status);
+        Assert.Equal("invalid_request", Error(response)["err"]!.GetValue<string>());
+        Assert.Equal(413, (await _pushHandler.HandleAsync(_transmitter.Issuer, Authorization, new byte[SsfPushHandler.MaxSetSize + 1])).Status);
+        // forged: the issuer of the endpoint, the key of another transmitter
+        using TestTransmitter forger = TestTransmitter.WithMetadata(TestTransmitter.MetadataLocation.Ssf, "forger.example");
+        JsonObject claims = forger.SetClaims("CaepSessionRevoked", Opaque("session-1"));
+        claims["iss"] = _transmitter.Issuer;
+        response = await _pushHandler.HandleAsync(_transmitter.Issuer, Authorization, Bytes(forger.SignSet(claims)));
+        Assert.Equal(400, response.Status);
+        Assert.Empty(_revoked);
+    }
+
+    [Fact]
+    public async Task EndpointOfATransmitterAcceptsAndHandlesItsSet()
+    {
+        SsfPushResponse response = await _pushHandler.HandleAsync(_transmitter.Issuer, Authorization, Bytes(Set(_transmitter)));
+        Assert.Equal(202, response.Status);
+        Assert.Single(_revoked);
+    }
+
+    /// <summary>
+    /// A receiver of two transmitters, each with a header of its own: <see cref="Authorization"/>
+    /// and <c>Bearer other</c>.
+    /// </summary>
+    private SsfPushHandler TwoTransmitters(TestTransmitter first, TestTransmitter second)
+    {
+        Dictionary<string, ISsfSetVerifier> verifiers = [];
+        foreach (TestTransmitter each in new[] { first, second })
+        {
+            SsfSetVerifierOptions options = new();
+            options.ExpectedAudiences.Add(TestTransmitter.Audience);
+            verifiers[each.Issuer] = new JwtSsfSetVerifier(each.Issuer, new Uri(each.JwksUri), each.CreateHttpClient(), options);
+        }
+        ISsfEventHandler handler = SsfEventHandler.Of((eventContext, _) =>
+        {
+            if (eventContext.EventToken.Iss == first.Issuer)
+            {
+                _revoked.Add(eventContext.SubjectFor("CaepSessionRevoked"));
+            }
+            return Task.CompletedTask;
+        });
+        SsfSetProcessor processor = new(new IssuerRoutingSsfSetVerifier(verifiers), new InMemorySsfJtiDedupStore(100), [handler]);
+        return new SsfPushHandler(processor, issuer => (issuer == first.Issuer) ? Authorization : "Bearer other", _metrics);
+    }
+
+    private static string Set(TestTransmitter transmitter)
+    {
+        return transmitter.Set("CaepSessionRevoked", Opaque("session-1"));
+    }
+
     private SsfSetProcessor Processor()
     {
         HttpClient http = _transmitter.CreateHttpClient();

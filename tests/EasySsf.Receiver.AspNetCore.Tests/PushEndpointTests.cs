@@ -4,6 +4,10 @@ using System.Text.Json.Nodes;
 using EasySsf.Receiver.AspNetCore;
 using EasySsf.Testing;
 
+using Microsoft.AspNetCore.Builder;
+using Microsoft.AspNetCore.Routing;
+using Microsoft.Extensions.DependencyInjection;
+
 using static EasySsf.Core.Event.SsfSubjectIdentifiers;
 
 namespace EasySsf.Receiver.AspNetCore.Tests;
@@ -131,6 +135,27 @@ public sealed class PushEndpointPathTests : IDisposable
             ["EasySsf:Receiver:ExpectedAudience"] = TestTransmitter.Audience,
         }, map: web => web.MapSsfPush("/ssf/inbox"), transmitters: _transmitter);
         using HttpResponseMessage accepted = await app.PushAsync(_transmitter.Set("CaepSessionRevoked", Opaque("s")), path: "/ssf/inbox");
+        Assert.Equal(HttpStatusCode.Accepted, accepted.StatusCode);
+    }
+
+    /// <summary>
+    /// What an application adds to the result of <c>MapSsfPush()</c>, a rate limiter for instance,
+    /// applies to the shared endpoint and to the ones per transmitter.
+    /// </summary>
+    [Fact]
+    public async Task ConventionsApplyToEveryPushEndpoint()
+    {
+        await using ReceiverApp app = await ReceiverApp.StartAsync(new Dictionary<string, string?>
+        {
+            ["EasySsf:Receiver:TransmitterIssuer"] = _transmitter.Issuer,
+            ["EasySsf:Receiver:ExpectedAudience"] = TestTransmitter.Audience,
+            ["EasySsf:Receiver:Push:Endpoints"] = "Both",
+        }, map: web => web.MapSsfPush("/ssf/inbox/").WithMetadata("marked"), transmitters: _transmitter);
+        List<RouteEndpoint> endpoints = app.Services.GetRequiredService<EndpointDataSource>().Endpoints.OfType<RouteEndpoint>().ToList();
+        Assert.Equal(["/ssf/inbox", "/ssf/inbox/{transmitter}"], endpoints.Select(endpoint => endpoint.RoutePattern.RawText).Order());
+        Assert.All(endpoints, endpoint => Assert.Contains("marked", endpoint.Metadata));
+        // the pattern given to the map names the shared endpoint, the others follow it
+        using HttpResponseMessage accepted = await app.PushAsync(_transmitter.Set("CaepSessionRevoked", Opaque("s")), path: "/ssf/inbox/default");
         Assert.Equal(HttpStatusCode.Accepted, accepted.StatusCode);
     }
 }

@@ -160,6 +160,24 @@ prereleases follow the Java development line (`0.7.0-alpha.N` alongside `0.7.0-S
   `ClientSecret`. The certificate belongs to the `HttpClient`: with the hosting package, configure
   the primary handler of the named clients `SsfReceiverDefaults.HttpClientName` and
   `PollHttpClientName`, see the README.
+- A push endpoint per transmitter, next to the one for all of them.
+  `EasySsf:Receiver:Push:Endpoints=PerTransmitter` makes `MapSsfPush()` give every transmitter that
+  delivers by push an endpoint at the endpoint path followed by its name, `/ssf/push/default` and
+  `/ssf/push/<name>`; `Both` keeps the shared endpoint as well, and `Shared`, the default, changes
+  nothing. The endpoint of a transmitter checks the `ExpectedAuthHeader` of that transmitter before
+  it reads the body, which the shared endpoint of a receiver with several transmitters cannot, and
+  rejects a valid SET of another transmitter of the receiver with `invalid_issuer`. A name that is
+  not the one of a transmitter that pushes is answered with `404`. In `EasySsf.Receiver` this is
+  `SsfPushHandler.Authenticate(transmitterIssuer, authorizationHeader)` and
+  `HandleAsync(transmitterIssuer, authorizationHeader, body)`; `SsfPushEndpoint.HandleForTransmitterAsync`
+  is the endpoint of `EasySsf.Receiver.AspNetCore`. `MapSsfPush()` returns a builder whose
+  conventions apply to all push endpoints.
+- `SsfPushHandler.Authenticate(authorizationHeader)` checks the `Authorization` header of a push
+  request before its body is read. The push endpoint of `MapSsfPush()` calls it first, so a caller
+  without the expected header no longer makes it read a body of up to 256 KiB. `HandleAsync` checks
+  the header as before, nothing changes for an endpoint that does not call the new method. With
+  several transmitters the expected header depends on the issuer of the SET and the body is still
+  read first.
 - `SsfStreamVerification.PendingStateLifetime`, 5 minutes by default: how long the answer to a
   verification request is waited for, see Fixed, and `SsfStreamVerification.TimeProvider`, the clock
   it is measured by. No setting of the hosting package.

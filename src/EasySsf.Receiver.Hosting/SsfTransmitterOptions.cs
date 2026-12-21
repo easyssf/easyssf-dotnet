@@ -492,4 +492,35 @@ public sealed class SsfPushOptions
     /// transmitters, read from <c>EasySsf:Receiver:Push</c> only.
     /// </summary>
     public string EndpointPath { get; set; } = "/ssf/push";
+
+    /// <summary>
+    /// Which push endpoints to expose: <c>Shared</c>, the default, one for all transmitters at the
+    /// <see cref="EndpointPath"/>, which the issuer of a SET tells apart; <c>PerTransmitter</c>, one
+    /// for each transmitter that delivers by push at the endpoint path followed by its name
+    /// (<c>/ssf/push/default</c>, <c>/ssf/push/&lt;name&gt;</c>), that only accepts the SETs and the
+    /// <c>Authorization</c> header of that transmitter; or <c>Both</c>. Read from
+    /// <c>EasySsf:Receiver:Push</c> only.
+    /// </summary>
+    public SsfPushEndpoints Endpoints { get; set; } = SsfPushEndpoints.Shared;
+}
+
+/// <summary>
+/// The push endpoints of a receiver.
+/// </summary>
+public enum SsfPushEndpoints
+{
+    /// <summary>
+    /// One endpoint for all transmitters.
+    /// </summary>
+    Shared,
+
+    /// <summary>
+    /// An endpoint for each transmitter, at a path with its name.
+    /// </summary>
+    PerTransmitter,
+
+    /// <summary>
+    /// The shared endpoint and the ones per transmitter.
+    /// </summary>
+    Both,
 }
