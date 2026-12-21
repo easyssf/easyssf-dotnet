@@ -1,6 +1,6 @@
 # Publishes a release to NuGet.org and creates the GitHub release. Triggered by pushing a tag
-# "v<version>" whose version matches <Version> in Directory.Build.props, see "Releasing" in
-# AGENTS.md.
+# "v<version>" whose version matches <Version> in Directory.Build.props, on a commit of main, see
+# "Releasing" in AGENTS.md.
 #
 # The packages are the six libraries under src/ with IsPackable left on (the tests, the examples
 # and EasySsf.Testing.Conformance are IsPackable=false), built once in Release with
@@ -39,7 +39,32 @@ env:
   ContinuousIntegrationBuild: true
 
 jobs:
+  # A release is cut from main: a tag on a commit that main does not contain, a branch that was
+  # never merged for instance, publishes nothing. A job of its own, without the environment, so
+  # that it fails before the environment asks for a review.
+  on-main:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          # the history of main, to tell whether the tagged commit is part of it
+          fetch-depth: 0
+
+      - name: Check that the tagged commit is on main
+        run: |
+          git fetch --no-tags origin '+refs/heads/main:refs/remotes/origin/main'
+          commit=$(git rev-parse 'HEAD^{commit}')
+          echo "tag: $GITHUB_REF_NAME, commit: $commit, main: $(git rev-parse origin/main)"
+          if ! git merge-base --is-ancestor "$commit" origin/main; then
+            echo "::error::the commit $commit of the tag $GITHUB_REF_NAME is not on main; merge the release first and tag the commit on main"
+            exit 1
+          fi
+
   publish:
+    needs: on-main
     runs-on: ubuntu-latest
     timeout-minutes: 30
     # a GitHub environment the trusted publishing policy can be restricted to, and where a

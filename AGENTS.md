@@ -215,7 +215,8 @@ dotnet format --verify-no-changes               # formatting per .editorconfig
 
 Releases go to [NuGet.org](https://www.nuget.org) under the ID prefix `EasySsf`, which is reserved
 for the NuGet.org account `easyssf` (reserved on 2026-10-12); only that account can push these IDs.
-`release.yml` runs on a pushed tag `v<version>`: it checks that the tag matches `<Version>` in
+`release.yml` runs on a pushed tag `v<version>`: it checks that the tagged commit is on `main` (a
+job of its own, before the environment is asked), that the tag matches `<Version>` in
 `Directory.Build.props`, takes the release notes from the `CHANGELOG.md` section of that version,
 builds, tests and packs the six libraries of `src/` with their symbol packages (the tests, the
 examples and `EasySsf.Testing.Conformance` are `IsPackable=false`; the conformance harness stays
