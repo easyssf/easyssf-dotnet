@@ -221,8 +221,10 @@ jobs:
           RESULTS: ${{ toJSON(needs) }}
         run: |
           echo "$RESULTS" | jq -r 'to_entries[] | "\(.key): \(.value.result)"'
-          failed=$(echo "$RESULTS" | jq -r 'to_entries[] | select(.value.result == "failure" or .value.result == "cancelled") | .key')
+          # everything but a success or a job that was skipped on purpose: a failure, a cancelled
+          # job, and whatever else GitHub reports, "abandoned" for a job that never got a runner
+          failed=$(echo "$RESULTS" | jq -r 'to_entries[] | select(.value.result != "success" and .value.result != "skipped") | "\(.key) (\(.value.result))"')
           if [ -n "$failed" ]; then
-            echo "::error::failed or cancelled: $(echo "$failed" | paste -sd, -)"
+            echo "::error::not successful: $(echo "$failed" | paste -sd, -)"
             exit 1
           fi
