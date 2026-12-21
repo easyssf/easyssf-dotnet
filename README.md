@@ -452,7 +452,7 @@ it.
 | `SetValidation:ClockSkew` | `00:01:00` | Tolerance for `iat` in the future. |
 | `SetValidation:AllowAnyAudience` | `false` | Accepts SETs with any `aud` when no audience is configured or known from a stream. For a transmitter that sends no `aud` only; with it the receiver also accepts SETs the transmitter issued for other receivers. |
 | `Push:EndpointPath` | `/ssf/push` | Where `MapSsfPush()` maps the endpoint; a pattern given to `MapSsfPush` wins. |
-| `Push:ExpectedAuthHeader` | | Exact `Authorization` header value the transmitter must send. |
+| `Push:ExpectedAuthHeader` | | Exact `Authorization` header value the transmitter must send. With a stream managed by the receiver the header is sent to the transmitter on every start, unless the transmitter returns that very header in the stream configuration, so that a changed header reaches an existing stream: expect one `PATCH` of the stream per start. |
 | `Push:DeliveryEndpointUrl` | | How the transmitter reaches the push endpoint, for a stream managed by the receiver. |
 | `Dedup:Enabled` | `true` | |
 | `Dedup:Capacity` | `10000` | Size of the in-memory `jti` store. |
@@ -665,6 +665,16 @@ the poll: it is logged, left unacknowledged and shown by `SsfPoller.LastPollErro
 `SsfPollerOptions.FlushTimeout` at most (5 seconds), which is also the most a request waits for its
 response, and stops every part of a transmitter whatever the one before did.
 
+`SsfStreamVerification` validates the verification events of the stream and waits for the answer
+to a verification request for `PendingStateLifetime`, 5 minutes, and for at most 100 requests at a
+time: with several instances the answer may be pushed to another one than the instance that asked,
+and that instance would otherwise reject every later verification event as `invalid_state`. An
+answered state is accepted again for that time, as the SET that answered it is delivered again when
+a handler failed on it. The message of an `SsfStreamException` for a call the transmitter refused
+carries the error code and description of an error document (`err`, `error`, `description`,
+`error_description`), never the response body as it is, which may echo the `Authorization` header
+of the push endpoint.
+
 The poller sends the access token only to a poll endpoint that passes `SsfPollerOptions.UriPolicy`,
 `https` or `http` on loopback addresses, whether the endpoint was configured or taken from the
 stream; set it to `SsfTransmitterUriPolicy.Insecure` for a transmitter without TLS in a test setup.
@@ -779,7 +789,9 @@ transmitter that signs with `ES384`; publish it with `transmitter.PublishJwks(ke
 `SsfSubjectIdentifiers`. For a polling receiver, `transmitter.QueueSet(encodedSet)` makes the SET
 available at the poll endpoint, `transmitter.Available = false` simulates an outage,
 `transmitter.AcknowledgedSets` and `transmitter.ReportedErrors` show what the receiver
-acknowledged, `transmitter.Streams` the streams it registered. `transmitter.RequirePrivateKeyJwt(key)`
+acknowledged, `transmitter.Streams` the streams it registered, and
+`transmitter.PushAuthorizationHeader(streamId)` the `Authorization` header the receiver set for a
+stream, which the stream configurations the transmitter returns do not contain. `transmitter.RequirePrivateKeyJwt(key)`
 makes the token endpoint verify the assertion of `private_key_jwt` (signature, `iss`, `sub`, `aud`,
 `exp`, a `jti` it has not seen), `RequireClientAssertion(issuer, subject, key)` one the platform
 issued for the client, which `SignClientAssertion` makes, and `ClientAuthenticationFailures` tells

@@ -1,4 +1,3 @@
-using System.Collections.Concurrent;
 using System.Text.Json;
 
 using EasySsf.Core.Event;
@@ -17,13 +16,39 @@ namespace EasySsf.Receiver.Stream;
 /// <para>
 /// A verification event has to be about the stream of the receiver: its <c>sub_id</c> is an
 /// <c>opaque</c> identifier with the identifier of the stream. If it echoes a <c>state</c>, that
-/// has to be a state the receiver sent with a verification request that was not answered yet. An
-/// event without <c>state</c> was initiated by the transmitter and is accepted.
+/// has to be a state the receiver sent with a verification request that was not answered yet, or
+/// was answered a moment ago: the SET that answered it is delivered again when a handler failed on
+/// it. An event without <c>state</c> was initiated by the transmitter and is accepted.
+/// </para>
+/// <para>
+/// A verification request is waited for <see cref="PendingStateLifetime">5 minutes</see>. The
+/// states are kept in memory, so with several instances the answer may arrive at another one than
+/// the instance that asked; that instance must not reject the verification events that follow for
+/// good.
 /// </para>
 /// </summary>
 public sealed class SsfStreamVerification : ISsfStreamVerification
 {
-    private readonly ConcurrentDictionary<string, byte> _pendingStates = new(StringComparer.Ordinal);
+    /// <summary>
+    /// More verification requests than that are not waited for at a time.
+    /// </summary>
+    internal const int MaxPendingStates = 100;
+
+    private readonly Lock _states = new();
+
+    /// <summary>
+    /// The states of the verification requests not answered yet, with when they expire.
+    /// </summary>
+    private readonly Dictionary<string, DateTimeOffset> _pendingStates = new(StringComparer.Ordinal);
+
+    /// <summary>
+    /// The states of the verification requests that were answered, with when they expire: the SET
+    /// that answered a request is delivered again when a handler failed on it, or as a duplicate,
+    /// and is not to be rejected for a state that was used up.
+    /// </summary>
+    private readonly Dictionary<string, DateTimeOffset> _answeredStates = new(StringComparer.Ordinal);
+
+    private TimeSpan _pendingStateLifetime = TimeSpan.FromMinutes(5);
 
     private readonly ILogger _logger;
 
@@ -46,14 +71,59 @@ public sealed class SsfStreamVerification : ISsfStreamVerification
     public bool RejectUnrequestedState { get; set; }
 
     /// <summary>
+    /// How long the answer to a verification request is waited for, 5 minutes by default.
+    /// Afterwards its state is forgotten: a verification event that echoes it is treated like one
+    /// with a state the receiver did not ask for, and the request no longer makes the receiver
+    /// reject events with another state.
+    /// </summary>
+    public TimeSpan PendingStateLifetime
+    {
+        get => _pendingStateLifetime;
+        set => _pendingStateLifetime = (value > TimeSpan.Zero) ? value
+            : throw new ArgumentOutOfRangeException(nameof(value), value, "PendingStateLifetime must be positive");
+    }
+
+    /// <summary>
+    /// The clock the lifetime of a verification request is measured by.
+    /// </summary>
+    public TimeProvider TimeProvider { get; set; } = TimeProvider.System;
+
+    /// <summary>
     /// Creates a state for a verification request and remembers it until the verification event
-    /// that echoes it arrived.
+    /// that echoes it arrived, or until the <see cref="PendingStateLifetime">lifetime</see> of the
+    /// request is over. Of more than 100 requests waited for at a time, the oldest are forgotten.
     /// </summary>
     public string NewState()
     {
         string state = Guid.NewGuid().ToString();
-        _pendingStates[state] = 0;
+        lock (_states)
+        {
+            ForgetExpiredStates();
+            // the request that was sent first is the least likely to be answered still
+            MakeRoom(_pendingStates);
+            _pendingStates[state] = TimeProvider.GetUtcNow() + _pendingStateLifetime;
+        }
         return state;
+    }
+
+    private static void MakeRoom(Dictionary<string, DateTimeOffset> states)
+    {
+        while (states.Count >= MaxPendingStates)
+        {
+            states.Remove(states.MinBy(state => state.Value).Key);
+        }
+    }
+
+    private void ForgetExpiredStates()
+    {
+        DateTimeOffset now = TimeProvider.GetUtcNow();
+        foreach (Dictionary<string, DateTimeOffset> states in new[] { _pendingStates, _answeredStates })
+        {
+            foreach (string expired in states.Where(state => state.Value <= now).Select(state => state.Key).ToList())
+            {
+                states.Remove(expired);
+            }
+        }
     }
 
     /// <summary>
@@ -70,7 +140,10 @@ public sealed class SsfStreamVerification : ISsfStreamVerification
         }
         catch
         {
-            _pendingStates.TryRemove(state, out _);
+            lock (_states)
+            {
+                _pendingStates.Remove(state);
+            }
             throw;
         }
         return state;
@@ -79,7 +152,17 @@ public sealed class SsfStreamVerification : ISsfStreamVerification
     /// <summary>
     /// Whether a verification request was sent that has not been answered yet.
     /// </summary>
-    public bool IsPending => !_pendingStates.IsEmpty;
+    public bool IsPending
+    {
+        get
+        {
+            lock (_states)
+            {
+                ForgetExpiredStates();
+                return _pendingStates.Count > 0;
+            }
+        }
+    }
 
     /// <summary>
     /// Validates the verification event of a SET, if it has one.
@@ -104,14 +187,29 @@ public sealed class SsfStreamVerification : ISsfStreamVerification
                 "The verification event is not about the stream of this receiver");
         }
         string? state = eventContext.EventFor(SsfEventTypes.SsfStreamVerification)?.TextMember("state");
-        if (state is null || _pendingStates.TryRemove(state, out _))
+        if (state is null)
         {
             return;
         }
-        if (!_pendingStates.IsEmpty || RejectUnrequestedState)
+        lock (_states)
         {
-            throw new SsfSetVerificationException(SsfSetVerificationException.InvalidState,
-                "The state of the verification event is not the one this receiver sent");
+            ForgetExpiredStates();
+            if (_pendingStates.Remove(state))
+            {
+                MakeRoom(_answeredStates);
+                _answeredStates[state] = TimeProvider.GetUtcNow() + _pendingStateLifetime;
+                return;
+            }
+            if (_answeredStates.ContainsKey(state))
+            {
+                // the SET that answered the request, delivered again
+                return;
+            }
+            if (_pendingStates.Count > 0 || RejectUnrequestedState)
+            {
+                throw new SsfSetVerificationException(SsfSetVerificationException.InvalidState,
+                    "The state of the verification event is not the one this receiver sent");
+            }
         }
         _logger.LogDebug("Accepting a verification event with a state although no verification was requested");
     }

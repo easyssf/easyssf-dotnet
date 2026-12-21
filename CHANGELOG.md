@@ -85,6 +85,14 @@ prereleases follow the Java development line (`0.7.0-alpha.N` alongside `0.7.0-S
   the keys meanwhile for a redelivery without a request. Every SET made a request to the
   transmitter during an outage before. Java's fix for SETs rejected with `invalid_key` during such
   an outage needed no counterpart, .NET never took a failed fetch for a missing key; tests pin it.
+- A stream the receiver manages with PUSH delivery and an `Authorization` header
+  (`EasySsf:Receiver:Push:ExpectedAuthHeader`) is updated at the transmitter on every start, unless
+  the transmitter returns that very header in the stream configuration, see Fixed. Transmitters keep
+  the header to themselves as a rule, so expect one `PATCH` of the stream per start where the stream
+  was only looked up before.
+- The message of an `SsfStreamException` for a call the transmitter refused no longer ends with the
+  response body as it is, only with the error code and description of an error document (`err`,
+  `error`, `description`, `error_description`), see Fixed.
 - A SET of a poll response that fails for another reason than the expected ones, a store that
   throws for instance, no longer fails the poll: it is logged, left unacknowledged and shown by
   `SsfPoller.LastPollError` (`pollError` in the health data, which stays `Unhealthy` for it), and
@@ -143,6 +151,12 @@ prereleases follow the Java development line (`0.7.0-alpha.N` alongside `0.7.0-S
   `ClientSecret`. The certificate belongs to the `HttpClient`: with the hosting package, configure
   the primary handler of the named clients `SsfReceiverDefaults.HttpClientName` and
   `PollHttpClientName`, see the README.
+- `SsfStreamVerification.PendingStateLifetime`, 5 minutes by default: how long the answer to a
+  verification request is waited for, see Fixed, and `SsfStreamVerification.TimeProvider`, the clock
+  it is measured by. No setting of the hosting package.
+- `TestTransmitter.PushAuthorizationHeader(streamId)` returns the `Authorization` header the
+  receiver set for a stream, which the stream configurations the test transmitter returns do not
+  contain.
 - `SsfPollerOptions.FlushTimeout`, 5 seconds by default: how long `SsfPoller.StopAsync` goes on
   sending pending acknowledgements, and the most one of its requests waits for the response, see
   Fixed. No setting of the hosting package.
@@ -178,6 +192,22 @@ prereleases follow the Java development line (`0.7.0-alpha.N` alongside `0.7.0-S
 
 ### Fixed
 
+- The `Authorization` header of the push endpoint could end up in the log and in the health data
+  (`streamRegistrationError`): the message of an `SsfStreamException` carried the response body of
+  the transmitter, and a transmitter that echoes the rejected stream configuration returns the
+  `authorization_header` with it.
+- A changed `EasySsf:Receiver:Push:ExpectedAuthHeader` did not reach an existing stream: the
+  registrar reused a stream with the desired delivery and events without sending the header, the
+  transmitter went on sending the former one and every push was answered with `401`.
+- A verification SET that was delivered again, after a handler failed on it or as a duplicate, was
+  rejected with `invalid_state` when another verification was pending or `RejectUnrequestedState`
+  was set: its state was used up by the first delivery. An answered state is now accepted again for
+  the lifetime of a verification request.
+- A verification request that was never answered made `SsfStreamVerification` reject every later
+  verification event with another `state` as `invalid_state`, until the application was restarted.
+  With several instances that is the rule rather than the exception, as the answer may be pushed to
+  another instance than the one that asked. A request is now forgotten after 5 minutes, and at most
+  100 are waited for at a time.
 - `SsfPoller.StopAsync()` no longer fails when the acknowledgement store does, a database that is
   shutting down for instance: the flush of the pending acknowledgements is best effort, and the
   first look at the store was outside of what catches its failures. `SsfTransmitter.StopAsync()` and
