@@ -12,7 +12,7 @@
     <PackageVersion Include="Microsoft.Extensions.Http" Version="11.0.1" />
     <PackageVersion Include="Microsoft.Extensions.Logging.Abstractions" Version="11.0.1" />
     <PackageVersion Include="Microsoft.Extensions.Options.ConfigurationExtensions" Version="11.0.1" />
-    <PackageVersion Include="Microsoft.IdentityModel.JsonWebTokens" Version="8.25.0" />
+    <PackageVersion Include="Microsoft.IdentityModel.JsonWebTokens" Version="8.26.0" />
     <!-- Microsoft.IdentityModel.Tokens asks for 10.0.2, which has GHSA-jhxf-6qff-p2jg; EasySsf.Receiver
          references the fixed patch itself. Remove once IdentityModel depends on a fixed version. -->
     <PackageVersion Include="Microsoft.Bcl.Cryptography" Version="11.0.1" />
