@@ -1,6 +1,6 @@
 # Requests for the example resource server (IntelliJ IDEA / JetBrains HTTP Client).
 #
-# Prerequisites: Keycloak (examples/keycloak) and EasySsf.Examples.ResourceServer are running.
+# Prerequisites: Keycloak (examples-receiver/keycloak) and EasySsf.Examples.ResourceServer are running.
 # Run the requests of a scenario from top to bottom, or all requests of the file.
 
 @keycloak = http://localhost:8080

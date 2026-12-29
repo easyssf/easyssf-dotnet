@@ -20,7 +20,7 @@ next start.
 ## 1. Start Keycloak
 
 ```sh
-cd examples/keycloak
+cd examples-receiver/keycloak
 docker compose up
 ```
 
@@ -41,7 +41,7 @@ dotnet build
 ## 3. Resource server
 
 ```sh
-dotnet run --project examples/EasySsf.Examples.ResourceServer
+dotnet run --project examples-receiver/EasySsf.Examples.ResourceServer
 ```
 
 Run the requests in
@@ -95,7 +95,7 @@ POLL stream for it and polls Keycloak for events every two seconds, see
 [`appsettings.Poll.json`](EasySsf.Examples.ResourceServer/appsettings.Poll.json):
 
 ```sh
-dotnet run --project examples/EasySsf.Examples.ResourceServer -- --environment Poll
+dotnet run --project examples-receiver/EasySsf.Examples.ResourceServer -- --environment Poll
 ```
 
 ```
@@ -110,7 +110,7 @@ which the application rejects in this environment.
 ## 4. OIDC client
 
 ```sh
-dotnet run --project examples/EasySsf.Examples.OidcClient
+dotnet run --project examples-receiver/EasySsf.Examples.OidcClient
 ```
 
 1. Open <http://localhost:8082> and log in as `tester` / `test`. The page shows the Keycloak session
@@ -165,7 +165,7 @@ SCIM service provider, `DemoScimProvider`, plays the life of two users on startu
 four seconds, and takes requests under `/demo/scim` (`Demo:Enabled`, `Demo:Autoplay`).
 
 ```sh
-dotnet run --project examples/EasySsf.Examples.ScimProvisioning
+dotnet run --project examples-receiver/EasySsf.Examples.ScimProvisioning
 ```
 
 ```

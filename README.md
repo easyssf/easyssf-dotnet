@@ -48,7 +48,7 @@ behaviour; the two share their test suites, their database tables and their Keyc
 | `EasySsf.Receiver.AspNetCore` | `MapSsfPush()`, the endpoint the transmitter pushes SETs to, and the revocation hooks for JwtBearer (`AddSsfTokenRevocation()`) and cookie authentication (`AddSsfSessionRevocation()`). | `EasySsf.Receiver.Hosting`, ASP.NET Core, `Microsoft.AspNetCore.Authentication.JwtBearer` |
 | `EasySsf.Receiver.Data` | The database stores of the receiver on ADO.NET, in plain SQL on the tables of the Java library: processed SETs, revocations and the acknowledgements a poller owes, shared by all instances of an application; `AddDatabaseStores()` for the host, `DbSsfSchema` with the SQL for a migration tool, a cleanup of expired rows. | `EasySsf.Receiver.Hosting`, `System.Data.Common` |
 | `EasySsf.Testing.Conformance` | Runs the OpenID conformance suite's SSF receiver test plans against a receiver under test, in any framework: the suite started with Testcontainers, the scenarios the receiver plays, the plans and the expected outcome of every module, see [Conformance](#conformance). Built with the solution, not published. | `EasySsf.Receiver`, Testcontainers |
-| [`examples/`](examples) | A resource server and an OIDC client that receive events from a Keycloak transmitter, with a Docker Compose setup for Keycloak, and a SCIM provisioning example with a demo transmitter of its own, see [Examples](#examples). Not published. | |
+| [`examples-receiver/`](examples-receiver) | A resource server and an OIDC client that receive events from a Keycloak transmitter, with a Docker Compose setup for Keycloak, and a SCIM provisioning example with a demo transmitter of its own, see [Examples](#examples). Not published. | |
 | `EasySsf.Testing` | Test support: a transmitter that signs SETs, serves its JWK Set and metadata, hands out access tokens and emulates the stream management and poll endpoints, all through an `HttpMessageHandler`, see [Testing your receiver](#testing-your-receiver). | `EasySsf.Core` |
 
 ## What it does today
@@ -921,11 +921,11 @@ gives each its own host with `TestTransmitter.WithMetadata(location, "okta.examp
 
 ## Examples
 
-[`examples/`](examples) holds three applications and a Keycloak setup: a resource server
+[`examples-receiver/`](examples-receiver) holds three applications and a Keycloak setup: a resource server
 (JwtBearer) that rejects the access tokens of a session Keycloak revoked, an OIDC client whose
 cookie is rejected once the Keycloak session ended or the password changed, and a SCIM provisioning
 example that mirrors `Users` from SCIM Events (RFC 9967) delivered by an in-process transmitter.
-The [README of the examples](examples/README.md) walks through running them; the two Keycloak
+The [README of the examples](examples-receiver/README.md) walks through running them; the two Keycloak
 applications contain no SSF code apart from configuration.
 
 ## Conformance

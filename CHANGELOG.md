@@ -72,6 +72,9 @@ prereleases follow the Java development line (`0.7.0-alpha.N` alongside `0.7.0-S
 
 ### Changed
 
+- The examples are in `examples-receiver/` (was `examples/`), so that examples of a transmitter
+  can stand next to them. The projects, their ports and the name of the compose project of the
+  Keycloak, `easyssf-dotnet-examples`, are unchanged.
 - A SET whose `jti` holds the character U+0000 is rejected as `invalid_request` by
   `JwtSsfSetVerifier`. It is Unicode and JSON writes it as `\u0000` (RFC 8259, section 7), so this
   is a limit of the receiver like the 255 characters of a `jti`, not a rule of a specification:

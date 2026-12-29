@@ -20,7 +20,7 @@
   </ItemGroup>
 
   <ItemGroup>
-    <ProjectReference Include="..\..\examples\EasySsf.Examples.ScimProvisioning\EasySsf.Examples.ScimProvisioning.csproj" />
+    <ProjectReference Include="..\..\examples-receiver\EasySsf.Examples.ScimProvisioning\EasySsf.Examples.ScimProvisioning.csproj" />
     <ProjectReference Include="..\..\src\EasySsf.Testing\EasySsf.Testing.csproj" />
   </ItemGroup>
 

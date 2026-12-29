@@ -1,7 +1,7 @@
 # Requests for the SCIM provisioning example (IntelliJ IDEA / JetBrains HTTP Client).
 #
 # Prerequisites: the example is running,
-#   dotnet run --project examples/EasySsf.Examples.ScimProvisioning
+#   dotnet run --project examples-receiver/EasySsf.Examples.ScimProvisioning
 # It starts a demo SCIM service provider under /demo/scim: every request to it transmits a SCIM Event
 # (RFC 9967) that the receiver of the application polls every two seconds and mirrors into /users.
 # Each response is the SET that was transmitted, as the compact JWT and its decoded claims.

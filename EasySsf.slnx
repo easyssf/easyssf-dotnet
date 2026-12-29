@@ -8,10 +8,10 @@
     <Project Path="src/EasySsf.Testing/EasySsf.Testing.csproj" />
     <Project Path="src/EasySsf.Testing.Conformance/EasySsf.Testing.Conformance.csproj" />
   </Folder>
-  <Folder Name="/examples/">
-    <Project Path="examples/EasySsf.Examples.ResourceServer/EasySsf.Examples.ResourceServer.csproj" />
-    <Project Path="examples/EasySsf.Examples.OidcClient/EasySsf.Examples.OidcClient.csproj" />
-    <Project Path="examples/EasySsf.Examples.ScimProvisioning/EasySsf.Examples.ScimProvisioning.csproj" />
+  <Folder Name="/examples-receiver/">
+    <Project Path="examples-receiver/EasySsf.Examples.ResourceServer/EasySsf.Examples.ResourceServer.csproj" />
+    <Project Path="examples-receiver/EasySsf.Examples.OidcClient/EasySsf.Examples.OidcClient.csproj" />
+    <Project Path="examples-receiver/EasySsf.Examples.ScimProvisioning/EasySsf.Examples.ScimProvisioning.csproj" />
   </Folder>
   <Folder Name="/tests/">
     <Project Path="tests/EasySsf.Core.Tests/EasySsf.Core.Tests.csproj" />
