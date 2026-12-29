@@ -1,0 +1,13 @@
+<Project Sdk="Microsoft.NET.Sdk.Web">
+
+  <PropertyGroup>
+    <IsPackable>false</IsPackable>
+    <Description>Example of an application that is an SSF receiver and an SSF transmitter: it hears from a transmitter and tells the services behind it.</Description>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <ProjectReference Include="..\..\src\EasySsf.Receiver.Hosting\EasySsf.Receiver.Hosting.csproj" />
+    <ProjectReference Include="..\..\src\EasySsf.Transmitter.AspNetCore\EasySsf.Transmitter.AspNetCore.csproj" />
+  </ItemGroup>
+
+</Project>

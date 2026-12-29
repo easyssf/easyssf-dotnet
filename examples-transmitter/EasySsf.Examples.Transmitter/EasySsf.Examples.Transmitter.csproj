@@ -1,0 +1,17 @@
+<Project Sdk="Microsoft.NET.Sdk.Web">
+
+  <PropertyGroup>
+    <IsPackable>false</IsPackable>
+    <Description>Example of an application that is an SSF transmitter and nothing else: one receiver, streams and SETs in a SQLite file, the header of a push encrypted.</Description>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <PackageReference Include="Microsoft.Data.Sqlite" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <ProjectReference Include="..\..\src\EasySsf.Transmitter.AspNetCore\EasySsf.Transmitter.AspNetCore.csproj" />
+    <ProjectReference Include="..\..\src\EasySsf.Transmitter.Data\EasySsf.Transmitter.Data.csproj" />
+  </ItemGroup>
+
+</Project>

@@ -1,0 +1,45 @@
+### The requests of examples-transmitter/README.md, for the HTTP client of an IDE.
+@transmitter = http://localhost:9003
+@token = demo-token
+
+### The metadata of the transmitter (SSF 1.0, section 7)
+GET {{transmitter}}/.well-known/ssf-configuration
+
+### Its keys
+GET {{transmitter}}/jwks
+
+### Create a stream that is polled (SSF 1.0, section 8.1.1.1)
+# @name stream
+POST {{transmitter}}/streams
+Authorization: Bearer {{token}}
+Content-Type: application/json
+
+{
+  "delivery": { "method": "urn:ietf:rfc:8936" },
+  "events_requested": [ "https://schemas.openid.net/secevent/caep/event-type/session-revoked" ]
+}
+
+### The streams of the receiver
+GET {{transmitter}}/streams
+Authorization: Bearer {{token}}
+
+### Something happens to a user
+POST {{transmitter}}/users/alice/revoke-sessions
+
+### Fetch the SETs (RFC 8936)
+POST {{stream.response.body.delivery.endpoint_url}}
+Authorization: Bearer {{token}}
+Content-Type: application/json
+
+{}
+
+### Ask for a verification event (SSF 1.0, section 8.1.4.2)
+POST {{transmitter}}/verify
+Authorization: Bearer {{token}}
+Content-Type: application/json
+
+{ "stream_id": "{{stream.response.body.stream_id}}", "state": "hello" }
+
+### Delete the stream
+DELETE {{transmitter}}/streams?stream_id={{stream.response.body.stream_id}}
+Authorization: Bearer {{token}}

@@ -16,6 +16,10 @@
     <Project Path="examples-receiver/EasySsf.Examples.OidcClient/EasySsf.Examples.OidcClient.csproj" />
     <Project Path="examples-receiver/EasySsf.Examples.ScimProvisioning/EasySsf.Examples.ScimProvisioning.csproj" />
   </Folder>
+  <Folder Name="/examples-transmitter/">
+    <Project Path="examples-transmitter/EasySsf.Examples.Transmitter/EasySsf.Examples.Transmitter.csproj" />
+    <Project Path="examples-transmitter/EasySsf.Examples.Relay/EasySsf.Examples.Relay.csproj" />
+  </Folder>
   <Folder Name="/tests/">
     <Project Path="tests/EasySsf.Core.Tests/EasySsf.Core.Tests.csproj" />
     <Project Path="tests/EasySsf.Receiver.Tests/EasySsf.Receiver.Tests.csproj" />
@@ -25,6 +29,7 @@
     <Project Path="tests/EasySsf.Conformance.Receiver/EasySsf.Conformance.Receiver.csproj" />
     <Project Path="tests/EasySsf.Conformance.Tests/EasySsf.Conformance.Tests.csproj" />
     <Project Path="tests/EasySsf.Examples.ScimProvisioning.Tests/EasySsf.Examples.ScimProvisioning.Tests.csproj" />
+    <Project Path="tests/EasySsf.Examples.Transmitter.Tests/EasySsf.Examples.Transmitter.Tests.csproj" />
     <Project Path="tests/EasySsf.Transmitter.Tests/EasySsf.Transmitter.Tests.csproj" />
     <Project Path="tests/EasySsf.Transmitter.AspNetCore.Tests/EasySsf.Transmitter.AspNetCore.Tests.csproj" />
     <Project Path="tests/EasySsf.Transmitter.Data.Tests/EasySsf.Transmitter.Data.Tests.csproj" />

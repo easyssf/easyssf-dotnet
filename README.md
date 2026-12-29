@@ -50,6 +50,7 @@ behaviour; the two share their test suites, their database tables and their Keyc
 | `EasySsf.Testing.Conformance` | Runs the OpenID conformance suite's SSF receiver test plans against a receiver under test, in any framework: the suite started with Testcontainers, the scenarios the receiver plays, the plans and the expected outcome of every module, see [Conformance](#conformance). Built with the solution, not published. | `EasySsf.Receiver`, Testcontainers |
 | [`EasySsf.Transmitter`](src/EasySsf.Transmitter) | Experimental and not published: a minimal transmitter in memory, a proof of concept that uses the core from the producing side and that the receiver is tested against. See its [README](src/EasySsf.Transmitter/README.md). |
 | [`examples-receiver/`](examples-receiver) | A resource server and an OIDC client that receive events from a Keycloak transmitter, with a Docker Compose setup for Keycloak, and a SCIM provisioning example with a demo transmitter of its own, see [Examples](#examples). Not published. | |
+| [`examples-transmitter/`](examples-transmitter) | An application that is a transmitter, and one that is a receiver and a transmitter at once, for the experimental transmitter | not published |
 | `EasySsf.Testing` | Test support: a transmitter that signs SETs, serves its JWK Set and metadata, hands out access tokens and emulates the stream management and poll endpoints, all through an `HttpMessageHandler`, see [Testing your receiver](#testing-your-receiver). | `EasySsf.Core` |
 
 ## What it does today
@@ -954,6 +955,11 @@ cookie is rejected once the Keycloak session ended or the password changed, and 
 example that mirrors `Users` from SCIM Events (RFC 9967) delivered by an in-process transmitter.
 The [README of the examples](examples-receiver/README.md) walks through running them; the two Keycloak
 applications contain no SSF code apart from configuration.
+
+[`examples-transmitter/`](examples-transmitter) holds two applications for the experimental
+transmitter, which need neither Docker nor Keycloak: one that is a transmitter and nothing else,
+and one that is a receiver and a transmitter at once and passes on what it hears. Its
+[README](examples-transmitter/README.md) walks through them with `curl`.
 
 ## Conformance
 
