@@ -125,6 +125,25 @@ public class InMemorySsfJtiDedupStoreTests
         Assert.Equal(InMemorySsfJtiDedupStore.DefaultLease, new InMemorySsfJtiDedupStore(0).Lease);
     }
 
+    /// <summary>
+    /// The issuer and the jti joined with "::" are the same text for these two SETs, which are of
+    /// two transmitters: neither is a duplicate of the other.
+    /// </summary>
+    [Fact]
+    public async Task TellsSetsApartWhoseIssuerAndJtiJoinToTheSameText()
+    {
+        InMemorySsfJtiDedupStore store = new(10);
+        SsfEventToken first = Set("https://a", "b::c");
+        SsfEventToken second = Set("https://a::b", "c");
+        Assert.Equal(first.IdempotencyKey, second.IdempotencyKey);
+        SsfJtiClaim claim = await store.ClaimAsync(first);
+        await store.ProcessedAsync(first, claim);
+
+        Assert.True((await store.ClaimAsync(second)).IsNew);
+        Assert.Equal(SsfJtiClaimState.Processed, (await store.ClaimAsync(first)).State);
+        Assert.Equal(2, store.Count);
+    }
+
     private static SsfEventToken Set(string jti)
     {
         return Set("https://idp.example", jti);

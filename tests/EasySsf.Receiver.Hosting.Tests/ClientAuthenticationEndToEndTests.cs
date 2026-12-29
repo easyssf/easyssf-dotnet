@@ -116,6 +116,54 @@ public sealed class ClientAuthenticationEndToEndTests : IDisposable
     }
 
     /// <summary>
+    /// An authorization server that finds the key of a client by its certificate does not find it
+    /// by a kid: an assertion that names no certificate, or another one, is refused.
+    /// </summary>
+    [Fact]
+    public async Task ClientThatDoesNotNameItsCertificateIsRefusedWhereTheServerLooksForIt()
+    {
+        using TestTlsIdentity identity = TestTlsIdentity.Create("receiver");
+        using TestTlsIdentity other = TestTlsIdentity.Create("someone-else");
+        _transmitter.RequirePrivateKeyJwt(identity.Certificate);
+        foreach ((string, string?)[] settings in new (string, string?)[][]
+        {
+            // the right key, named by a kid only
+            [("EasySsf:Receiver:OAuth2:PrivateKeyJwt:PrivateKey", identity.PrivateKeyPem), ("EasySsf:Receiver:OAuth2:PrivateKeyJwt:KeyId", "receiver")],
+            // a certificate the server does not know
+            [("EasySsf:Receiver:OAuth2:PrivateKeyJwt:PrivateKey", other.PrivateKeyPem), ("EasySsf:Receiver:OAuth2:PrivateKeyJwt:Certificate", other.CertificatePem)],
+        })
+        {
+            int failures = _transmitter.ClientAuthenticationFailures.Count;
+            using ServiceProvider provider = Receiver([("EasySsf:Receiver:OAuth2:ClientAuthenticationMethod", "PrivateKeyJwt"), .. settings]);
+            IHostedService hosted = Assert.Single(provider.GetServices<IHostedService>());
+            await hosted.StartAsync(CancellationToken.None);
+            try
+            {
+                await Eventually.UntilAssertedAsync(() => Assert.True(_transmitter.ClientAuthenticationFailures.Count > failures));
+                Assert.Contains("x5t#S256", _transmitter.ClientAuthenticationFailures[failures]);
+                Assert.Empty(_transmitter.Streams);
+            }
+            finally
+            {
+                await hosted.StopAsync(CancellationToken.None);
+            }
+        }
+    }
+
+    [Fact]
+    public async Task PrivateKeyJwtIsFoundByTheCertificateTheAssertionNames()
+    {
+        using TestTlsIdentity identity = TestTlsIdentity.Create("receiver");
+        _transmitter.RequirePrivateKeyJwt(identity.Certificate);
+        using ServiceProvider provider = Receiver(
+            ("EasySsf:Receiver:OAuth2:ClientAuthenticationMethod", "PrivateKeyJwt"),
+            ("EasySsf:Receiver:OAuth2:PrivateKeyJwt:PrivateKey", identity.PrivateKeyPem),
+            ("EasySsf:Receiver:OAuth2:PrivateKeyJwt:Certificate", identity.CertificatePem));
+        await DeliversASetAsync(provider);
+        AssertNamesTheCertificate(identity, "PS256");
+    }
+
+    /// <summary>
     /// A client the authorization server knows by its certificate, as Microsoft Entra ID does: the
     /// assertion names the certificate by its thumbprint.
     /// </summary>

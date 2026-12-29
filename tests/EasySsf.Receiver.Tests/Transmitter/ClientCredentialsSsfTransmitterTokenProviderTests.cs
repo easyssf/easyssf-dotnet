@@ -228,6 +228,23 @@ public sealed class ClientCredentialsSsfTransmitterTokenProviderTests : IDisposa
     }
 
     [Fact]
+    public async Task ClientAssertionIsTypedAndSaysFromWhenItIsValid()
+    {
+        // both optional in RFC 7523 and listed by Microsoft Entra ID, with or without a certificate
+        using RSA rsa = RSA.Create(2048);
+        using ClientCredentialsSsfTransmitterTokenProvider provider = ClientCredentialsSsfTransmitterTokenProvider.WithPrivateKeyJwt(
+            _client, TokenUri, "receiver", rsa, "key-1", new SsfClientCredentialsOptions { TimeProvider = _clock });
+        _http.Respond(HttpStatusCode.OK, TokenResponse(1));
+        await provider.GetAccessTokenAsync();
+        (JsonElement header, JsonElement claims, _, _) = Jws(Form(_http.Requests[0].Body!)["client_assertion"]);
+        Assert.Equal("JWT", header.GetProperty("typ").GetString());
+        Assert.Equal("key-1", header.GetProperty("kid").GetString());
+        Assert.False(header.TryGetProperty("x5t#S256", out _));
+        Assert.Equal(_clock.GetUtcNow().ToUnixTimeSeconds(), claims.GetProperty("nbf").GetInt64());
+        Assert.Equal(claims.GetProperty("iat").GetInt64(), claims.GetProperty("nbf").GetInt64());
+    }
+
+    [Fact]
     public async Task CertificateCredentialCarriesTheThumbprintOfTheCertificate()
     {
         // what Microsoft Entra ID asks of a certificate credential: x5t#S256, typ, PS256, nbf

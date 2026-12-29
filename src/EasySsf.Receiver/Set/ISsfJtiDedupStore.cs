@@ -75,7 +75,11 @@ public interface ISsfJtiDedupStore
     }
 
     /// <summary>
-    /// The key identifying a SET, the same one handlers use for their side effects.
+    /// The key identifying a SET, the same one handlers use for their side effects. It is the
+    /// issuer and the <c>jti</c> joined with <c>::</c>, which cannot tell the issuer
+    /// <c>https://a</c> with the <c>jti</c> <c>b::c</c> from the issuer <c>https://a::b</c> with
+    /// the <c>jti</c> <c>c</c>: a store that takes SETs of several transmitters keeps the two
+    /// apart, as the stores of the library do.
     /// </summary>
     /// <seealso cref="SsfEventToken.IdempotencyKey"/>
     static string Key(SsfEventToken eventToken)

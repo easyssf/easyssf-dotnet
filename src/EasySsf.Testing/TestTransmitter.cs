@@ -3,6 +3,7 @@ using System.Collections.Concurrent;
 using System.Net;
 using System.Net.Http.Headers;
 using System.Security.Cryptography;
+using System.Security.Cryptography.X509Certificates;
 using System.Text;
 using System.Text.Json;
 using System.Text.Json.Nodes;
@@ -84,6 +85,12 @@ public sealed class TestTransmitter : IDisposable
     private volatile ClientAuthentication _clientAuthentication = ClientAuthentication.ClientSecret;
 
     private volatile IReadOnlyList<TestSigningKey> _clientKeys = [];
+
+    /// <summary>
+    /// The keys of the certificates a client may name, by the SHA-256 thumbprint of the
+    /// certificate; empty unless clients are found by their certificate.
+    /// </summary>
+    private volatile IReadOnlyDictionary<string, TestSigningKey> _clientCertificates = new Dictionary<string, TestSigningKey>();
 
     private volatile string? _assertionIssuer;
 
@@ -377,6 +384,29 @@ public sealed class TestTransmitter : IDisposable
     public void RequirePrivateKeyJwt(params TestSigningKey[] clientKeys)
     {
         _clientKeys = clientKeys.ToList();
+        _clientCertificates = new Dictionary<string, TestSigningKey>();
+        _clientAuthentication = ClientAuthentication.PrivateKeyJwt;
+    }
+
+    /// <summary>
+    /// Makes the token endpoint authenticate the client with <c>private_key_jwt</c> like an
+    /// authorization server that finds the key of a client by its certificate, Microsoft Entra ID
+    /// for instance: the assertion has to name one of the certificates in its <c>x5t#S256</c>
+    /// header, the SHA-256 thumbprint of its DER encoding (RFC 7515, section 4.1.8), and to be
+    /// signed with its key. A <c>kid</c> does not find a certificate.
+    /// </summary>
+    /// <param name="clientCertificates">the certificates of the client, of which the public part is used</param>
+    public void RequirePrivateKeyJwt(params X509Certificate2[] clientCertificates)
+    {
+        ArgumentNullException.ThrowIfNull(clientCertificates);
+        Dictionary<string, TestSigningKey> byThumbprint = new(StringComparer.Ordinal);
+        foreach (X509Certificate2 certificate in clientCertificates)
+        {
+            string thumbprint = Base64Url.EncodeToString(SHA256.HashData(certificate.RawData));
+            byThumbprint[thumbprint] = TestSigningKey.FromCertificate(certificate, thumbprint);
+        }
+        _clientKeys = [];
+        _clientCertificates = byThumbprint;
         _clientAuthentication = ClientAuthentication.PrivateKeyJwt;
     }
 
@@ -901,7 +931,21 @@ public sealed class TestTransmitter : IDisposable
             string algorithm = header["alg"]!.GetValue<string>();
             byte[] signingInput = Encoding.ASCII.GetBytes(parts[0] + "." + parts[1]);
             byte[] signature = Base64Url.DecodeFromChars(parts[2]);
-            if (!_clientKeys.Any(key => (keyId is null || key.KeyId == keyId) && Verify(key, algorithm, signingInput, signature)))
+            IReadOnlyDictionary<string, TestSigningKey> certificates = _clientCertificates;
+            if (certificates.Count > 0)
+            {
+                // the key is found by the certificate the assertion names, not by a kid
+                string? thumbprint = header["x5t#S256"]?.GetValue<string>();
+                if (thumbprint is null || !certificates.TryGetValue(thumbprint, out TestSigningKey? certificateKey))
+                {
+                    return "The client assertion names no certificate of the client in x5t#S256";
+                }
+                if (!Verify(certificateKey, algorithm, signingInput, signature))
+                {
+                    return "The client assertion is not signed with the key of the certificate it names";
+                }
+            }
+            else if (!_clientKeys.Any(key => (keyId is null || key.KeyId == keyId) && Verify(key, algorithm, signingInput, signature)))
             {
                 return "The client assertion is not signed with a key of " + (once ? "the client" : issuer);
             }

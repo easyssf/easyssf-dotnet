@@ -352,14 +352,16 @@ public sealed class ClientCredentialsSsfTransmitterTokenProvider : ISsfTransmitt
         string header = Encode(writer =>
         {
             writer.WriteString("alg", algorithm);
+            // optional in RFC 7523, listed by Microsoft Entra ID
+            writer.WriteString("typ", "JWT");
             if (_assertionKeyId is not null)
             {
                 writer.WriteString("kid", _assertionKeyId);
             }
             if (_assertionCertificateThumbprint is not null)
             {
-                // what Microsoft Entra ID asks of a certificate credential
-                writer.WriteString("typ", "JWT");
+                // how an authorization server finds the key of the client by its certificate
+                // (RFC 7515, section 4.1.8), Microsoft Entra ID for instance
                 writer.WriteString("x5t#S256", _assertionCertificateThumbprint);
             }
         });
@@ -370,10 +372,8 @@ public sealed class ClientCredentialsSsfTransmitterTokenProvider : ISsfTransmitt
             writer.WriteString("aud", string.IsNullOrWhiteSpace(_options.ClientAssertionAudience) ? _tokenUri.ToString() : _options.ClientAssertionAudience);
             writer.WriteString("jti", Guid.NewGuid().ToString());
             writer.WriteNumber("iat", now.ToUnixTimeSeconds());
-            if (_assertionCertificateThumbprint is not null)
-            {
-                writer.WriteNumber("nbf", now.ToUnixTimeSeconds());
-            }
+            // the time it was issued at: optional in RFC 7523, listed by Microsoft Entra ID
+            writer.WriteNumber("nbf", now.ToUnixTimeSeconds());
             writer.WriteNumber("exp", (now + ClientAssertionLifetime).ToUnixTimeSeconds());
         });
         byte[] signingInput = Encoding.ASCII.GetBytes(header + "." + claims);

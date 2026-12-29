@@ -15,7 +15,12 @@ public sealed class InMemorySsfJtiDedupStore : ISsfJtiDedupStore
     /// </summary>
     public static readonly TimeSpan DefaultLease = TimeSpan.FromSeconds(60);
 
-    private readonly OrderedDictionary<string, Known> _entries = new(StringComparer.Ordinal);
+    /// <summary>
+    /// By issuer and <c>jti</c>, the two kept apart: joined to one text, as
+    /// <see cref="SsfEventToken.IdempotencyKey"/> is, <c>https://a</c> with <c>b::c</c> and
+    /// <c>https://a::b</c> with <c>c</c> would be one SET.
+    /// </summary>
+    private readonly OrderedDictionary<(string Issuer, string Jti), Known> _entries = [];
 
     private readonly Lock _lock = new();
 
@@ -63,7 +68,7 @@ public sealed class InMemorySsfJtiDedupStore : ISsfJtiDedupStore
 
     public ValueTask<SsfJtiClaim> ClaimAsync(SsfEventToken eventToken, CancellationToken cancellationToken = default)
     {
-        string key = ISsfJtiDedupStore.Key(eventToken);
+        (string Issuer, string Jti) key = Key(eventToken);
         DateTimeOffset now = _timeProvider.GetUtcNow();
         lock (_lock)
         {
@@ -84,14 +89,14 @@ public sealed class InMemorySsfJtiDedupStore : ISsfJtiDedupStore
         }
     }
 
-    private SsfJtiClaim Grant(string key, DateTimeOffset now)
+    private SsfJtiClaim Grant((string Issuer, string Jti) key, DateTimeOffset now)
     {
         long token = ++_nextToken;
         Put(key, new Known(SsfJtiClaimState.InProgress, now, token));
         return SsfJtiClaim.Granted(token);
     }
 
-    private void Put(string key, Known entry)
+    private void Put((string Issuer, string Jti) key, Known entry)
     {
         // an existing key keeps its position, like Java's LinkedHashMap
         _entries[key] = entry;
@@ -104,7 +109,7 @@ public sealed class InMemorySsfJtiDedupStore : ISsfJtiDedupStore
     public ValueTask ProcessedAsync(SsfEventToken eventToken, SsfJtiClaim claim, CancellationToken cancellationToken = default)
     {
         ArgumentNullException.ThrowIfNull(claim);
-        string key = ISsfJtiDedupStore.Key(eventToken);
+        (string Issuer, string Jti) key = Key(eventToken);
         lock (_lock)
         {
             // the claim may have been evicted meanwhile: record the success anyway
@@ -119,7 +124,7 @@ public sealed class InMemorySsfJtiDedupStore : ISsfJtiDedupStore
     public ValueTask ForgetAsync(SsfEventToken eventToken, SsfJtiClaim claim, CancellationToken cancellationToken = default)
     {
         ArgumentNullException.ThrowIfNull(claim);
-        string key = ISsfJtiDedupStore.Key(eventToken);
+        (string Issuer, string Jti) key = Key(eventToken);
         lock (_lock)
         {
             if (_entries.TryGetValue(key, out Known? entry) && Holds(entry, claim))
@@ -133,7 +138,7 @@ public sealed class InMemorySsfJtiDedupStore : ISsfJtiDedupStore
     public ValueTask<SsfJtiClaim?> RenewAsync(SsfEventToken eventToken, SsfJtiClaim claim, CancellationToken cancellationToken = default)
     {
         ArgumentNullException.ThrowIfNull(claim);
-        string key = ISsfJtiDedupStore.Key(eventToken);
+        (string Issuer, string Jti) key = Key(eventToken);
         lock (_lock)
         {
             if (_entries.TryGetValue(key, out Known? entry) && !Holds(entry, claim))
@@ -149,6 +154,12 @@ public sealed class InMemorySsfJtiDedupStore : ISsfJtiDedupStore
     /// <summary>
     /// Whether the entry is the claim given: in progress and not taken over since.
     /// </summary>
+    private static (string Issuer, string Jti) Key(SsfEventToken eventToken)
+    {
+        ArgumentNullException.ThrowIfNull(eventToken);
+        return (eventToken.Iss, eventToken.Jti);
+    }
+
     private static bool Holds(Known entry, SsfJtiClaim claim)
     {
         return entry.State == SsfJtiClaimState.InProgress && entry.Token == claim.Token;

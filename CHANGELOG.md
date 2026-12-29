@@ -176,12 +176,21 @@ prereleases follow the Java development line (`0.7.0-alpha.N` alongside `0.7.0-S
   surrogate that has no pair, writes text as a JSON string with such surrogates as the escapes they
   came as, reads a string a `Utf8JsonReader` refuses for them, and makes text for a person fit for
   a database (`Storable`).
+- `TestTransmitter.RequirePrivateKeyJwt(X509Certificate2...)` authenticates a client like an
+  authorization server that finds the key of a client by its certificate: the assertion has to
+  name one of the certificates in `x5t#S256` and to be signed with its key, a `kid` does not find
+  a certificate.
 - `TestTransmitter.SignSet(string)` signs the claims of a SET given as JSON text as they are, for a
   SET no JSON writer produces, and `TestTransmitter.Sign(key, algorithm, type, string)` does so
   with any key and algorithm.
 
 ### Changed
 
+- The client assertion of `private_key_jwt` has the `typ` header `JWT` and the claim `nbf`, the
+  time it was issued at, also without a certificate. Both are optional in RFC 7523 and listed by
+  Microsoft Entra ID. An authorization server that validates `nbf` and whose clock is behind the
+  receiver's by more than it tolerates refuses the assertion as not yet valid, where it took it
+  before.
 - The Keycloak of the examples is 26.8.4 (was 26.8.1).
 - The examples are in `examples-receiver/` (was `examples/`), so that examples of a transmitter
   can stand next to them. The projects, their ports and the name of the compose project of the
@@ -210,6 +219,12 @@ prereleases follow the Java development line (`0.7.0-alpha.N` alongside `0.7.0-S
   literal id can never match the encoded value of another id. See Breaking changes.
 - `DbSsfPollAckStore` could not keep an error description with U+0000 on PostgreSQL, and could cut
   one of more than 1024 characters in the middle of a surrogate pair. Both become U+FFFD.
+- `InMemorySsfJtiDedupStore` kept a SET under `SsfEventToken.IdempotencyKey`, the issuer and the
+  `jti` joined with `::`, which is the same text for the issuer `https://a` with the `jti` `b::c`
+  and the issuer `https://a::b` with the `jti` `c`: with both as transmitters of one receiver the
+  second SET was skipped as a duplicate. The store keeps the two apart now, as the database store
+  does. The key itself is unchanged, its documentation says what it cannot tell apart; a handler
+  that takes SETs of several transmitters whose issuers it does not choose keys by `Iss` and `Jti`.
 - A polled SET whose `jti` holds U+0000 was delivered again for good with the stores on PostgreSQL,
   which keeps that character in no text column. It is rejected now, see Changed, and the poller
   keeps the report in memory like the one of a `jti` that is too long: whatever the

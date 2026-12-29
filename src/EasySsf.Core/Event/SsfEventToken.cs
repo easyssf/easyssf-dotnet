@@ -90,6 +90,12 @@ public sealed record SsfEventToken
     /// receiver's stores uses it to make them idempotent, because a SET may be handled more than
     /// once: after a handler failed, or on another instance after the one that handled it died
     /// before recording the success.
+    /// <para>
+    /// The two are joined with <c>::</c>, so the key is the same text for the issuer
+    /// <c>https://a</c> with the <c>jti</c> <c>b::c</c> and the issuer <c>https://a::b</c> with the
+    /// <c>jti</c> <c>c</c>. A handler that takes SETs of several transmitters whose issuers it does
+    /// not choose keys by <see cref="Iss"/> and <see cref="Jti"/>.
+    /// </para>
     /// </summary>
     public string IdempotencyKey => Iss + "::" + Jti;
 
