@@ -132,7 +132,25 @@ dotnet format --verify-no-changes               # formatting per .editorconfig
 - **JSON from outside is parsed with `SsfJson.Parse`**, never with `JsonDocument.Parse`: it rejects
   text that is not Unicode (an escaped surrogate without its pair, bytes that are not UTF-8), which
   `System.Text.Json` only notices when the string is read, with an `InvalidOperationException`
-  wherever that is. What `SsfJson.Parse` returned can be read without that.
+  wherever that is. What `SsfJson.Parse` returned can be read without that. The one place that
+  reads such text on purpose is the poller: a SET listed under a `jti` that is not Unicode has to
+  be reported under that `jti`, so the poll response is read member by member with
+  `SsfUnicode.ReadText` and the request is written with `SsfUnicode.ToJsonString`. Text for a
+  person that goes to a store or a log goes through `SsfUnicode.Storable`.
+- **What a receiver asks of a stream is an `SsfStreamRequest`**, what a transmitter answers an
+  `SsfStreamConfiguration`. Members a transmitter defines for itself are additional properties of
+  the request and of its delivery, held as `JsonElement`s, where JSON `null` is a value and C#
+  `null` takes a member out. `Satisfies` decides whether an existing stream will do.
+- **What a receiver demands of a SET beyond its validity is an `ISsfSetPolicy`.** The hosting
+  package applies the policies to the verifier a transmitter ends up with, after the customizers
+  (`SsfSetPolicies.Apply`); a verifier never loses a policy by that.
+- **A configuration key cannot hold a URI** (`:` separates its parts). Settings keyed by event type
+  (`EventActions`, `SetValidation:EventMaxAge`) take aliases and families, read with
+  `SsfEventTypes.ResolveName` so that the case an environment variable loses does not matter, and
+  a key that is no event type fails the start.
+- **The transmitter is a proof of concept** (`src/EasySsf.Transmitter`, `IsPackable=false`).
+  Nothing in `EasySsf.Core`, the receiver packages or `EasySsf.Testing` references it; its tests
+  may reference the receiver. Keep its README's "Limits" true when it changes.
 - **A Java collection idiom is not its .NET look-alike.** `ConcurrentHashMap.values().removeIf`
   removes the entry it tested; finding keys in a `ConcurrentDictionary` and removing them by key
   removes whatever is there by then. Remove the entry that was seen
