@@ -2,6 +2,7 @@ using System.Buffers.Text;
 using System.Net.Http.Headers;
 using System.Text.Json;
 
+using EasySsf.Core;
 using EasySsf.Core.Event;
 using EasySsf.Core.Support;
 using EasySsf.Receiver.Transmitter;
@@ -35,7 +36,7 @@ public sealed class JwtSsfSetVerifier : ISsfSetVerifier, IDisposable
     /// <summary>
     /// The media type a SET must be explicitly typed with (RFC 8417, section 2.3).
     /// </summary>
-    public const string SecEventJwtType = "secevent+jwt";
+    public const string SecEventJwtType = SsfDeliveryProtocol.SetJwtType;
 
     // draft-jones-jose-update-alg-recommendations-00, section 3: deprecated. ES256K and EdDSA,
     // which the draft names as well, are not among the supported algorithms
@@ -256,6 +257,13 @@ public sealed class JwtSsfSetVerifier : ISsfSetVerifier, IDisposable
             throw Invalid(SsfSetVerificationException.InvalidRequest,
                 $"The jti claim of the SET is longer than {SsfSetVerifierOptions.MaxJtiLength} characters");
         }
+        if (jti.Contains('\0'))
+        {
+            // Unicode, and JSON can write it (RFC 8259, section 7), but PostgreSQL does not take it
+            // in a text column: the SET could not be recorded as processed. A limit of the
+            // receiver like the length, not a rule of a specification
+            throw Invalid(SsfSetVerificationException.InvalidRequest, "The jti claim of the SET holds the character U+0000");
+        }
         DateTimeOffset? issuedAt = IssuedAt(claims);
         if (issuedAt is null)
         {
@@ -268,6 +276,15 @@ public sealed class JwtSsfSetVerifier : ISsfSetVerifier, IDisposable
         if (claims.Member("events") is not { } events || !events.IsNonEmptyObject())
         {
             throw Invalid(SsfSetVerificationException.InvalidRequest, "The SET has no events claim");
+        }
+        foreach (JsonProperty eventOfSet in events.EnumerateObject())
+        {
+            // RFC 8417, section 2.2: the name of an event is a URI. One without a name is refused
+            // here, rather than handed to the handlers next to the real ones
+            if (string.IsNullOrWhiteSpace(eventOfSet.Name))
+            {
+                throw Invalid(SsfSetVerificationException.InvalidRequest, "The SET has an event without an event type");
+            }
         }
         if (_options.SubjectCompatibility == SubjectCompatibilityMode.Strict
                 && (claims.Member("sub_id") is not { } subjectId || !subjectId.IsNonEmptyObject()))

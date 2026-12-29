@@ -17,6 +17,28 @@ prereleases follow the Java development line (`0.7.0-alpha.N` alongside `0.7.0-S
 
 ## [Unreleased]
 
+### Added
+
+- `SsfDeliveryProtocol` in `EasySsf.Core` holds the names of the delivery methods as constants: the
+  media type and the `typ` of a SET, the members of a poll request and response (RFC 8936), the
+  members of an error and the error codes (RFC 8935, section 2.4). `SsfSetVerificationException`
+  has `AuthenticationFailed` and `AccessDenied` besides the four codes it had; the constants that
+  existed stay and have the same values.
+- `TestTransmitter.SignSet(string)` signs the claims of a SET given as JSON text as they are, for a
+  SET no JSON writer produces, and `TestTransmitter.Sign(key, algorithm, type, string)` does so
+  with any key and algorithm.
+
+### Changed
+
+- A SET whose `jti` holds the character U+0000 is rejected as `invalid_request` by
+  `JwtSsfSetVerifier`. It is Unicode and JSON writes it as `\u0000` (RFC 8259, section 7), so this
+  is a limit of the receiver like the 255 characters of a `jti`, not a rule of a specification:
+  PostgreSQL keeps that character in no text column, the SET could not be recorded as processed
+  and was delivered again for good.
+- A SET with an event whose name in `events` is empty or blank is rejected as `invalid_request` by
+  `JwtSsfSetVerifier` (RFC 8417, section 2.2: the name of an event is a URI). It was accepted
+  before, and the event without a type was handed to the handlers next to the real ones.
+
 ## [0.9.0] - 2026-12-21
 
 A release for receivers with several transmitters, and for authorization servers that take no

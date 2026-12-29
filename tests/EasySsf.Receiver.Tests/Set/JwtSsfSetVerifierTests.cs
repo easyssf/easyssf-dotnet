@@ -299,6 +299,72 @@ public sealed class JwtSsfSetVerifierTests : IClassFixture<TestTransmitter>, IDi
     }
 
     [Fact]
+    public async Task RejectsJtiThatHoldsNul()
+    {
+        // Unicode and valid in JSON as \u0000, but PostgreSQL keeps it in no text column
+        JsonObject claims = SessionRevoked();
+        claims["jti"] = "order-\0-1";
+        await AssertRejectedAsync(_transmitter.SignSet(claims), SsfSetVerificationException.InvalidRequest);
+    }
+
+    [Fact]
+    public async Task RejectsSetWithAnEventThatHasNoType()
+    {
+        // RFC 8417, section 2.2: the name of an event is a URI
+        foreach (string name in new[] { "", " ", "\t" })
+        {
+            JsonObject claims = SessionRevoked();
+            claims["events"]![name] = new JsonObject();
+            await AssertRejectedAsync(_transmitter.SignSet(claims), SsfSetVerificationException.InvalidRequest);
+        }
+    }
+
+    [Fact]
+    public async Task RejectsEcdsaSignatureMadeWithAKeyOfAnotherCurveThanTheOneOfTheAlgorithm()
+    {
+        using TestSigningKey p384 = TestSigningKey.GenerateEc("P-384", "p-384");
+        _transmitter.PublishJwks(p384);
+        try
+        {
+            _verifier.Dispose();
+            _verifier = Verifier(_transmitter.JwksUri);
+            // RFC 7518, section 3.4: ES512 is ECDSA with the curve P-521. A key of the curve P-384
+            // is one for ES384 only: there is no key for this SET (RFC 8935, section 2.4)
+            string labelledEs512 = TestTransmitter.Sign(p384, "ES512", TestTransmitter.SecEventJwtType, SessionRevoked());
+            await AssertRejectedAsync(labelledEs512, SsfSetVerificationException.InvalidKey);
+            Assert.NotNull(await _verifier.VerifyAsync(TestTransmitter.Sign(p384, "ES384", TestTransmitter.SecEventJwtType, SessionRevoked())));
+        }
+        finally
+        {
+            _transmitter.PublishJwks(_transmitter.Key);
+        }
+    }
+
+    [Fact]
+    public async Task RejectsTextThatIsNotUnicodeInASetSignedFromItsText()
+    {
+        // an escaped surrogate without its pair, which no JSON writer produces (RFC 8259, section 8.2)
+        JsonObject claims = SessionRevoked();
+        claims["txn"] = "txn-PLACEHOLDER";
+        string text = claims.ToJsonString().Replace("PLACEHOLDER", "\\uD800", StringComparison.Ordinal);
+        await AssertRejectedAsync(_transmitter.SignSet(text), SsfSetVerificationException.InvalidRequest);
+        // a pair is text
+        string pair = claims.ToJsonString().Replace("PLACEHOLDER", "\\uD83D\\uDE00", StringComparison.Ordinal);
+        Assert.Equal("txn-\U0001F600", (await _verifier.VerifyAsync(_transmitter.SignSet(pair))).Txn);
+    }
+
+    [Fact]
+    public void NamesTheErrorCodesOfRfc8935()
+    {
+        Assert.Equal("invalid_request", SsfSetVerificationException.InvalidRequest);
+        Assert.Equal("invalid_key", SsfSetVerificationException.InvalidKey);
+        Assert.Equal("invalid_issuer", SsfSetVerificationException.InvalidIssuer);
+        Assert.Equal("invalid_audience", SsfSetVerificationException.InvalidAudience);
+        Assert.Equal("authentication_failed", SsfSetVerificationException.AuthenticationFailed);
+        Assert.Equal("access_denied", SsfSetVerificationException.AccessDenied);
+    }
+
+    [Fact]
     public void KnowsItsIssuerOnly()
     {
         Assert.True(_verifier.KnowsIssuer(_transmitter.Issuer));

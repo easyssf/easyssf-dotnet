@@ -1,3 +1,5 @@
+using EasySsf.Core;
+
 namespace EasySsf.Receiver.Set;
 
 /// <summary>
@@ -6,13 +8,29 @@ namespace EasySsf.Receiver.Set;
 /// </summary>
 public class SsfSetVerificationException : Exception
 {
-    public const string InvalidRequest = "invalid_request";
+    /// <inheritdoc cref="SsfDeliveryProtocol.InvalidRequest"/>
+    public const string InvalidRequest = SsfDeliveryProtocol.InvalidRequest;
 
-    public const string InvalidKey = "invalid_key";
+    /// <inheritdoc cref="SsfDeliveryProtocol.InvalidKey"/>
+    public const string InvalidKey = SsfDeliveryProtocol.InvalidKey;
 
-    public const string InvalidIssuer = "invalid_issuer";
+    /// <inheritdoc cref="SsfDeliveryProtocol.InvalidIssuer"/>
+    public const string InvalidIssuer = SsfDeliveryProtocol.InvalidIssuer;
 
-    public const string InvalidAudience = "invalid_audience";
+    /// <inheritdoc cref="SsfDeliveryProtocol.InvalidAudience"/>
+    public const string InvalidAudience = SsfDeliveryProtocol.InvalidAudience;
+
+    /// <summary>
+    /// RFC 8935, section 2.4: the receiver could not authenticate the transmitter. Also for an
+    /// the code of a policy of the receiver that refuses a SET for who sent it.
+    /// </summary>
+    public const string AuthenticationFailed = SsfDeliveryProtocol.AuthenticationFailed;
+
+    /// <summary>
+    /// RFC 8935, section 2.4: the transmitter is not allowed to deliver to the receiver. Also for
+    /// the code of a policy of the receiver that refuses a SET the transmitter may not send.
+    /// </summary>
+    public const string AccessDenied = SsfDeliveryProtocol.AccessDenied;
 
     /// <summary>
     /// The state of a verification event is not the expected one (SSF 1.0, section 8.1.4.1).

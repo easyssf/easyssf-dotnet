@@ -7,6 +7,7 @@ using System.Text;
 using System.Text.Json;
 using System.Text.Json.Nodes;
 
+using EasySsf.Core;
 using EasySsf.Core.Event;
 
 namespace EasySsf.Testing;
@@ -33,7 +34,7 @@ public sealed class TestTransmitter : IDisposable
     /// <summary>
     /// The <c>typ</c> header of a SET (RFC 8417, section 2.3).
     /// </summary>
-    public const string SecEventJwtType = "secevent+jwt";
+    public const string SecEventJwtType = SsfDeliveryProtocol.SetJwtType;
 
     /// <summary>
     /// The <c>typ</c> header of a plain JWT such as an access token.
@@ -623,6 +624,16 @@ public sealed class TestTransmitter : IDisposable
     }
 
     /// <summary>
+    /// Signs the claims of a SET given as JSON text, as they are: for a SET no JSON writer
+    /// produces, with an escaped surrogate that has no pair for instance (RFC 8259, section 8.2).
+    /// </summary>
+    /// <param name="claimsJson">the payload of the SET</param>
+    public string SignSet(string claimsJson)
+    {
+        return Sign(Key, "RS256", SecEventJwtType, claimsJson);
+    }
+
+    /// <summary>
     /// An access token of the identity provider, as an OAuth client would present it.
     /// </summary>
     public string AccessToken(string subject, string sessionId, DateTimeOffset issuedAt)
@@ -655,15 +666,30 @@ public sealed class TestTransmitter : IDisposable
     /// <param name="claims">the payload</param>
     public static string Sign(TestSigningKey key, string algorithm, string? type, JsonObject claims)
     {
-        ArgumentNullException.ThrowIfNull(key);
         ArgumentNullException.ThrowIfNull(claims);
+        return Sign(key, algorithm, type, claims.ToJsonString(JsonOptions));
+    }
+
+    /// <summary>
+    /// Signs a payload given as text as a JWS in compact serialization, as it is. The algorithm is
+    /// not held against the key: a test may label a signature made with a key of the curve P-384
+    /// as <c>ES512</c>, which RFC 7518, section 3.4 does not allow.
+    /// </summary>
+    /// <param name="key">the key to sign with, its <c>kid</c> goes into the header</param>
+    /// <param name="algorithm">the <c>alg</c> header, see <see cref="Sign(TestSigningKey, string, string?, JsonObject)"/></param>
+    /// <param name="type">the <c>typ</c> header, left out if <see langword="null"/></param>
+    /// <param name="claimsJson">the payload</param>
+    public static string Sign(TestSigningKey key, string algorithm, string? type, string claimsJson)
+    {
+        ArgumentNullException.ThrowIfNull(key);
+        ArgumentNullException.ThrowIfNull(claimsJson);
         JsonObject header = new() { ["alg"] = algorithm };
         if (type is not null)
         {
             header["typ"] = type;
         }
         header["kid"] = key.KeyId;
-        string signingInput = Encode(header) + "." + Encode(claims);
+        string signingInput = Encode(header) + "." + Base64Url.EncodeToString(Encoding.UTF8.GetBytes(claimsJson));
         HashAlgorithmName hash = algorithm[2..] switch
         {
             "256" => HashAlgorithmName.SHA256,
