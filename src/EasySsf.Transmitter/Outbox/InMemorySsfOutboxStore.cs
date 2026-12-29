@@ -55,7 +55,7 @@ public sealed class InMemorySsfOutboxStore : ISsfOutboxStore
         lock (_lock)
         {
             return ValueTask.FromResult<IReadOnlyList<SsfOutboxEntry>>(
-                _entries.Where(e => e.Status == SsfOutboxStatus.Pending && e.NextAttemptAt <= now).Take(limit).ToArray());
+                _entries.Where(e => e.Pushed && e.Status == SsfOutboxStatus.Pending && e.NextAttemptAt <= now).Take(limit).ToArray());
         }
     }
 
@@ -90,6 +90,23 @@ public sealed class InMemorySsfOutboxStore : ISsfOutboxStore
         lock (_lock)
         {
             _entries.RemoveAll(e => e.StreamId == streamId && e.Jti == jti);
+        }
+        return ValueTask.CompletedTask;
+    }
+
+    /// <inheritdoc/>
+    public ValueTask RetargetAsync(string streamId, bool pushed, CancellationToken cancellationToken = default)
+    {
+        lock (_lock)
+        {
+            for (int i = 0; i < _entries.Count; i++)
+            {
+                SsfOutboxEntry entry = _entries[i];
+                if (entry.StreamId == streamId && entry.Pushed != pushed && entry.Status is SsfOutboxStatus.Pending or SsfOutboxStatus.Held)
+                {
+                    _entries[i] = entry with { Pushed = pushed };
+                }
+            }
         }
         return ValueTask.CompletedTask;
     }

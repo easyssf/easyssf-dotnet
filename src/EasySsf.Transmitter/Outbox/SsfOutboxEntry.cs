@@ -46,8 +46,13 @@ public enum SsfOutboxStatus
 /// <param name="LastError">why the last attempt failed, or why the SET is dead; no secrets</param>
 /// <param name="CreatedAt">when it was queued</param>
 /// <param name="SettledAt">when it was delivered or given up</param>
+/// <param name="Pushed">
+/// whether the SET is pushed, as its stream was when it was queued or changed last; one that is
+/// not waits for the poll of its receiver and is no work for the delivery
+/// </param>
 public sealed record SsfOutboxEntry(string StreamId, string Jti, string Set, string EventType, bool AboutStream, long Generation,
-        SsfOutboxStatus Status, int Attempts, DateTimeOffset NextAttemptAt, string? LastError, DateTimeOffset CreatedAt, DateTimeOffset? SettledAt);
+        SsfOutboxStatus Status, int Attempts, DateTimeOffset NextAttemptAt, string? LastError, DateTimeOffset CreatedAt, DateTimeOffset? SettledAt,
+        bool Pushed = false);
 
 /// <summary>
 /// The SETs that wait for delivery and what became of them. In memory by default; a database
@@ -69,7 +74,9 @@ public interface ISsfOutboxStore
     ValueTask<bool> ContainsAsync(string streamId, string jti, CancellationToken cancellationToken = default);
 
     /// <summary>
-    /// The pending SETs whose push is due, oldest first.
+    /// The pending SETs that are pushed and whose push is due, oldest first. What waits for a poll
+    /// is not among them: it would take the places of a batch and never leave them. A store that
+    /// several nodes share hands a SET to one of them at a time.
     /// </summary>
     ValueTask<IReadOnlyList<SsfOutboxEntry>> DueAsync(DateTimeOffset now, int limit, CancellationToken cancellationToken = default);
 
@@ -88,6 +95,12 @@ public interface ISsfOutboxStore
     /// Drops a SET.
     /// </summary>
     ValueTask RemoveAsync(string streamId, string jti, CancellationToken cancellationToken = default);
+
+    /// <summary>
+    /// Says of what waits for a stream whether it is pushed now, after the receiver changed the
+    /// delivery of the stream.
+    /// </summary>
+    ValueTask RetargetAsync(string streamId, bool pushed, CancellationToken cancellationToken = default);
 
     /// <summary>
     /// Holds what is pending for a stream that was paused, but for the events about the stream.

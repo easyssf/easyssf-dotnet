@@ -236,6 +236,8 @@ public sealed class SsfPublishAndDeliveryTests : IAsyncDisposable
 
         public ValueTask RemoveAsync(string streamId, string jti, CancellationToken cancellationToken = default) => _store.RemoveAsync(streamId, jti, cancellationToken);
 
+        public ValueTask RetargetAsync(string streamId, bool pushed, CancellationToken cancellationToken = default) => _store.RetargetAsync(streamId, pushed, cancellationToken);
+
         public ValueTask HoldAsync(string streamId, CancellationToken cancellationToken = default) => _store.HoldAsync(streamId, cancellationToken);
 
         public ValueTask ReleaseAsync(string streamId, CancellationToken cancellationToken = default) => _store.ReleaseAsync(streamId, cancellationToken);
@@ -254,7 +256,7 @@ public sealed class SsfPublishAndDeliveryTests : IAsyncDisposable
         await SetStatusAsync(streamId, "disabled");
         await SetStatusAsync(streamId, "enabled");
         await Transmitter.Outbox.AddAsync(new SsfOutboxEntry(streamId, "late", "a.b.c", SsfEventTypes.CaepSessionRevoked, false, 0,
-            SsfOutboxStatus.Pending, 0, _fixture.Clock.GetUtcNow(), null, _fixture.Clock.GetUtcNow(), null));
+            SsfOutboxStatus.Pending, 0, _fixture.Clock.GetUtcNow(), null, _fixture.Clock.GetUtcNow(), null, true));
         await Transmitter.PublishAsync(SessionRevoked(), Alice);
         Assert.Equal(1, await Transmitter.DeliverDueAsync());
         Assert.DoesNotContain(_fixture.Pusher.Pushes, push => push.Set == "a.b.c");
@@ -476,6 +478,29 @@ public sealed class SsfPublishAndDeliveryTests : IAsyncDisposable
         await Transmitter.DeliverDueAsync();
         Assert.Empty(_fixture.Pusher.Pushes);
         Assert.Single((await _fixture.PollAsync(streamId)).Jtis);
+    }
+
+    [Fact]
+    public async Task SetsThatWaitForAPollDoNotKeepThePushedOnesFromBeingPushed()
+    {
+        await using TransmitterFixture fixture = new(settings => new SsfTransmitterSettings(settings.Issuer)
+        {
+            TimeProvider = settings.TimeProvider,
+            Outbox = new SsfOutboxSettings { BatchSize = 3 },
+        });
+        string polled = await fixture.CreateStreamAsync();
+        for (int i = 0; i < 5; i++)
+        {
+            await fixture.Transmitter.PublishAsync(SessionRevoked(), Alice);
+        }
+        JsonObject push = new() { ["delivery"] = new JsonObject { ["method"] = "urn:ietf:rfc:8935", ["endpoint_url"] = "https://other.example/push" } };
+        string pushed = await fixture.CreateStreamAsync(push.ToJsonString(), TransmitterFixture.OtherToken);
+        await fixture.Transmitter.PublishAsync(SessionRevoked(), Alice);
+        // five SETs wait for a poll, more than a batch: the one that is pushed is pushed all the same
+        Assert.Equal(1, await fixture.Transmitter.DeliverDueAsync());
+        Assert.Single(fixture.Pusher.Pushes);
+        Assert.Equal(6, (await fixture.PollAsync(polled)).Jtis.Count);
+        Assert.NotNull(pushed);
     }
 
     // ---- publishing inside a transaction of the application

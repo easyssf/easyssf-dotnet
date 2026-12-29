@@ -247,7 +247,12 @@ public sealed class SsfTransmitter : IAsyncDisposable
         _wakeUp.Dispose();
     }
 
-    private void WakeUp()
+    /// <summary>
+    /// Tells the delivery that something was queued, so that it looks through the outbox now and
+    /// not with its next interval: for an application that published in a database transaction of
+    /// its own, which the transmitter does not see, once that transaction has committed.
+    /// </summary>
+    public void WakeUp()
     {
         try
         {
@@ -347,6 +352,8 @@ public sealed class SsfTransmitter : IAsyncDisposable
             }
             SsfStreamRequest request = Check(replace ? changes : stream.Request.Merge(changes));
             SsfEventStream updated = stream with { Request = request, EventsDelivered = EventsDelivered(request), UpdatedAt = Now };
+            // what waits goes the way the stream goes now
+            await _outbox.RetargetAsync(streamId, updated.Delivery.IsPush, cancellationToken).ConfigureAwait(false);
             await _streams.SaveAsync(updated, cancellationToken).ConfigureAwait(false);
             WakeUp();
             return Configuration(updated);
@@ -746,7 +753,7 @@ public sealed class SsfTransmitter : IAsyncDisposable
         SsfEventToken.Parse(SsfJson.ToElement(claims));
         SsfOutboxStatus status = (!aboutStream && stream.Status == SsfStreamState.Paused) ? SsfOutboxStatus.Held : SsfOutboxStatus.Pending;
         return await _outbox.AddAsync(new SsfOutboxEntry(stream.StreamId, jti, _signer.Sign(claims), ssfEvent.EventType, aboutStream, stream.Generation,
-            status, 0, now, null, now, null), cancellationToken).ConfigureAwait(false);
+            status, 0, now, null, now, null, stream.Delivery.IsPush), cancellationToken).ConfigureAwait(false);
     }
 
     /// <summary>
@@ -799,12 +806,23 @@ public sealed class SsfTransmitter : IAsyncDisposable
                 await _outbox.DiscardAsync(streamId, true, cancellationToken).ConfigureAwait(false);
                 return;
             }
+            bool pushed = stream.Delivery.IsPush;
+            bool retarget = false;
             foreach (SsfOutboxEntry entry in await _outbox.WaitingAsync(streamId, int.MaxValue, cancellationToken).ConfigureAwait(false))
             {
                 if (IsOutdated(entry, stream))
                 {
                     await _outbox.RemoveAsync(streamId, entry.Jti, cancellationToken).ConfigureAwait(false);
                 }
+                else if (entry.Pushed != pushed)
+                {
+                    // queued by a publisher that read the stream before its delivery was changed
+                    retarget = true;
+                }
+            }
+            if (retarget)
+            {
+                await _outbox.RetargetAsync(streamId, pushed, cancellationToken).ConfigureAwait(false);
             }
             if (stream.Status == SsfStreamState.Paused)
             {
