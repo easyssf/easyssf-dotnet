@@ -1,0 +1,971 @@
+using System.Security.Cryptography;
+using System.Text;
+using System.Text.Json;
+using System.Text.Json.Nodes;
+using System.Transactions;
+
+using EasySsf.Core;
+using EasySsf.Core.Event;
+using EasySsf.Core.Metadata;
+using EasySsf.Core.Stream;
+using EasySsf.Core.Support;
+using EasySsf.Transmitter.Delivery;
+using EasySsf.Transmitter.Outbox;
+using EasySsf.Transmitter.Set;
+using EasySsf.Transmitter.Stream;
+
+using Microsoft.Extensions.Logging;
+using Microsoft.Extensions.Logging.Abstractions;
+
+namespace EasySsf.Transmitter;
+
+/// <summary>
+/// What there is to say of a publication besides the event and its subject.
+/// </summary>
+/// <param name="Txn">
+/// the transaction identifier of the SETs (RFC 8417, section 2.2), to correlate the events of one
+/// occurrence; a new one if <see langword="null"/>
+/// </param>
+/// <param name="IdempotencyKey">
+/// a key of the application for the occurrence: an event that is published again under its key is
+/// the same SET with the same <c>jti</c> for a stream, and is not queued a second time
+/// </param>
+public sealed record SsfPublication(string? Txn = null, string? IdempotencyKey = null);
+
+/// <summary>
+/// The parts a transmitter works with; what is left out is in memory.
+/// </summary>
+public sealed class SsfTransmitterParts
+{
+    /// <summary>
+    /// Keeps the streams and their subjects.
+    /// </summary>
+    public ISsfStreamStore StreamStore { get; init; } = new InMemorySsfStreamStore();
+
+    /// <summary>
+    /// Keeps the SETs that wait for delivery.
+    /// </summary>
+    public ISsfOutboxStore OutboxStore { get; init; } = new InMemorySsfOutboxStore();
+
+    /// <summary>
+    /// Pushes SETs; without one the transmitter delivers to polled streams only, and what is
+    /// queued for a pushed stream waits.
+    /// </summary>
+    public ISsfSetPusher? Pusher { get; init; }
+
+    /// <summary>
+    /// Logs what the transmitter does; nothing if <see langword="null"/>.
+    /// </summary>
+    public ILogger<SsfTransmitter>? Logger { get; init; }
+}
+
+/// <summary>
+/// A minimal SSF transmitter for one issuer: its metadata and keys, the stream management API
+/// without HTTP (SSF 1.0, section 8.1), publishing of events, and delivery of signed SETs through
+/// an outbox, polled (RFC 8936) or pushed (RFC 8935).
+/// <para>
+/// EXPERIMENTAL: a proof of concept that is built and tested with the project and not published.
+/// It exists to use the types of <c>EasySsf.Core</c> from the producing side and to test the
+/// receiver against something real. Everything is in memory; a restart loses streams and SETs.
+/// </para>
+/// </summary>
+public sealed class SsfTransmitter : IAsyncDisposable
+{
+    /// <summary>
+    /// How often a poll reads again after it dropped SETs of an earlier generation of its stream.
+    /// </summary>
+    private const int MaxPollReads = 5;
+
+    private readonly ISsfSetSigner _signer;
+
+    private readonly ISsfStreamStore _streams;
+
+    private readonly ISsfOutboxStore _outbox;
+
+    private readonly ISsfSetPusher? _pusher;
+
+    private readonly ILogger _logger;
+
+    /// <summary>
+    /// Held while a stream is changed together with what waits for it in the outbox, so that two
+    /// changes, or a change and a publisher that looks at its stream again, do not cross.
+    /// </summary>
+    private readonly SemaphoreSlim _streamChanges = new(1, 1);
+
+    private readonly Dictionary<string, DateTimeOffset> _lastVerification = new(StringComparer.Ordinal);
+
+    private readonly SemaphoreSlim _wakeUp = new(0, 1);
+
+    private CancellationTokenSource? _stopping;
+
+    private Task? _delivery;
+
+    /// <param name="settings">what the transmitter is: issuer, events, delivery methods</param>
+    /// <param name="signer">signs the SETs and publishes the keys</param>
+    /// <param name="parts">what the transmitter works with; in memory and without push if <see langword="null"/></param>
+    public SsfTransmitter(SsfTransmitterSettings settings, ISsfSetSigner signer, SsfTransmitterParts? parts = null)
+    {
+        ArgumentNullException.ThrowIfNull(settings);
+        ArgumentNullException.ThrowIfNull(signer);
+        parts ??= new SsfTransmitterParts();
+        Settings = settings;
+        _signer = signer;
+        _streams = parts.StreamStore;
+        _outbox = parts.OutboxStore;
+        _pusher = parts.Pusher;
+        _logger = parts.Logger ?? NullLogger<SsfTransmitter>.Instance;
+        EventsSupported = settings.EventsSupported.Select(SsfEventTypes.Resolve).Distinct(StringComparer.Ordinal).ToArray();
+        Metadata = SsfTransmitterMetadata.CreateBuilder(settings.Issuer)
+            .SpecVersion(SsfVersion.Ssf10)
+            .JwksUri(Endpoint("/jwks"))
+            .DeliveryMethodsSupported(settings.DeliveryMethods)
+            .ConfigurationEndpoint(Endpoint("/streams"))
+            .StatusEndpoint(Endpoint("/status"))
+            .AddSubjectEndpoint(Endpoint("/subjects:add"))
+            .RemoveSubjectEndpoint(Endpoint("/subjects:remove"))
+            .VerificationEndpoint(Endpoint("/verify"))
+            // how a receiver is authorized: a bearer token (RFC 6750)
+            .AuthorizationSchemes(["urn:ietf:rfc:6750"])
+            .DefaultSubjects(settings.DefaultSubjects)
+            .Build();
+    }
+
+    /// <summary>
+    /// What the transmitter is.
+    /// </summary>
+    public SsfTransmitterSettings Settings { get; }
+
+    /// <summary>
+    /// The metadata the transmitter publishes (SSF 1.0, section 7.1).
+    /// </summary>
+    public SsfTransmitterMetadata Metadata { get; }
+
+    /// <summary>
+    /// The event types the transmitter can send, as URIs.
+    /// </summary>
+    public IReadOnlyList<string> EventsSupported { get; }
+
+    /// <summary>
+    /// The public keys of the transmitter as a JWK Set.
+    /// </summary>
+    public JsonObject JwkSet => _signer.JwkSet();
+
+    /// <summary>
+    /// The outbox, for whoever operates the transmitter.
+    /// </summary>
+    public ISsfOutboxStore Outbox => _outbox;
+
+    private DateTimeOffset Now => Settings.TimeProvider.GetUtcNow();
+
+    private Uri Endpoint(string path)
+    {
+        return new Uri(Settings.Issuer + path);
+    }
+
+    // ---- lifecycle
+
+    /// <summary>
+    /// Starts the delivery from the outbox in the background: a look every
+    /// <see cref="SsfOutboxSettings.Interval"/> and whenever something was queued.
+    /// </summary>
+    public void Start()
+    {
+        if (_delivery is not null)
+        {
+            return;
+        }
+        _stopping = new CancellationTokenSource();
+        CancellationToken stopping = _stopping.Token;
+        _delivery = Task.Run(async () =>
+        {
+            while (!stopping.IsCancellationRequested)
+            {
+                try
+                {
+                    await DeliverDueAsync(stopping).ConfigureAwait(false);
+                    await _wakeUp.WaitAsync(Settings.Outbox.Interval, stopping).ConfigureAwait(false);
+                }
+                catch (OperationCanceledException)
+                {
+                    return;
+                }
+                catch (Exception ex)
+                {
+                    // the next look puts right what this one left
+                    _logger.LogWarning("Could not deliver from the outbox of {Issuer}: {Reason}", Settings.Issuer, ex.Message);
+                    try
+                    {
+                        await Task.Delay(Settings.Outbox.Interval, stopping).ConfigureAwait(false);
+                    }
+                    catch (OperationCanceledException)
+                    {
+                        return;
+                    }
+                }
+            }
+        }, CancellationToken.None);
+    }
+
+    /// <summary>
+    /// Stops the delivery in the background; what waits in the outbox stays there.
+    /// </summary>
+    public async Task StopAsync()
+    {
+        Task? delivery = _delivery;
+        if (delivery is null)
+        {
+            return;
+        }
+        _delivery = null;
+        _stopping!.Cancel();
+        await delivery.ConfigureAwait(false);
+        _stopping.Dispose();
+        _stopping = null;
+    }
+
+    /// <inheritdoc/>
+    public async ValueTask DisposeAsync()
+    {
+        await StopAsync().ConfigureAwait(false);
+        _streamChanges.Dispose();
+        _wakeUp.Dispose();
+    }
+
+    private void WakeUp()
+    {
+        try
+        {
+            _wakeUp.Release();
+        }
+        catch (SemaphoreFullException)
+        {
+            // a look is due already
+        }
+        catch (ObjectDisposedException)
+        {
+            // stopped
+        }
+    }
+
+    // ---- stream management (SSF 1.0, section 8.1.1)
+
+    /// <summary>
+    /// Creates a stream for a receiver (SSF 1.0, section 8.1.1.1).
+    /// </summary>
+    /// <param name="receiver">the receiver that asks</param>
+    /// <param name="body">the body of the request, read strictly</param>
+    /// <param name="cancellationToken">cancels the call</param>
+    /// <exception cref="SsfTransmitterException">400 for a request that cannot be read or asks for what is not offered, 409 if the receiver has its streams already</exception>
+    public async Task<SsfStreamConfiguration> CreateStreamAsync(string receiver, JsonElement body, CancellationToken cancellationToken = default)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(receiver);
+        SsfStreamRequest request = Check(ParseRequest(body));
+        await _streamChanges.WaitAsync(cancellationToken).ConfigureAwait(false);
+        try
+        {
+            if ((await _streams.ListAsync(receiver, cancellationToken).ConfigureAwait(false)).Count >= Settings.MaxStreamsPerReceiver)
+            {
+                throw new SsfTransmitterException(409, (Settings.MaxStreamsPerReceiver == 1) ? "The receiver has a stream already"
+                    : "The receiver has " + Settings.MaxStreamsPerReceiver + " streams already");
+            }
+            DateTimeOffset now = Now;
+            SsfEventStream stream = new(Guid.NewGuid().ToString("N"), receiver, request, EventsDelivered(request), SsfStreamState.Enabled, null, 0, now, now);
+            await _streams.SaveAsync(stream, cancellationToken).ConfigureAwait(false);
+            _logger.LogInformation("Created stream {StreamId} of {Receiver}, delivered by {Method}", stream.StreamId, receiver, stream.Delivery.Method);
+            return Configuration(stream);
+        }
+        finally
+        {
+            _streamChanges.Release();
+        }
+    }
+
+    /// <summary>
+    /// The streams of a receiver (SSF 1.0, section 8.1.1.2).
+    /// </summary>
+    public async Task<IReadOnlyList<SsfStreamConfiguration>> GetStreamsAsync(string receiver, CancellationToken cancellationToken = default)
+    {
+        return (await _streams.ListAsync(receiver, cancellationToken).ConfigureAwait(false)).Select(Configuration).ToArray();
+    }
+
+    /// <summary>
+    /// A stream of a receiver (SSF 1.0, section 8.1.1.2).
+    /// </summary>
+    /// <exception cref="SsfTransmitterException">404 if the receiver has no such stream</exception>
+    public async Task<SsfStreamConfiguration> GetStreamAsync(string receiver, string streamId, CancellationToken cancellationToken = default)
+    {
+        return Configuration(await StreamOfAsync(receiver, streamId, cancellationToken).ConfigureAwait(false));
+    }
+
+    /// <summary>
+    /// Changes what the request names of a stream (SSF 1.0, section 8.1.1.3) or, to replace it,
+    /// puts the request in place of what the receiver supplied before (section 8.1.1.4).
+    /// </summary>
+    /// <param name="receiver">the receiver that asks</param>
+    /// <param name="body">the body of the request, with the <c>stream_id</c></param>
+    /// <param name="replace">whether the stream is replaced, a PUT, or updated, a PATCH</param>
+    /// <param name="cancellationToken">cancels the call</param>
+    /// <exception cref="SsfTransmitterException">400 for a request that cannot be read or changes what the transmitter supplies, 404 if the receiver has no such stream</exception>
+    public async Task<SsfStreamConfiguration> UpdateStreamAsync(string receiver, JsonElement body, bool replace, CancellationToken cancellationToken = default)
+    {
+        string streamId = StreamId(body);
+        SsfStreamRequest changes = ParseRequest(body);
+        await _streamChanges.WaitAsync(cancellationToken).ConfigureAwait(false);
+        try
+        {
+            SsfEventStream stream = await StreamOfAsync(receiver, streamId, cancellationToken).ConfigureAwait(false);
+            // a receiver may send back what the transmitter supplies, but it has to match (SSF 1.0,
+            // sections 8.1.1.3 and 8.1.1.4)
+            if (Configuration(stream).MismatchOfTransmitterSupplied(body) is { } mismatch)
+            {
+                throw new SsfTransmitterException(400, mismatch + " is supplied by the transmitter and cannot be changed");
+            }
+            SsfStreamRequest request = Check(replace ? changes : stream.Request.Merge(changes));
+            SsfEventStream updated = stream with { Request = request, EventsDelivered = EventsDelivered(request), UpdatedAt = Now };
+            await _streams.SaveAsync(updated, cancellationToken).ConfigureAwait(false);
+            WakeUp();
+            return Configuration(updated);
+        }
+        finally
+        {
+            _streamChanges.Release();
+        }
+    }
+
+    /// <summary>
+    /// Deletes a stream of a receiver and what waits for it (SSF 1.0, section 8.1.1.5).
+    /// </summary>
+    /// <exception cref="SsfTransmitterException">404 if the receiver has no such stream</exception>
+    public async Task DeleteStreamAsync(string receiver, string streamId, CancellationToken cancellationToken = default)
+    {
+        await _streamChanges.WaitAsync(cancellationToken).ConfigureAwait(false);
+        try
+        {
+            SsfEventStream stream = await StreamOfAsync(receiver, streamId, cancellationToken).ConfigureAwait(false);
+            await _outbox.DiscardAsync(stream.StreamId, true, cancellationToken).ConfigureAwait(false);
+            await _streams.DeleteAsync(stream.StreamId, cancellationToken).ConfigureAwait(false);
+            lock (_lastVerification)
+            {
+                _lastVerification.Remove(stream.StreamId);
+            }
+        }
+        finally
+        {
+            _streamChanges.Release();
+        }
+    }
+
+    /// <summary>
+    /// The status of a stream of a receiver (SSF 1.0, section 8.1.2.1).
+    /// </summary>
+    public async Task<SsfStreamStatus> GetStatusAsync(string receiver, string streamId, CancellationToken cancellationToken = default)
+    {
+        return (await StreamOfAsync(receiver, streamId, cancellationToken).ConfigureAwait(false)).ToStatus();
+    }
+
+    /// <summary>
+    /// Sets the status of a stream as its receiver asks (SSF 1.0, section 8.1.2.2).
+    /// </summary>
+    /// <exception cref="SsfTransmitterException">400 for a status that is none of the three, 404 if the receiver has no such stream</exception>
+    public async Task<SsfStreamStatus> UpdateStatusAsync(string receiver, JsonElement body, CancellationToken cancellationToken = default)
+    {
+        string streamId = StreamId(body);
+        if (SsfStreamStates.From(Text(body, "status", required: true)) is not { } state)
+        {
+            throw new SsfTransmitterException(400, "status must be one of " + string.Join(", ", SsfStreamStates.Names));
+        }
+        string? reason = Text(body, "reason", required: false);
+        await StreamOfAsync(receiver, streamId, cancellationToken).ConfigureAwait(false);
+        return (await ChangeStatusAsync(streamId, state, reason, false, cancellationToken).ConfigureAwait(false)).ToStatus();
+    }
+
+    /// <summary>
+    /// Sets the status of a stream for the application, which pauses and disables streams itself,
+    /// and tells the receiver with a stream updated event (SSF 1.0, section 8.1.5), which goes out
+    /// whatever the status is.
+    /// </summary>
+    /// <exception cref="SsfTransmitterException">404 if there is no such stream</exception>
+    public async Task<SsfStreamStatus> SetStreamStatusAsync(string streamId, SsfStreamState state, string? reason, CancellationToken cancellationToken = default)
+    {
+        return (await ChangeStatusAsync(streamId, state, reason, true, cancellationToken).ConfigureAwait(false)).ToStatus();
+    }
+
+    private async Task<SsfEventStream> ChangeStatusAsync(string streamId, SsfStreamState state, string? reason, bool tellReceiver,
+            CancellationToken cancellationToken)
+    {
+        SsfEventStream updated;
+        await _streamChanges.WaitAsync(cancellationToken).ConfigureAwait(false);
+        try
+        {
+            SsfEventStream stream = await _streams.FindAsync(streamId, cancellationToken).ConfigureAwait(false)
+                ?? throw new SsfTransmitterException(404, "There is no such stream");
+            long generation = stream.Generation;
+            if (stream.Status != state)
+            {
+                // the outbox first, then the stream with its new status: a publisher that reads the
+                // stream as it is afterwards queues for what the outbox was put right for
+                if (stream.Status == SsfStreamState.Disabled || state == SsfStreamState.Disabled)
+                {
+                    // a disabled stream keeps nothing for later (SSF 1.0, section 8.1.2): what was
+                    // queued for the stream as it was is dropped, also by whoever finds it later,
+                    // which is what the generation is for
+                    await _outbox.DiscardAsync(streamId, false, cancellationToken).ConfigureAwait(false);
+                }
+                if (state == SsfStreamState.Disabled)
+                {
+                    generation++;
+                }
+                else if (state == SsfStreamState.Paused)
+                {
+                    await _outbox.HoldAsync(streamId, cancellationToken).ConfigureAwait(false);
+                }
+                else
+                {
+                    await _outbox.ReleaseAsync(streamId, cancellationToken).ConfigureAwait(false);
+                }
+            }
+            updated = stream with { Status = state, Reason = reason, Generation = generation, UpdatedAt = Now };
+            await _streams.SaveAsync(updated, cancellationToken).ConfigureAwait(false);
+            if (tellReceiver)
+            {
+                await QueueAsync(updated, SsfStreamEvent.Updated(state.Value(), reason), StreamSubject(updated), null, null, true, cancellationToken)
+                    .ConfigureAwait(false);
+            }
+        }
+        finally
+        {
+            _streamChanges.Release();
+        }
+        WakeUp();
+        return updated;
+    }
+
+    /// <summary>
+    /// Adds a subject to a stream (SSF 1.0, section 8.1.3.2).
+    /// </summary>
+    public Task AddSubjectAsync(string receiver, JsonElement body, CancellationToken cancellationToken = default)
+    {
+        return ChangeSubjectAsync(receiver, body, true, cancellationToken);
+    }
+
+    /// <summary>
+    /// Removes a subject from a stream (SSF 1.0, section 8.1.3.3).
+    /// </summary>
+    public Task RemoveSubjectAsync(string receiver, JsonElement body, CancellationToken cancellationToken = default)
+    {
+        return ChangeSubjectAsync(receiver, body, false, cancellationToken);
+    }
+
+    private async Task ChangeSubjectAsync(string receiver, JsonElement body, bool add, CancellationToken cancellationToken)
+    {
+        string streamId = StreamId(body);
+        if (body.Member("subject") is not { ValueKind: JsonValueKind.Object } subjectId || SsfSubject.From(subjectId) is not { IsEmpty: false } subject)
+        {
+            throw new SsfTransmitterException(400, "subject must be a subject identifier");
+        }
+        SsfEventStream stream = await StreamOfAsync(receiver, streamId, cancellationToken).ConfigureAwait(false);
+        if (add)
+        {
+            await _streams.AddSubjectAsync(stream.StreamId, subject, cancellationToken).ConfigureAwait(false);
+        }
+        else
+        {
+            await _streams.RemoveSubjectAsync(stream.StreamId, subject, cancellationToken).ConfigureAwait(false);
+        }
+    }
+
+    /// <summary>
+    /// Queues a verification event for a stream as its receiver asks (SSF 1.0, section 8.1.4.2).
+    /// The event follows the status of the stream: it waits for a paused stream, and a disabled
+    /// one gets none, which is not counted for the interval between two requests.
+    /// </summary>
+    /// <exception cref="SsfTransmitterException">
+    /// 404 if the receiver has no such stream, 429 with <see cref="SsfTransmitterException.RetryAfter"/>
+    /// for a request before <see cref="SsfTransmitterSettings.MinVerificationInterval"/> is over
+    /// </exception>
+    public async Task VerifyAsync(string receiver, JsonElement body, CancellationToken cancellationToken = default)
+    {
+        string streamId = StreamId(body);
+        string? state = Text(body, "state", required: false);
+        SsfEventStream stream = await StreamOfAsync(receiver, streamId, cancellationToken).ConfigureAwait(false);
+        if (stream.Status == SsfStreamState.Disabled)
+        {
+            return;
+        }
+        DateTimeOffset now = Now;
+        lock (_lastVerification)
+        {
+            if (_lastVerification.TryGetValue(streamId, out DateTimeOffset last) && now - last < Settings.MinVerificationInterval)
+            {
+                throw new SsfTransmitterException(429, "A verification may be asked for every " + (int)Settings.MinVerificationInterval.TotalSeconds
+                    + " seconds", Settings.MinVerificationInterval - (now - last));
+            }
+            _lastVerification[streamId] = now;
+        }
+        await QueueAsync(stream, SsfStreamEvent.Verification(state), StreamSubject(stream), null, null, false, cancellationToken).ConfigureAwait(false);
+        WakeUp();
+    }
+
+    private async Task<SsfEventStream> StreamOfAsync(string receiver, string streamId, CancellationToken cancellationToken)
+    {
+        SsfEventStream? stream = await _streams.FindAsync(streamId, cancellationToken).ConfigureAwait(false);
+        // a stream of another receiver is none: not even that it exists is told
+        return (stream is not null && stream.Receiver == receiver) ? stream : throw new SsfTransmitterException(404, "There is no such stream");
+    }
+
+    private static SsfStreamRequest ParseRequest(JsonElement body)
+    {
+        try
+        {
+            return SsfStreamRequest.Parse(body);
+        }
+        catch (SsfStreamRequestException ex)
+        {
+            throw new SsfTransmitterException(400, ex.Message);
+        }
+    }
+
+    /// <summary>
+    /// Refuses a request for a delivery the transmitter does not offer, or to where it may not push.
+    /// </summary>
+    private SsfStreamRequest Check(SsfStreamRequest request)
+    {
+        SsfStreamDelivery delivery = request.Delivery ?? SsfStreamDelivery.Poll();
+        if (delivery.DeliveryMethod is not { } method || !Settings.DeliveryMethods.Contains(method))
+        {
+            throw new SsfTransmitterException(400, "delivery.method is not one the transmitter offers");
+        }
+        if (method == SsfDeliveryMethod.Push && !Settings.MayPushTo(delivery.EndpointUrl))
+        {
+            // RFC 8935, section 5.1: TLS, unless the URL is named for development
+            throw new SsfTransmitterException(400, "delivery.endpoint_url must be an https URL");
+        }
+        return request;
+    }
+
+    private string[] EventsDelivered(SsfStreamRequest request)
+    {
+        return (request.EventsRequested is { } requested) ? requested.Where(EventsSupported.Contains).ToArray() : [.. EventsSupported];
+    }
+
+    private SsfStreamConfiguration Configuration(SsfEventStream stream)
+    {
+        // the poll endpoint is the transmitter's to say
+        SsfStreamDelivery delivery = stream.Delivery.IsPoll ? stream.Delivery.WithEndpointUrl(Endpoint("/poll/" + stream.StreamId)) : stream.Delivery;
+        return SsfStreamConfiguration.CreateBuilder(stream.Request)
+            .StreamId(stream.StreamId)
+            .Issuer(Settings.Issuer)
+            .Audience(Settings.Audience(stream.Receiver))
+            .EventsSupported(EventsSupported)
+            .EventsDelivered(stream.EventsDelivered)
+            .Delivery(delivery)
+            .MinVerificationInterval(Settings.MinVerificationInterval)
+            .Build();
+    }
+
+    private static string StreamId(JsonElement body)
+    {
+        if (body.ValueKind != JsonValueKind.Object)
+        {
+            throw new SsfTransmitterException(400, "The request must be a JSON object");
+        }
+        return Text(body, "stream_id", required: true)!;
+    }
+
+    private static string? Text(JsonElement body, string name, bool required)
+    {
+        JsonElement? member = body.Member(name);
+        if (member is null or { ValueKind: JsonValueKind.Null })
+        {
+            return required ? throw new SsfTransmitterException(400, name + " is required") : null;
+        }
+        if (member.Value.ValueKind != JsonValueKind.String || (required && string.IsNullOrWhiteSpace(member.Value.GetString())))
+        {
+            throw new SsfTransmitterException(400, name + " must be a string");
+        }
+        return member.Value.GetString();
+    }
+
+    /// <summary>
+    /// The subject of an event about a stream: the stream (SSF 1.0, section 8.1.4.1).
+    /// </summary>
+    private static SsfSubject StreamSubject(SsfEventStream stream)
+    {
+        return SsfSubject.ForOpaque(stream.StreamId);
+    }
+
+    // ---- publishing
+
+    /// <summary>
+    /// Publishes an event about a subject: a signed SET is queued for every stream that delivers
+    /// the event type and has the subject, and pushed or handed to a poll from there. A paused
+    /// stream holds it, a disabled one gets none (SSF 1.0, section 8.1.2).
+    /// <para>
+    /// Inside a <see cref="TransactionScope"/> the SETs are queued with the transaction of the
+    /// application: they go out after its commit, not before, and not at all after a rollback.
+    /// What is to follow the commit, the look at the streams and the push, is picked up by the
+    /// next look through the outbox should it fail.
+    /// </para>
+    /// </summary>
+    /// <param name="ssfEvent">the event</param>
+    /// <param name="subject">whom or what it is about, the <c>sub_id</c> of the SETs</param>
+    /// <param name="publication">the <c>txn</c> and the idempotency key, if any</param>
+    /// <param name="cancellationToken">cancels the publication</param>
+    /// <returns>the number of streams a SET was queued for</returns>
+    /// <exception cref="ArgumentException">if the transmitter does not support the event type, or the subject is empty</exception>
+    public async Task<int> PublishAsync(ISsfEvent ssfEvent, SsfSubject subject, SsfPublication? publication = null, CancellationToken cancellationToken = default)
+    {
+        ArgumentNullException.ThrowIfNull(ssfEvent);
+        ArgumentNullException.ThrowIfNull(subject);
+        if (!EventsSupported.Contains(ssfEvent.EventType))
+        {
+            throw new ArgumentException("The transmitter does not support the event type " + ssfEvent.EventType, nameof(ssfEvent));
+        }
+        if (subject.IsEmpty)
+        {
+            throw new ArgumentException("An event needs a subject", nameof(subject));
+        }
+        // the events of one occurrence have one txn (RFC 8417, section 2.2)
+        string txn = publication?.Txn ?? Guid.NewGuid().ToString("N");
+        List<string> queued = [];
+        foreach (SsfEventStream stream in await _streams.ListAsync(null, cancellationToken).ConfigureAwait(false))
+        {
+            if (stream.Status == SsfStreamState.Disabled || !stream.Delivers(ssfEvent.EventType)
+                    || !await _streams.HasSubjectAsync(stream.StreamId, subject, !Settings.DefaultsToNoSubjects, cancellationToken).ConfigureAwait(false))
+            {
+                continue;
+            }
+            if (await QueueAsync(stream, ssfEvent, subject, txn, publication?.IdempotencyKey, false, cancellationToken).ConfigureAwait(false))
+            {
+                queued.Add(stream.StreamId);
+            }
+        }
+        if (queued.Count > 0)
+        {
+            AfterCommit(async () =>
+            {
+                // the stream may have changed since the publisher read it: what waits is put right
+                // against the stream as it is now, which reads what is committed
+                foreach (string streamId in queued)
+                {
+                    await ReconcileAsync(streamId, CancellationToken.None).ConfigureAwait(false);
+                }
+                WakeUp();
+            });
+        }
+        return queued.Count;
+    }
+
+    /// <summary>
+    /// Signs a SET for a stream and queues it, with the generation of the stream as it was read.
+    /// </summary>
+    /// <returns>whether it was queued; not a SET the stream has under its idempotency key</returns>
+    private async Task<bool> QueueAsync(SsfEventStream stream, ISsfEvent ssfEvent, SsfSubject subject, string? txn, string? idempotencyKey,
+            bool aboutStream, CancellationToken cancellationToken)
+    {
+        // the same event under the same key is the same SET for a stream, however often it is published
+        string jti = (idempotencyKey is null) ? Guid.NewGuid().ToString("N")
+            : Convert.ToHexStringLower(SHA256.HashData(Encoding.UTF8.GetBytes(stream.StreamId + "\n" + ssfEvent.EventType + "\n" + idempotencyKey)));
+        if (idempotencyKey is not null && await _outbox.ContainsAsync(stream.StreamId, jti, cancellationToken).ConfigureAwait(false))
+        {
+            // not signed again
+            return false;
+        }
+        DateTimeOffset now = Now;
+        JsonObject claims = new()
+        {
+            ["iss"] = Settings.Issuer,
+            ["jti"] = jti,
+            ["iat"] = now.ToUnixTimeSeconds(),
+        };
+        JsonArray audience = [];
+        foreach (string one in Settings.Audience(stream.Receiver))
+        {
+            audience.Add((JsonNode)one);
+        }
+        claims["aud"] = audience;
+        if (txn is not null)
+        {
+            claims["txn"] = txn;
+        }
+        claims["sub_id"] = JsonObject.Create(subject.Raw);
+        claims["events"] = new JsonObject { [ssfEvent.EventType] = JsonObject.Create(ssfEvent.Payload) ?? [] };
+        // what is built is read back the way a receiver reads it
+        SsfEventToken.Parse(SsfJson.ToElement(claims));
+        SsfOutboxStatus status = (!aboutStream && stream.Status == SsfStreamState.Paused) ? SsfOutboxStatus.Held : SsfOutboxStatus.Pending;
+        return await _outbox.AddAsync(new SsfOutboxEntry(stream.StreamId, jti, _signer.Sign(claims), ssfEvent.EventType, aboutStream, stream.Generation,
+            status, 0, now, null, now, null), cancellationToken).ConfigureAwait(false);
+    }
+
+    /// <summary>
+    /// Runs a task once the transaction of the caller has committed, at once without one, and not
+    /// at all after a rollback. A task that fails is logged: the next look through the outbox does
+    /// what it was to do.
+    /// </summary>
+    private void AfterCommit(Func<Task> task)
+    {
+        async Task RunAsync()
+        {
+            try
+            {
+                await task().ConfigureAwait(false);
+            }
+            catch (Exception ex)
+            {
+                _logger.LogWarning("Could not look at the streams of {Issuer} after publishing, the outbox is put right with its next look: {Reason}",
+                    Settings.Issuer, ex.Message);
+            }
+        }
+        Transaction? transaction = Transaction.Current;
+        if (transaction is null)
+        {
+            _ = RunAsync();
+            return;
+        }
+        transaction.TransactionCompleted += (_, completed) =>
+        {
+            if (completed.Transaction?.TransactionInformation.Status == TransactionStatus.Committed)
+            {
+                _ = Task.Run(RunAsync);
+            }
+        };
+    }
+
+    /// <summary>
+    /// Puts what waits for a stream right against the stream as it is: drops SETs of an earlier
+    /// generation and those of a stream that is disabled or gone, holds for a paused stream and
+    /// releases for an enabled one.
+    /// </summary>
+    private async Task ReconcileAsync(string streamId, CancellationToken cancellationToken)
+    {
+        await _streamChanges.WaitAsync(cancellationToken).ConfigureAwait(false);
+        try
+        {
+            SsfEventStream? stream = await _streams.FindAsync(streamId, cancellationToken).ConfigureAwait(false);
+            if (stream is null)
+            {
+                await _outbox.DiscardAsync(streamId, true, cancellationToken).ConfigureAwait(false);
+                return;
+            }
+            foreach (SsfOutboxEntry entry in await _outbox.WaitingAsync(streamId, int.MaxValue, cancellationToken).ConfigureAwait(false))
+            {
+                if (IsOutdated(entry, stream))
+                {
+                    await _outbox.RemoveAsync(streamId, entry.Jti, cancellationToken).ConfigureAwait(false);
+                }
+            }
+            if (stream.Status == SsfStreamState.Paused)
+            {
+                await _outbox.HoldAsync(streamId, cancellationToken).ConfigureAwait(false);
+            }
+            else if (stream.Status == SsfStreamState.Enabled)
+            {
+                await _outbox.ReleaseAsync(streamId, cancellationToken).ConfigureAwait(false);
+            }
+        }
+        finally
+        {
+            _streamChanges.Release();
+        }
+    }
+
+    /// <summary>
+    /// Whether a SET that waits is not to be delivered any more: it was queued for the stream as
+    /// it was before it was disabled, or the stream is disabled now. The events about the stream
+    /// go out whatever the status is.
+    /// </summary>
+    private static bool IsOutdated(SsfOutboxEntry entry, SsfEventStream stream)
+    {
+        return !entry.AboutStream && (entry.Generation < stream.Generation || stream.Status == SsfStreamState.Disabled);
+    }
+
+    // ---- delivery
+
+    /// <summary>
+    /// Looks through the outbox once: puts it right against the streams, pushes what is due, and
+    /// removes what was settled long enough ago. <see cref="Start"/> does this in the background.
+    /// </summary>
+    /// <returns>the number of SETs that were pushed and taken</returns>
+    public async Task<int> DeliverDueAsync(CancellationToken cancellationToken = default)
+    {
+        HashSet<string> streamIds = (await _outbox.ListAsync(cancellationToken).ConfigureAwait(false))
+            .Where(entry => entry.Status is SsfOutboxStatus.Pending or SsfOutboxStatus.Held).Select(entry => entry.StreamId).ToHashSet(StringComparer.Ordinal);
+        foreach (string streamId in streamIds)
+        {
+            await ReconcileAsync(streamId, cancellationToken).ConfigureAwait(false);
+        }
+        int delivered = 0;
+        DateTimeOffset now = Now;
+        foreach (SsfOutboxEntry entry in await _outbox.DueAsync(now, Settings.Outbox.BatchSize, cancellationToken).ConfigureAwait(false))
+        {
+            SsfEventStream? stream = await _streams.FindAsync(entry.StreamId, cancellationToken).ConfigureAwait(false);
+            if (stream is null || IsOutdated(entry, stream))
+            {
+                // of a stream as it was before it was disabled: dropped whenever it turns up
+                await _outbox.RemoveAsync(entry.StreamId, entry.Jti, cancellationToken).ConfigureAwait(false);
+                continue;
+            }
+            if (!stream.Delivery.IsPush || _pusher is null || (!entry.AboutStream && stream.Status != SsfStreamState.Enabled))
+            {
+                // waits for its poll, or for its stream
+                continue;
+            }
+            SsfPushResult result;
+            // asked again before every push: the setting, or the stream, may have changed
+            if (!Settings.MayPushTo(stream.Delivery.EndpointUrl))
+            {
+                result = new SsfPushResult(SsfPushOutcome.Failed, "The transmitter may not push to the endpoint of the stream", null);
+            }
+            else
+            {
+                result = await _pusher.PushAsync(stream.Delivery.EndpointUrl!, stream.Delivery.AuthorizationHeader, entry.Set, cancellationToken).ConfigureAwait(false);
+            }
+            now = Now;
+            int attempts = entry.Attempts + 1;
+            IReadOnlyList<TimeSpan> backoff = Settings.Outbox.Backoff;
+            SsfOutboxEntry settled;
+            if (result.Outcome == SsfPushOutcome.Delivered)
+            {
+                delivered++;
+                settled = entry with { Status = SsfOutboxStatus.Delivered, Attempts = attempts, LastError = null, SettledAt = now };
+            }
+            else if (result.Outcome == SsfPushOutcome.Rejected)
+            {
+                // the receiver has the SET and refuses it: the same SET would be refused again
+                settled = entry with { Status = SsfOutboxStatus.Dead, Attempts = attempts, LastError = result.Error, SettledAt = now };
+                _logger.LogWarning("SET {Jti} of stream {StreamId} is not sent again: {Reason}", entry.Jti, entry.StreamId, result.Error);
+            }
+            else if (attempts >= backoff.Count)
+            {
+                settled = entry with { Status = SsfOutboxStatus.Dead, Attempts = attempts, LastError = result.Error, SettledAt = now };
+                _logger.LogWarning("Gave up SET {Jti} of stream {StreamId} after {Attempts} attempts: {Reason}", entry.Jti, entry.StreamId, attempts, result.Error);
+            }
+            else
+            {
+                TimeSpan wait = backoff[attempts - 1];
+                if (result.RetryAfter is { } retryAfter && retryAfter > wait)
+                {
+                    // a receiver that says when to come back is waited for
+                    wait = (retryAfter < Settings.Outbox.MaxRetryAfter) ? retryAfter : Settings.Outbox.MaxRetryAfter;
+                }
+                settled = entry with { Attempts = attempts, LastError = result.Error, NextAttemptAt = now + wait };
+            }
+            await _outbox.UpdateAsync(settled, cancellationToken).ConfigureAwait(false);
+        }
+        await _outbox.PurgeAsync(now - Settings.Outbox.DeliveredRetention, now - Settings.Outbox.DeadLetterRetention, cancellationToken).ConfigureAwait(false);
+        return delivered;
+    }
+
+    /// <summary>
+    /// Answers a poll request of a receiver (RFC 8936, section 2): settles what it acknowledges
+    /// and reports, and hands out what waits for the stream, at once; a request is not held.
+    /// </summary>
+    /// <param name="receiver">the receiver that asks</param>
+    /// <param name="streamId">the stream</param>
+    /// <param name="body">the poll request</param>
+    /// <param name="cancellationToken">cancels the call</param>
+    /// <exception cref="SsfTransmitterException">400 for a request that cannot be read, of which nothing is acknowledged then; 404 if the receiver has no such stream</exception>
+    public async Task<JsonObject> PollAsync(string receiver, string streamId, JsonElement body, CancellationToken cancellationToken = default)
+    {
+        await StreamOfAsync(receiver, streamId, cancellationToken).ConfigureAwait(false);
+        // the request is read to its end before anything is acknowledged
+        if (body.ValueKind != JsonValueKind.Object)
+        {
+            throw new SsfTransmitterException(400, "The poll request must be a JSON object");
+        }
+        int maxEvents = Settings.MaxPollEvents;
+        if (body.Member(SsfDeliveryProtocol.MaxEvents) is { ValueKind: not JsonValueKind.Null } max)
+        {
+            // a number that only looks good as an int, 1.5 or 1e400, is refused
+            if (max.ValueKind != JsonValueKind.Number || !max.TryGetInt32(out maxEvents) || maxEvents < 0)
+            {
+                throw new SsfTransmitterException(400, SsfDeliveryProtocol.MaxEvents + " must be a number of SETs, 0 or more");
+            }
+        }
+        if (body.Member(SsfDeliveryProtocol.ReturnImmediately) is { ValueKind: not (JsonValueKind.True or JsonValueKind.False or JsonValueKind.Null) })
+        {
+            throw new SsfTransmitterException(400, SsfDeliveryProtocol.ReturnImmediately + " must be true or false");
+        }
+        List<string> acknowledged = [];
+        if (body.Member(SsfDeliveryProtocol.Ack) is { ValueKind: not JsonValueKind.Null } ack)
+        {
+            if (ack.ValueKind != JsonValueKind.Array || ack.EnumerateArray().Any(jti => jti.ValueKind != JsonValueKind.String))
+            {
+                throw new SsfTransmitterException(400, SsfDeliveryProtocol.Ack + " must be an array of strings");
+            }
+            acknowledged.AddRange(ack.EnumerateArray().Select(jti => jti.GetString()!));
+        }
+        Dictionary<string, string> reported = new(StringComparer.Ordinal);
+        if (body.Member(SsfDeliveryProtocol.SetErrs) is { ValueKind: not JsonValueKind.Null } errors)
+        {
+            if (errors.ValueKind != JsonValueKind.Object || errors.EnumerateObject().Any(error => error.Value.ValueKind != JsonValueKind.Object))
+            {
+                throw new SsfTransmitterException(400, SsfDeliveryProtocol.SetErrs + " must be an object of errors by jti");
+            }
+            foreach (JsonProperty error in errors.EnumerateObject())
+            {
+                string? code = error.Value.StringMember(SsfDeliveryProtocol.Err);
+                reported[error.Name] = (code is { Length: <= 64 } && code.All(c => char.IsAsciiLetterOrDigit(c) || c is '_' or '-')) ? code : "an error";
+            }
+        }
+        DateTimeOffset now = Now;
+        IReadOnlyList<SsfOutboxEntry> waiting = await _outbox.WaitingAsync(streamId, int.MaxValue, cancellationToken).ConfigureAwait(false);
+        foreach (SsfOutboxEntry entry in waiting)
+        {
+            if (acknowledged.Contains(entry.Jti))
+            {
+                await _outbox.UpdateAsync(entry with { Status = SsfOutboxStatus.Delivered, SettledAt = now }, cancellationToken).ConfigureAwait(false);
+            }
+            else if (reported.TryGetValue(entry.Jti, out string? code))
+            {
+                // not sent again: the same SET would be refused again
+                await _outbox.UpdateAsync(entry with { Status = SsfOutboxStatus.Dead, LastError = "The receiver reported " + code, SettledAt = now },
+                    cancellationToken).ConfigureAwait(false);
+            }
+        }
+        int limit = Math.Min(maxEvents, Settings.MaxPollEvents);
+        List<SsfOutboxEntry> handOut = [];
+        for (int read = 1; read <= MaxPollReads; read++)
+        {
+            // the answer is made of each read anew: what an earlier read found may be of a
+            // generation the stream has left behind by now
+            handOut.Clear();
+            waiting = await _outbox.WaitingAsync(streamId, int.MaxValue, cancellationToken).ConfigureAwait(false);
+            // the stream as it is when the SETs are read, not as it was before the request was settled
+            SsfEventStream? stream = await _streams.FindAsync(streamId, cancellationToken).ConfigureAwait(false);
+            if (stream is null || stream.Receiver != receiver)
+            {
+                throw new SsfTransmitterException(404, "There is no such stream");
+            }
+            if (!stream.Delivery.IsPoll)
+            {
+                // pushed to by now: a poll hands out nothing
+                break;
+            }
+            bool dropped = false;
+            foreach (SsfOutboxEntry entry in waiting)
+            {
+                if (IsOutdated(entry, stream))
+                {
+                    // it took a place of the answer: the poll reads again for it
+                    await _outbox.RemoveAsync(streamId, entry.Jti, cancellationToken).ConfigureAwait(false);
+                    dropped = true;
+                }
+                else if (entry.AboutStream || stream.Status == SsfStreamState.Enabled)
+                {
+                    handOut.Add(entry);
+                }
+            }
+            if (!dropped)
+            {
+                break;
+            }
+        }
+        JsonObject sets = [];
+        foreach (SsfOutboxEntry entry in handOut.Take(limit))
+        {
+            sets[entry.Jti] = entry.Set;
+        }
+        return new JsonObject { [SsfDeliveryProtocol.Sets] = sets, [SsfDeliveryProtocol.MoreAvailable] = handOut.Count > sets.Count };
+    }
+}

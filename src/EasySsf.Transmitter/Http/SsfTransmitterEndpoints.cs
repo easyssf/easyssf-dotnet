@@ -1,0 +1,316 @@
+using System.Net;
+using System.Text;
+using System.Text.Json;
+using System.Text.Json.Nodes;
+
+using EasySsf.Core.Stream;
+using EasySsf.Core.Support;
+using EasySsf.Transmitter.Auth;
+
+namespace EasySsf.Transmitter.Http;
+
+/// <summary>
+/// A request to a transmitter, as whatever serves HTTP hands it over.
+/// </summary>
+/// <param name="Method">the HTTP method</param>
+/// <param name="Url">the URL as the receiver called it, with scheme and host</param>
+/// <param name="AuthorizationHeader">the <c>Authorization</c> header, may be <see langword="null"/></param>
+/// <param name="Body">the body, may be <see langword="null"/>; an adapter reads no more than <see cref="SsfTransmitterEndpoints.MaxRequestSize"/> and one byte</param>
+public sealed record SsfEndpointRequest(string Method, Uri Url, string? AuthorizationHeader, ReadOnlyMemory<byte>? Body);
+
+/// <summary>
+/// The answer of a transmitter.
+/// </summary>
+/// <param name="Status">the HTTP status</param>
+/// <param name="Headers">the headers besides the content type</param>
+/// <param name="Body">the body, JSON, or <see langword="null"/> for none</param>
+public sealed record SsfEndpointResponse(int Status, IReadOnlyDictionary<string, string> Headers, string? Body)
+{
+    private static readonly IReadOnlyDictionary<string, string> NoHeaders = new Dictionary<string, string>();
+
+    internal static SsfEndpointResponse Empty(int status)
+    {
+        return new SsfEndpointResponse(status, NoHeaders, null);
+    }
+
+    internal static SsfEndpointResponse Json(int status, JsonNode body)
+    {
+        return new SsfEndpointResponse(status, NoHeaders, body.ToJsonString());
+    }
+}
+
+/// <summary>
+/// Maps HTTP requests onto a transmitter, without a web framework: whatever serves HTTP hands
+/// <see cref="HandleAsync"/> every request below the issuer and the one for the metadata.
+/// <para>
+/// Below the issuer: <c>/jwks</c>, <c>/streams</c> (POST, GET, PATCH, PUT, DELETE),
+/// <c>/status</c> (GET, POST), <c>/subjects:add</c>, <c>/subjects:remove</c>, <c>/verify</c> and
+/// <c>/poll/{stream_id}</c>. The metadata is at <c>/.well-known/ssf-configuration</c>, before the
+/// path of the issuer (SSF 1.0, section 7.2). Metadata and keys are public; everything else asks
+/// the <see cref="ISsfReceiverAuthenticator"/> who is calling.
+/// </para>
+/// </summary>
+public sealed class SsfTransmitterEndpoints
+{
+    /// <summary>
+    /// The largest request body in bytes; a larger one is answered with 413.
+    /// </summary>
+    public const int MaxRequestSize = 256 * 1024;
+
+    private const string WellKnown = "/.well-known/ssf-configuration";
+
+    private readonly SsfTransmitter _transmitter;
+
+    private readonly ISsfReceiverAuthenticator _authenticator;
+
+    private readonly string _path;
+
+    /// <param name="transmitter">the transmitter</param>
+    /// <param name="authenticator">tells which receiver is calling</param>
+    public SsfTransmitterEndpoints(SsfTransmitter transmitter, ISsfReceiverAuthenticator authenticator)
+    {
+        ArgumentNullException.ThrowIfNull(transmitter);
+        ArgumentNullException.ThrowIfNull(authenticator);
+        _transmitter = transmitter;
+        _authenticator = authenticator;
+        _path = transmitter.Settings.IssuerUri.AbsolutePath.TrimEnd('/');
+    }
+
+    /// <summary>
+    /// Whether a request is one for this transmitter: for its metadata, or below its issuer.
+    /// </summary>
+    public bool Handles(Uri url)
+    {
+        ArgumentNullException.ThrowIfNull(url);
+        Uri issuer = _transmitter.Settings.IssuerUri;
+        if (!url.IsAbsoluteUri || url.Scheme != issuer.Scheme || !url.Host.Equals(issuer.Host, StringComparison.OrdinalIgnoreCase) || url.Port != issuer.Port)
+        {
+            return false;
+        }
+        return url.AbsolutePath == WellKnown + _path || url.AbsolutePath.StartsWith(_path + "/", StringComparison.Ordinal);
+    }
+
+    /// <summary>
+    /// Answers a request.
+    /// </summary>
+    public async Task<SsfEndpointResponse> HandleAsync(SsfEndpointRequest request, CancellationToken cancellationToken = default)
+    {
+        ArgumentNullException.ThrowIfNull(request);
+        if (!Handles(request.Url))
+        {
+            return SsfEndpointResponse.Empty(404);
+        }
+        if (request.Body is { Length: > MaxRequestSize })
+        {
+            return SsfEndpointResponse.Empty(413);
+        }
+        string method = request.Method.ToUpperInvariant();
+        string path = request.Url.AbsolutePath;
+        if (path == WellKnown + _path)
+        {
+            return (method == "GET") ? Json(200, JsonObject.Create(_transmitter.Metadata.Claims)!) : NotAllowed("GET");
+        }
+        string endpoint = path[_path.Length..];
+        if (endpoint == "/jwks")
+        {
+            return (method == "GET") ? Json(200, _transmitter.JwkSet) : NotAllowed("GET");
+        }
+        SsfReceiverIdentity? receiver;
+        try
+        {
+            receiver = await _authenticator.AuthenticateAsync(request.AuthorizationHeader, cancellationToken).ConfigureAwait(false);
+        }
+        catch (SsfAccessDeniedException)
+        {
+            return Forbidden();
+        }
+        if (receiver is null)
+        {
+            // RFC 6750, section 3: credentials nobody knows
+            return new SsfEndpointResponse(401, new Dictionary<string, string>
+            {
+                ["WWW-Authenticate"] = (request.AuthorizationHeader is null) ? "Bearer" : "Bearer error=\"invalid_token\"",
+            }, null);
+        }
+        try
+        {
+            return await RouteAsync(receiver, method, endpoint, request, cancellationToken).ConfigureAwait(false);
+        }
+        catch (SsfTransmitterException ex)
+        {
+            Dictionary<string, string> headers = [];
+            if (ex.RetryAfter is { } retryAfter)
+            {
+                headers["Retry-After"] = ((int)Math.Ceiling(retryAfter.TotalSeconds)).ToString(System.Globalization.CultureInfo.InvariantCulture);
+            }
+            return new SsfEndpointResponse(ex.Status, headers, new JsonObject { ["error"] = ErrorCode(ex.Status), ["error_description"] = ex.Message }.ToJsonString());
+        }
+    }
+
+    private async Task<SsfEndpointResponse> RouteAsync(SsfReceiverIdentity receiver, string method, string endpoint, SsfEndpointRequest request,
+            CancellationToken cancellationToken)
+    {
+        string name = receiver.Name;
+        bool manage = receiver.Access == SsfReceiverAccess.Manage;
+        string? streamId = Query(request.Url, "stream_id");
+        switch (endpoint)
+        {
+            case "/streams":
+                switch (method)
+                {
+                    case "GET":
+                        if (streamId is not null)
+                        {
+                            return Json(200, (await _transmitter.GetStreamAsync(name, streamId, cancellationToken).ConfigureAwait(false)).ToJsonObject());
+                        }
+                        JsonArray streams = [];
+                        foreach (SsfStreamConfiguration stream in await _transmitter.GetStreamsAsync(name, cancellationToken).ConfigureAwait(false))
+                        {
+                            streams.Add((JsonNode)stream.ToJsonObject());
+                        }
+                        return Json(200, streams);
+                    case "POST":
+                        return !manage ? Forbidden()
+                            : Json(201, (await _transmitter.CreateStreamAsync(name, Body(request), cancellationToken).ConfigureAwait(false)).ToJsonObject());
+                    case "PATCH":
+                    case "PUT":
+                        return !manage ? Forbidden()
+                            : Json(200, (await _transmitter.UpdateStreamAsync(name, Body(request), method == "PUT", cancellationToken).ConfigureAwait(false)).ToJsonObject());
+                    case "DELETE":
+                        if (!manage)
+                        {
+                            return Forbidden();
+                        }
+                        await _transmitter.DeleteStreamAsync(name, streamId ?? throw new SsfTransmitterException(400, "stream_id is required"), cancellationToken)
+                            .ConfigureAwait(false);
+                        return SsfEndpointResponse.Empty(204);
+                    default:
+                        return NotAllowed("GET, POST, PATCH, PUT, DELETE");
+                }
+            case "/status":
+                if (method == "GET")
+                {
+                    return Json(200, (await _transmitter.GetStatusAsync(name, streamId ?? throw new SsfTransmitterException(400, "stream_id is required"),
+                        cancellationToken).ConfigureAwait(false)).ToJsonObject());
+                }
+                if (method != "POST")
+                {
+                    return NotAllowed("GET, POST");
+                }
+                return !manage ? Forbidden() : Json(200, (await _transmitter.UpdateStatusAsync(name, Body(request), cancellationToken).ConfigureAwait(false)).ToJsonObject());
+            case "/subjects:add":
+            case "/subjects:remove":
+            case "/verify":
+                if (method != "POST")
+                {
+                    return NotAllowed("POST");
+                }
+                if (!manage)
+                {
+                    return Forbidden();
+                }
+                if (endpoint == "/verify")
+                {
+                    await _transmitter.VerifyAsync(name, Body(request), cancellationToken).ConfigureAwait(false);
+                    return SsfEndpointResponse.Empty(204);
+                }
+                if (endpoint == "/subjects:add")
+                {
+                    await _transmitter.AddSubjectAsync(name, Body(request), cancellationToken).ConfigureAwait(false);
+                    return SsfEndpointResponse.Empty(200);
+                }
+                await _transmitter.RemoveSubjectAsync(name, Body(request), cancellationToken).ConfigureAwait(false);
+                return SsfEndpointResponse.Empty(204);
+            default:
+                if (endpoint.StartsWith("/poll/", StringComparison.Ordinal) && endpoint.Length > "/poll/".Length)
+                {
+                    return (method != "POST") ? NotAllowed("POST")
+                        : Json(200, await _transmitter.PollAsync(name, Uri.UnescapeDataString(endpoint["/poll/".Length..]), Body(request), cancellationToken)
+                            .ConfigureAwait(false));
+                }
+                return SsfEndpointResponse.Empty(404);
+        }
+    }
+
+    private static JsonElement Body(SsfEndpointRequest request)
+    {
+        if (request.Body is not { Length: > 0 } body)
+        {
+            throw new SsfTransmitterException(400, "The request has no body");
+        }
+        try
+        {
+            return SsfJson.Parse(body);
+        }
+        catch (JsonException)
+        {
+            throw new SsfTransmitterException(400, "The body of the request is not JSON");
+        }
+    }
+
+    private static string? Query(Uri url, string name)
+    {
+        foreach (string pair in url.Query.TrimStart('?').Split('&', StringSplitOptions.RemoveEmptyEntries))
+        {
+            string[] parts = pair.Split('=', 2);
+            if (Uri.UnescapeDataString(parts[0]) == name)
+            {
+                return (parts.Length == 2) ? Uri.UnescapeDataString(parts[1].Replace('+', ' ')) : "";
+            }
+        }
+        return null;
+    }
+
+    private static string ErrorCode(int status)
+    {
+        return status switch
+        {
+            404 => "not_found",
+            409 => "conflict",
+            429 => "too_many_requests",
+            _ => "invalid_request",
+        };
+    }
+
+    private static SsfEndpointResponse Json(int status, JsonNode body)
+    {
+        return SsfEndpointResponse.Json(status, body);
+    }
+
+    private static SsfEndpointResponse NotAllowed(string allowed)
+    {
+        return new SsfEndpointResponse(405, new Dictionary<string, string> { ["Allow"] = allowed }, null);
+    }
+
+    private static SsfEndpointResponse Forbidden()
+    {
+        // RFC 6750, section 3.1
+        return new SsfEndpointResponse(403, new Dictionary<string, string> { ["WWW-Authenticate"] = "Bearer error=\"insufficient_scope\"" }, null);
+    }
+}
+
+/// <summary>
+/// Serves a transmitter to an <see cref="HttpClient"/> in the same process, without a socket: for
+/// tests of a receiver against the transmitter, and for a transmitter that pushes to a receiver
+/// in a test.
+/// </summary>
+public sealed class SsfTransmitterHttpMessageHandler(SsfTransmitterEndpoints endpoints) : HttpMessageHandler
+{
+    /// <inheritdoc/>
+    protected override async Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken)
+    {
+        ArgumentNullException.ThrowIfNull(request);
+        byte[]? body = (request.Content is null) ? null : await request.Content.ReadAsByteArrayAsync(cancellationToken).ConfigureAwait(false);
+        string? authorization = request.Headers.TryGetValues("Authorization", out IEnumerable<string>? values) ? values.FirstOrDefault() : null;
+        SsfEndpointResponse answer = await endpoints.HandleAsync(
+            new SsfEndpointRequest(request.Method.Method, request.RequestUri!, authorization, (body is null) ? null : body), cancellationToken).ConfigureAwait(false);
+        HttpResponseMessage response = new((HttpStatusCode)answer.Status) { RequestMessage = request };
+        // also an answer without a body has content, as one that came over a socket has
+        response.Content = (answer.Body is null) ? new ByteArrayContent([]) : new StringContent(answer.Body, Encoding.UTF8, "application/json");
+        foreach ((string name, string value) in answer.Headers)
+        {
+            response.Headers.TryAddWithoutValidation(name, value);
+        }
+        return response;
+    }
+}

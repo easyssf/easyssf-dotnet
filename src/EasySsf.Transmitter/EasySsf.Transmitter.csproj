@@ -1,0 +1,18 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <PropertyGroup>
+    <Description>EXPERIMENTAL, a proof of concept: a minimal OpenID Shared Signals Framework (SSF 1.0) transmitter in memory, with transmitter metadata, stream management, verification, and poll and push delivery of signed SETs through an outbox. Built to use the types of EasySsf.Core from the producing side and to test the receiver against something real.</Description>
+    <!-- built and tested with the solution, not published: transmitter support proper comes
+         after 1.0, as in easyssf for Java -->
+    <IsPackable>false</IsPackable>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <ProjectReference Include="..\EasySsf.Core\EasySsf.Core.csproj" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <PackageReference Include="Microsoft.Extensions.Logging.Abstractions" />
+  </ItemGroup>
+
+</Project>

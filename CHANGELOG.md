@@ -172,6 +172,18 @@ prereleases follow the Java development line (`0.7.0-alpha.N` alongside `0.7.0-S
   `SsfStreamStatus` `State`, `IsEnabled`, `IsPaused`, `IsDisabled`, `From(JsonElement)` and
   `ToJsonObject()`. `Status` stays text, so that a status that is none of the three can still be
   read; `State` is `null` for it.
+- **A minimal transmitter, not published.** The project
+  [`EasySsf.Transmitter`](src/EasySsf.Transmitter) is a proof of concept, as the transmitter of
+  easyssf for Java is: transmitter metadata, stream management, verification, receivers known by a
+  fixed token or a JWT access token (RFC 9068) with read or manage access, and poll and push
+  delivery of signed SETs through an outbox, everything in memory. A stream that is disabled and
+  enabled again does not deliver what was queued for it before (its generation), a SET published
+  in a `TransactionScope` is queued with it and pushed after the commit, and the transmitter pushes
+  and reads authorization server metadata over `https` only unless a URL is allowed for
+  development. It exists to use the types of `EasySsf.Core` from the producing side before 1.0 and
+  to test the receiver against something real (`SsfTransmitterReceiverTests`). It is built and
+  tested with the solution and has no package; nothing published changes. Not run against the
+  transmitter plans of the OpenID conformance suite.
 - **For code that produces what a receiver reads**, in `EasySsf.Core`:
   `SsfTransmitterMetadata.CreateBuilder(issuer)` writes the metadata of a transmitter, a method for
   each member of SSF 1.0, section 7.1 and `Claim(name, value)` for any other, and `Parse` and the

@@ -1,0 +1,138 @@
+using System.Security.Cryptography;
+using System.Text;
+
+namespace EasySsf.Transmitter.Auth;
+
+/// <summary>
+/// What a receiver may do at a transmitter, after the scopes of the CAEP Interoperability Profile
+/// 1.0, section 2.7.
+/// </summary>
+public enum SsfReceiverAccess
+{
+    /// <summary>
+    /// <c>ssf.read</c>: read the configuration and the status of its streams, and poll them. The
+    /// profile does not name the poll endpoint; it is open to this access.
+    /// </summary>
+    Read,
+
+    /// <summary>
+    /// <c>ssf.manage</c>: everything.
+    /// </summary>
+    Manage,
+}
+
+/// <summary>
+/// The receiver that is calling, and what it may do.
+/// </summary>
+/// <param name="Name">the name of the receiver, which its streams belong to</param>
+/// <param name="Access">what it may do</param>
+public sealed record SsfReceiverIdentity(string Name, SsfReceiverAccess Access);
+
+/// <summary>
+/// Credentials that are known and do not allow anything at this transmitter: a token without one
+/// of the scopes. The request is answered with 403 and <c>insufficient_scope</c> (RFC 6750,
+/// section 3.1).
+/// </summary>
+public sealed class SsfAccessDeniedException(string message) : Exception(message);
+
+/// <summary>
+/// Tells which receiver is calling and what it may do, from the request. Replace it to know
+/// receivers in another way.
+/// </summary>
+public interface ISsfReceiverAuthenticator
+{
+    /// <summary>
+    /// The receiver of a request.
+    /// </summary>
+    /// <param name="authorizationHeader">the <c>Authorization</c> header of the request, may be <see langword="null"/></param>
+    /// <param name="cancellationToken">cancels the call</param>
+    /// <returns>the receiver, <see langword="null"/> for credentials this authenticator does not know: 401</returns>
+    /// <exception cref="SsfAccessDeniedException">for credentials that are known and allow nothing here: 403</exception>
+    ValueTask<SsfReceiverIdentity?> AuthenticateAsync(string? authorizationHeader, CancellationToken cancellationToken = default);
+}
+
+/// <summary>
+/// What the authenticators have in common.
+/// </summary>
+public static class SsfReceiverAuthenticators
+{
+    /// <summary>
+    /// The name of the scope for reading, <c>ssf.read</c>.
+    /// </summary>
+    public const string ReadScope = "ssf.read";
+
+    /// <summary>
+    /// The name of the scope for everything, <c>ssf.manage</c>.
+    /// </summary>
+    public const string ManageScope = "ssf.manage";
+
+    /// <summary>
+    /// An authenticator that knows the receivers of several: the first that knows the credentials says.
+    /// </summary>
+    public static ISsfReceiverAuthenticator AnyOf(params ISsfReceiverAuthenticator[] authenticators)
+    {
+        ArgumentNullException.ThrowIfNull(authenticators);
+        return new Any([.. authenticators]);
+    }
+
+    /// <summary>
+    /// The token of a <c>Bearer</c> authorization header (RFC 6750, section 2.1).
+    /// </summary>
+    /// <returns>the token, <see langword="null"/> if the header is none or of another scheme</returns>
+    public static string? BearerToken(string? authorizationHeader)
+    {
+        const string scheme = "Bearer ";
+        if (authorizationHeader is null || !authorizationHeader.StartsWith(scheme, StringComparison.OrdinalIgnoreCase))
+        {
+            return null;
+        }
+        string token = authorizationHeader[scheme.Length..].Trim();
+        return (token.Length > 0) ? token : null;
+    }
+
+    private sealed class Any(ISsfReceiverAuthenticator[] authenticators) : ISsfReceiverAuthenticator
+    {
+        public async ValueTask<SsfReceiverIdentity?> AuthenticateAsync(string? authorizationHeader, CancellationToken cancellationToken = default)
+        {
+            foreach (ISsfReceiverAuthenticator authenticator in authenticators)
+            {
+                if (await authenticator.AuthenticateAsync(authorizationHeader, cancellationToken).ConfigureAwait(false) is { } receiver)
+                {
+                    return receiver;
+                }
+            }
+            return null;
+        }
+    }
+}
+
+/// <summary>
+/// Knows one receiver by a fixed bearer token. The receiver may do everything unless it is given
+/// <see cref="SsfReceiverAccess.Read"/>.
+/// </summary>
+public sealed class FixedTokenSsfReceiverAuthenticator : ISsfReceiverAuthenticator
+{
+    private readonly SsfReceiverIdentity _receiver;
+
+    private readonly byte[] _tokenHash;
+
+    /// <param name="receiver">the name of the receiver</param>
+    /// <param name="accessToken">the token it calls with</param>
+    /// <param name="access">what it may do</param>
+    public FixedTokenSsfReceiverAuthenticator(string receiver, string accessToken, SsfReceiverAccess access = SsfReceiverAccess.Manage)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(receiver);
+        ArgumentException.ThrowIfNullOrWhiteSpace(accessToken);
+        _receiver = new SsfReceiverIdentity(receiver, access);
+        _tokenHash = SHA256.HashData(Encoding.UTF8.GetBytes(accessToken));
+    }
+
+    /// <inheritdoc/>
+    public ValueTask<SsfReceiverIdentity?> AuthenticateAsync(string? authorizationHeader, CancellationToken cancellationToken = default)
+    {
+        string? token = SsfReceiverAuthenticators.BearerToken(authorizationHeader);
+        // compared in constant time, and by a hash so that the length does not tell either
+        bool known = token is not null && CryptographicOperations.FixedTimeEquals(SHA256.HashData(Encoding.UTF8.GetBytes(token)), _tokenHash);
+        return ValueTask.FromResult(known ? _receiver : null);
+    }
+}
