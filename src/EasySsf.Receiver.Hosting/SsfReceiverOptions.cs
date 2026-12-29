@@ -1,4 +1,5 @@
 using EasySsf.Core.Event;
+using EasySsf.Receiver.Event;
 using EasySsf.Receiver.Transmitter;
 
 namespace EasySsf.Receiver.Hosting;
@@ -77,6 +78,104 @@ public sealed class SsfReceiverOptions : SsfTransmitterOptions
     /// The database stores of <c>EasySsf.Receiver.Data</c>, when the application added them.
     /// </summary>
     public SsfDataOptions Data { get; } = new();
+
+    /// <summary>
+    /// What an event does, by event type (alias or URI): the name of an action. To the local
+    /// sessions of an application with an <c>ISsfSessionTerminator</c>:
+    /// <c>TerminateSession</c> ends the session the event names, or all sessions of its user if
+    /// it names none; <c>LogoutUser</c> ends all sessions of the user; <c>RequireAuthentication</c>
+    /// makes the user log in again and keeps the session; <c>Log</c> logs the event and its
+    /// subject and changes nothing. In any application: <c>Ignore</c> does nothing, which also
+    /// takes a default away, and any other name is that of an <c>ISsfEventAction</c> service of
+    /// the application. Entries add to <see cref="DefaultEventActions"/>; a key that is no event
+    /// type fails the start. Names are read whatever their case and with or without hyphens.
+    /// </summary>
+    public Dictionary<string, string> EventActions { get; } = new(StringComparer.Ordinal);
+
+    /// <summary>
+    /// What events do unless <see cref="EventActions"/> says otherwise: <c>CaepSessionRevoked</c>
+    /// terminates the session, <c>CaepCredentialChange</c> logs the user out.
+    /// </summary>
+    public static IReadOnlyDictionary<string, string> DefaultEventActions { get; } = new Dictionary<string, string>(StringComparer.Ordinal)
+    {
+        ["CaepSessionRevoked"] = SsfEventActions.TerminateSession,
+        ["CaepCredentialChange"] = SsfEventActions.LogoutUser,
+    };
+
+    /// <summary>
+    /// What every event type does, by its URI: <see cref="DefaultEventActions"/> and the entries
+    /// of <see cref="EventActions"/> with the names of their actions normalized
+    /// (<see cref="SsfEventActions.Normalize"/>), and in place of the events of
+    /// <c>terminate-session</c> and <c>logout-user</c> those of the lists of
+    /// <see cref="SessionTermination"/> that were there before, where one of them is set. An alias
+    /// is found whatever its case is, as an environment variable does not keep it
+    /// (<c>EASYSSF__RECEIVER__EVENTACTIONS__CAEPSESSIONREVOKED</c>); such an entry goes before one
+    /// that writes the alias as it is.
+    /// </summary>
+    /// <returns>the name of the action of each event type URI; no entry for <c>ignore</c></returns>
+    /// <exception cref="SsfReceiverConfigurationException">
+    /// if a key of <see cref="EventActions"/> is no event type, neither a URI nor an alias
+    /// </exception>
+    public IReadOnlyDictionary<string, string> ResolvedEventActions()
+    {
+        // by URI: an alias and its URI are one event type
+        OrderedDictionary<string, string> resolved = new(StringComparer.Ordinal);
+        foreach ((string eventType, string action) in DefaultEventActions)
+        {
+            resolved[SsfEventTypes.Resolve(eventType)] = action;
+        }
+        // what is written in another case came from where the case is not kept, the environment,
+        // which is to win over a file
+        Dictionary<string, string> inAnotherCase = new(StringComparer.Ordinal);
+        foreach ((string eventType, string action) in EventActions)
+        {
+            string uri = SsfEventTypes.ResolveName(eventType) ?? throw new SsfReceiverConfigurationException(
+                SsfReceiverDefaults.ConfigurationSection + ":EventActions:" + eventType, action,
+                $"'{eventType}' is no event type: neither the URI of one nor an alias");
+            if (!string.IsNullOrWhiteSpace(action))
+            {
+                bool asWritten = uri == SsfEventTypes.Resolve(eventType);
+                (asWritten ? (IDictionary<string, string>)resolved : inAnotherCase)[uri] = SsfEventActions.Normalize(action);
+            }
+        }
+        foreach ((string uri, string action) in inAnotherCase)
+        {
+            resolved[uri] = action;
+        }
+        if (SessionTermination.UserEventTypes.Count > 0)
+        {
+            Remove(resolved, SsfEventActions.LogoutUser);
+            foreach (string eventType in SessionTermination.UserEventTypes)
+            {
+                resolved[SsfEventTypes.Resolve(eventType)] = SsfEventActions.LogoutUser;
+            }
+        }
+        if (SessionTermination.SessionEventTypes.Count > 0)
+        {
+            Remove(resolved, SsfEventActions.TerminateSession);
+            foreach (string eventType in SessionTermination.SessionEventTypes)
+            {
+                // an event type of both lists did both until 0.9.0, which ended all sessions of
+                // the user: the list of sessions does not take that away from an event that logs
+                // the user out, by a list or by its default
+                string uri = SsfEventTypes.Resolve(eventType);
+                if (!resolved.TryGetValue(uri, out string? mapped) || mapped != SsfEventActions.LogoutUser)
+                {
+                    resolved[uri] = SsfEventActions.TerminateSession;
+                }
+            }
+        }
+        Remove(resolved, SsfEventActions.Ignore);
+        return new System.Collections.ObjectModel.ReadOnlyDictionary<string, string>(resolved);
+    }
+
+    private static void Remove(OrderedDictionary<string, string> actions, string action)
+    {
+        foreach (string eventType in actions.Where(entry => entry.Value == action).Select(entry => entry.Key).ToList())
+        {
+            actions.Remove(eventType);
+        }
+    }
 
     /// <summary>
     /// Whether the default transmitter is configured: an issuer is set at <c>EasySsf:Receiver</c>.
@@ -334,14 +433,16 @@ public sealed class SsfSessionTerminationOptions
     public bool Enabled { get; set; } = true;
 
     /// <summary>
-    /// Event types (alias or URI) that terminate the sessions identified by the event's subject
-    /// (session id and / or user). Empty, the default, means <see cref="DefaultSessionEventTypes"/>.
+    /// Deprecated, use <c>EasySsf:Receiver:EventActions</c>; removed in 0.11.0. Event types (alias
+    /// or URI) that terminate the sessions identified by the event's subject (session id and / or
+    /// user). If set, it replaces the events mapped to <c>TerminateSession</c>.
     /// </summary>
     public List<string> SessionEventTypes { get; } = [];
 
     /// <summary>
-    /// Event types (alias or URI) that terminate all sessions of the user identified by the event's
-    /// subject. Empty, the default, means <see cref="DefaultUserEventTypes"/>.
+    /// Deprecated, use <c>EasySsf:Receiver:EventActions</c>; removed in 0.11.0. Event types (alias
+    /// or URI) that terminate all sessions of the user identified by the event's subject. If set,
+    /// it replaces the events mapped to <c>LogoutUser</c>.
     /// </summary>
     public List<string> UserEventTypes { get; } = [];
 

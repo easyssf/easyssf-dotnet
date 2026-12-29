@@ -66,6 +66,23 @@ prereleases follow the Java development line (`0.7.0-alpha.N` alongside `0.7.0-S
   `EventsOf<SsfCaepEvent>()` those of one; `SsfEventHandler.ForEvents<T>(handler)` makes a handler
   that is called for each event of a type, `SsfReceiverBuilder.AddHandlerForEvents<T>` registers
   one. The handlers of the receiver for CAEP, RISC and SCIM events read their events as before.
+- `EasySsf:Receiver:EventActions` maps an event type to what it does. To the server-side sessions
+  of an application with an `ISsfSessionTerminator`: `TerminateSession`, `LogoutUser`,
+  `RequireAuthentication` or `Log`. In any application, one that logs nobody in as well: `Ignore`,
+  or the name of an action of the application, an `ISsfEventAction` service. A key is read with
+  `SsfEventTypes.ResolveName`, so `EASYSSF__RECEIVER__EVENTACTIONS__CAEPSESSIONREVOKED=Ignore`
+  takes the default away, and a key that is no event type fails the start, as does an action
+  nobody has. `RequireAuthentication` takes the login out of a session and keeps the session
+  (`ISsfSessionTerminator.RequireAuthenticationAsync`, which ends the session for a terminator
+  that does not implement it). It replaces the two lists `SessionTermination:SessionEventTypes`
+  and `SessionTermination:UserEventTypes`, which are deprecated, still work, and are removed in
+  0.11.0: a list that is set replaces the events mapped to its action, and an event type of
+  `SessionEventTypes` that logs the user out keeps doing that. In `EasySsf.Receiver`,
+  `ISsfEventAction` and `SsfEventActionHandler` apply an action to the events of the types it is
+  mapped to, and `SsfSessionTerminationEventHandler` takes `SsfSessionTerminationEventTypes`, with
+  the event types that ask for a new login and those that are only logged. Not as in easyssf for
+  Java: the lists are not marked `[Obsolete]`, an empty list cannot be told from one that is not
+  set, and the token revocation store keeps its own lists (`Revocation:*EventTypes`).
 - `TestTransmitter.SignSet(string)` signs the claims of a SET given as JSON text as they are, for a
   SET no JSON writer produces, and `TestTransmitter.Sign(key, algorithm, type, string)` does so
   with any key and algorithm.
@@ -75,6 +92,11 @@ prereleases follow the Java development line (`0.7.0-alpha.N` alongside `0.7.0-S
 - The examples are in `examples-receiver/` (was `examples/`), so that examples of a transmitter
   can stand next to them. The projects, their ports and the name of the compose project of the
   Keycloak, `easyssf-dotnet-examples`, are unchanged.
+- An event that logs the user out and names a session ends that session by itself, and then the
+  sessions of the user if it names one (`SsfSessionTerminationEventHandler`): until now the session
+  stayed open where the event named no user, or where the receiver did not find the user in it. An
+  `ISsfSessionTerminator` is called twice for such an event. An event type of both lists ends the
+  session and the sessions of the user once each.
 - A SET whose `jti` holds the character U+0000 is rejected as `invalid_request` by
   `JwtSsfSetVerifier`. It is Unicode and JSON writes it as `\u0000` (RFC 8259, section 7), so this
   is a limit of the receiver like the 255 characters of a `jti`, not a rule of a specification:

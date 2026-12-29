@@ -212,18 +212,66 @@ public static class SsfReceiverServiceCollectionExtensions
         });
         services.AddSingleton<ISsfEventHandler>(provider =>
         {
-            SsfSessionTerminationOptions termination = provider.GetRequiredService<IOptions<SsfReceiverOptions>>().Value.SessionTermination;
+            SsfReceiverOptions options = provider.GetRequiredService<IOptions<SsfReceiverOptions>>().Value;
             ISsfSessionTerminator? terminator = provider.GetService<ISsfSessionTerminator>();
-            if (!termination.Enabled || terminator is null)
+            if (!options.Enabled || !options.SessionTermination.Enabled || terminator is null)
             {
                 return NullEventHandler.Instance;
             }
-            return new SsfSessionTerminationEventHandler(terminator, termination.EffectiveSessionEventTypes, termination.EffectiveUserEventTypes,
-                provider.GetRequiredService<ILogger<SsfSessionTerminationEventHandler>>());
+            IReadOnlyDictionary<string, string> actions = options.ResolvedEventActions();
+            return new SsfSessionTerminationEventHandler(terminator, new SsfSessionTerminationEventTypes
+            {
+                SessionEventTypes = EventTypesOf(actions, SsfEventActions.TerminateSession),
+                UserEventTypes = EventTypesOf(actions, SsfEventActions.LogoutUser),
+                ReauthenticationEventTypes = EventTypesOf(actions, SsfEventActions.RequireAuthentication),
+                LoggedEventTypes = EventTypesOf(actions, SsfEventActions.Log),
+            }, provider.GetRequiredService<ILogger<SsfSessionTerminationEventHandler>>());
+        });
+        services.AddSingleton<ISsfEventHandler>(provider =>
+        {
+            SsfReceiverOptions options = provider.GetRequiredService<IOptions<SsfReceiverOptions>>().Value;
+            return options.Enabled ? EventActionHandler(options, provider.GetServices<ISsfEventAction>()) : NullEventHandler.Instance;
         });
         services.TryAddSingleton<SsfReceiverHealthCheck>();
         services.TryAddEnumerable(ServiceDescriptor.Singleton<IHostedService, SsfReceiverHostedService>());
         return new SsfReceiverBuilder(services, marker);
+    }
+
+    private static string[] EventTypesOf(IReadOnlyDictionary<string, string> actions, string action)
+    {
+        return actions.Where(entry => entry.Value == action).Select(entry => entry.Key).ToArray();
+    }
+
+    /// <summary>
+    /// The handler that applies the actions of the application to the events
+    /// <c>EventActions</c> maps to them. The actions on sessions are applied by
+    /// <see cref="SsfSessionTerminationEventHandler"/> and are known names here.
+    /// </summary>
+    /// <exception cref="SsfReceiverConfigurationException">if an event type is mapped to an action nobody has</exception>
+    internal static SsfEventActionHandler EventActionHandler(SsfReceiverOptions options, IEnumerable<ISsfEventAction> actions)
+    {
+        Dictionary<string, ISsfEventAction> byName = new(StringComparer.Ordinal);
+        foreach (ISsfEventAction action in actions)
+        {
+            byName.TryAdd(SsfEventActions.Normalize(action.Name), action);
+        }
+        Dictionary<string, ISsfEventAction> mapped = new(StringComparer.Ordinal);
+        foreach ((string eventType, string name) in options.ResolvedEventActions())
+        {
+            if (byName.TryGetValue(name, out ISsfEventAction? action))
+            {
+                mapped[eventType] = action;
+            }
+            else if (!SsfEventActions.SessionActions.Contains(name))
+            {
+                SortedSet<string> known = new(byName.Keys.Concat(SsfEventActions.SessionActions).Append(SsfEventActions.Ignore), StringComparer.Ordinal);
+                throw new SsfReceiverConfigurationException(
+                    SsfReceiverDefaults.ConfigurationSection + ":EventActions:" + SsfEventTypes.AliasOf(eventType), name,
+                    "There is no such action. Known are " + string.Join(", ", known)
+                        + "; an application adds one as an ISsfEventAction service with that name");
+            }
+        }
+        return new SsfEventActionHandler(mapped);
     }
 
     /// <summary>

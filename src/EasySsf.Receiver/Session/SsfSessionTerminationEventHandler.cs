@@ -28,6 +28,10 @@ public sealed class SsfSessionTerminationEventHandler : ISsfEventHandler
 
     private readonly IReadOnlyList<string> _userEventTypes;
 
+    private readonly IReadOnlyList<string> _reauthenticationEventTypes;
+
+    private readonly IReadOnlyList<string> _loggedEventTypes;
+
     private readonly ILogger _logger;
 
     /// <param name="sessionTerminator">terminates the sessions</param>
@@ -36,36 +40,86 @@ public sealed class SsfSessionTerminationEventHandler : ISsfEventHandler
     /// <param name="logger">logs the terminations, nothing if <see langword="null"/></param>
     public SsfSessionTerminationEventHandler(ISsfSessionTerminator sessionTerminator, IEnumerable<string> sessionEventTypes,
             IEnumerable<string> userEventTypes, ILogger<SsfSessionTerminationEventHandler>? logger = null)
+        : this(sessionTerminator, new SsfSessionTerminationEventTypes
+        {
+            SessionEventTypes = [.. sessionEventTypes ?? throw new ArgumentNullException(nameof(sessionEventTypes))],
+            UserEventTypes = [.. userEventTypes ?? throw new ArgumentNullException(nameof(userEventTypes))],
+        }, logger)
+    {
+    }
+
+    /// <param name="sessionTerminator">ends sessions, and takes the login out of them</param>
+    /// <param name="eventTypes">which event types do what to the sessions</param>
+    /// <param name="logger">logs what was done, nothing if <see langword="null"/></param>
+    public SsfSessionTerminationEventHandler(ISsfSessionTerminator sessionTerminator, SsfSessionTerminationEventTypes eventTypes,
+            ILogger<SsfSessionTerminationEventHandler>? logger = null)
     {
         ArgumentNullException.ThrowIfNull(sessionTerminator);
-        ArgumentNullException.ThrowIfNull(sessionEventTypes);
-        ArgumentNullException.ThrowIfNull(userEventTypes);
+        ArgumentNullException.ThrowIfNull(eventTypes);
         _sessionTerminator = sessionTerminator;
-        _sessionEventTypes = sessionEventTypes.Select(SsfEventTypes.Resolve).ToList().AsReadOnly();
-        _userEventTypes = userEventTypes.Select(SsfEventTypes.Resolve).ToList().AsReadOnly();
+        _sessionEventTypes = Resolve(eventTypes.SessionEventTypes);
+        _userEventTypes = Resolve(eventTypes.UserEventTypes);
+        _reauthenticationEventTypes = Resolve(eventTypes.ReauthenticationEventTypes);
+        _loggedEventTypes = Resolve(eventTypes.LoggedEventTypes);
         _logger = logger ?? NullLogger<SsfSessionTerminationEventHandler>.Instance;
     }
 
+    private static IReadOnlyList<string> Resolve(IEnumerable<string> eventTypes)
+    {
+        ArgumentNullException.ThrowIfNull(eventTypes);
+        return eventTypes.Select(SsfEventTypes.Resolve).ToList().AsReadOnly();
+    }
+
+    /// <inheritdoc/>
     public async Task HandleAsync(SsfEventContext eventContext, CancellationToken cancellationToken = default)
     {
         ArgumentNullException.ThrowIfNull(eventContext);
         foreach (string eventType in _sessionEventTypes)
         {
-            if (eventContext.HasEvent(eventType))
+            // an event type of both lists ends the session it names and the sessions of the
+            // user, both below
+            if (!_userEventTypes.Contains(eventType) && eventContext.HasEvent(eventType))
             {
-                await TerminateAsync(eventContext, eventType, eventContext.SubjectFor(eventType), cancellationToken).ConfigureAwait(false);
+                await ApplyAsync(eventContext, eventType, eventContext.SubjectFor(eventType), false, cancellationToken).ConfigureAwait(false);
             }
         }
         foreach (string eventType in _userEventTypes)
         {
             if (eventContext.HasEvent(eventType))
             {
-                await TerminateAsync(eventContext, eventType, eventContext.SubjectFor(eventType).WithoutSession(), cancellationToken).ConfigureAwait(false);
+                SsfSubject subject = eventContext.SubjectFor(eventType);
+                // the session the event names first, by itself: it is ended whether or not the
+                // receiver finds the user of the event in it, and it is all there is to end for
+                // an event that names no user
+                if (subject.Session is not null)
+                {
+                    await ApplyAsync(eventContext, eventType, subject, false, cancellationToken).ConfigureAwait(false);
+                }
+                if (subject.HasUser || subject.Session is null)
+                {
+                    await ApplyAsync(eventContext, eventType, subject.WithoutSession(), false, cancellationToken).ConfigureAwait(false);
+                }
+            }
+        }
+        foreach (string eventType in _reauthenticationEventTypes)
+        {
+            if (eventContext.HasEvent(eventType))
+            {
+                await ApplyAsync(eventContext, eventType, eventContext.SubjectFor(eventType), true, cancellationToken).ConfigureAwait(false);
+            }
+        }
+        foreach (string eventType in _loggedEventTypes)
+        {
+            if (eventContext.HasEvent(eventType))
+            {
+                _logger.LogInformation("{Event} event of SET {Jti} about {Subject}: logged, no session was ended",
+                    SsfEventTypes.AliasOf(eventType), eventContext.EventToken.Jti, Describe(eventContext.SubjectFor(eventType)));
             }
         }
     }
 
-    private async Task TerminateAsync(SsfEventContext eventContext, string eventType, SsfSubject subject, CancellationToken cancellationToken)
+    private async Task ApplyAsync(SsfEventContext eventContext, string eventType, SsfSubject subject, bool reauthenticate,
+            CancellationToken cancellationToken)
     {
         string alias = SsfEventTypes.AliasOf(eventType);
         if (subject.IsEmpty)
@@ -86,6 +140,12 @@ public sealed class SsfSessionTerminationEventHandler : ISsfEventHandler
                 + " is not responsible for, no sessions were terminated", alias, eventContext.EventToken.Jti, issuer, eventContext.EventToken.Iss);
             return;
         }
+        if (reauthenticate)
+        {
+            int sessions = await _sessionTerminator.RequireAuthenticationAsync(subject, issuers, cancellationToken).ConfigureAwait(false);
+            _logger.LogInformation("{Event}: {Count} session(s) of {Subject} have to log in again", alias, sessions, Describe(subject));
+            return;
+        }
         int terminated = await _sessionTerminator.TerminateSessionsAsync(subject, issuers, cancellationToken).ConfigureAwait(false);
         _logger.LogInformation("{Event}: terminated {Count} session(s) of {Subject}", alias, terminated, Describe(subject));
     }
@@ -103,4 +163,37 @@ public sealed class SsfSessionTerminationEventHandler : ISsfEventHandler
         }
         return "session or subject " + subject.OpaqueId;
     }
+}
+
+/// <summary>
+/// Which event types do what to the sessions of an application, for
+/// <see cref="SsfSessionTerminationEventHandler"/>. An event type is an alias or a URI; a type
+/// that is named for nothing does nothing.
+/// </summary>
+public sealed class SsfSessionTerminationEventTypes
+{
+    /// <summary>
+    /// The event types that end the session their subject names, or all sessions of its user if
+    /// it names none.
+    /// </summary>
+    public IReadOnlyList<string> SessionEventTypes { get; init; } = [];
+
+    /// <summary>
+    /// The event types that end all sessions of the user their subject names, and the session it
+    /// names besides, by itself.
+    /// </summary>
+    public IReadOnlyList<string> UserEventTypes { get; init; } = [];
+
+    /// <summary>
+    /// The event types that make the user of the session their subject names log in again, or of
+    /// all sessions of its user if it names none, without ending the sessions, see
+    /// <see cref="ISsfSessionTerminator.RequireAuthenticationAsync"/>.
+    /// </summary>
+    public IReadOnlyList<string> ReauthenticationEventTypes { get; init; } = [];
+
+    /// <summary>
+    /// The event types that are logged with their subject and change nothing: to see what a
+    /// transmitter sends before acting on it.
+    /// </summary>
+    public IReadOnlyList<string> LoggedEventTypes { get; init; } = [];
 }

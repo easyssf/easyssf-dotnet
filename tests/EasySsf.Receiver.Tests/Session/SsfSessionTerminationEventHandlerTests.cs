@@ -72,12 +72,117 @@ public class SsfSessionTerminationEventHandlerTests
     }
 
     [Fact]
+    public async Task EventThatAsksForANewLoginIsNotActedOnForASubjectOfAnotherIssuer()
+    {
+        List<SsfSubject> asked = [];
+        SsfSessionTerminationEventHandler handler = new(new ReauthenticatingTerminator(asked, []),
+            new SsfSessionTerminationEventTypes { ReauthenticationEventTypes = ["CaepCredentialChange"] });
+        await handler.HandleAsync(Context(SsfEventTypes.CaepCredentialChange, IssSub("https://other.example", "alice")));
+        Assert.Empty(asked);
+    }
+
+    [Fact]
+    public async Task EventThatIsOnlyLoggedEndsNoSession()
+    {
+        List<SsfSubject> terminated = [];
+        SsfSessionTerminationEventHandler handler = new(new IssuerUnawareTerminator(terminated),
+            new SsfSessionTerminationEventTypes { LoggedEventTypes = ["CaepSessionRevoked"] });
+        await handler.HandleAsync(Context(SsfEventTypes.CaepSessionRevoked, IssSub("https://idp.example", "alice")));
+        Assert.Empty(terminated);
+    }
+
+    [Fact]
+    public async Task EventThatAsksForANewLoginEndsNoSession()
+    {
+        List<SsfSubject> asked = [];
+        List<SsfSubject> terminated = [];
+        SsfSessionTerminationEventHandler handler = new(new ReauthenticatingTerminator(asked, terminated),
+            new SsfSessionTerminationEventTypes { ReauthenticationEventTypes = ["CaepCredentialChange"] });
+        await handler.HandleAsync(Context(SsfEventTypes.CaepCredentialChange, IssSub("https://idp.example", "alice")));
+        Assert.Single(asked);
+        Assert.Empty(terminated);
+    }
+
+    [Fact]
+    public async Task TerminatorThatCannotTakeTheLoginOutOfASessionEndsIt()
+    {
+        List<SsfSubject> terminated = [];
+        SsfSessionTerminationEventHandler handler = new(new IssuerUnawareTerminator(terminated),
+            new SsfSessionTerminationEventTypes { ReauthenticationEventTypes = ["CaepCredentialChange"] });
+        await handler.HandleAsync(Context(SsfEventTypes.CaepCredentialChange, IssSub("https://idp.example", "alice")));
+        // nobody stays logged in who should not
+        Assert.Single(terminated);
+    }
+
+    [Fact]
     public async Task UserEventTerminatesAllSessionsOfTheUser()
     {
-        await _handler.HandleAsync(Context(SsfEventTypes.CaepCredentialChange, Complex(IssSub("https://idp.example", "alice"), Opaque("session-1"))));
+        await _handler.HandleAsync(Context(SsfEventTypes.CaepCredentialChange, IssSub("https://idp.example", "alice")));
         SsfSubject subject = Assert.Single(_terminated);
         Assert.Null(subject.SessionId);
         Assert.Equal("alice", subject.Subject);
+    }
+
+    [Fact]
+    public async Task UserEventThatNamesASessionTerminatesThatSessionAndAllSessionsOfTheUser()
+    {
+        // the session by itself: a receiver that does not find the user of the event in it would
+        // otherwise leave open the one session the transmitter names
+        await _handler.HandleAsync(Context(SsfEventTypes.CaepCredentialChange, Complex(IssSub("https://idp.example", "alice"), Opaque("session-1"))));
+        Assert.Equal(2, _terminated.Count);
+        Assert.Equal("session-1", _terminated[0].SessionId);
+        Assert.Null(_terminated[1].SessionId);
+        Assert.Equal("alice", _terminated[1].Subject);
+    }
+
+    [Fact]
+    public async Task UserEventThatNamesASessionAndNoUserTerminatesThatSession()
+    {
+        // nothing says whose session it is: ending no session would leave open the one the
+        // transmitter revoked
+        await _handler.HandleAsync(Context(SsfEventTypes.CaepCredentialChange, SessionOnly("session-1")));
+        SsfSubject subject = Assert.Single(_terminated);
+        Assert.Equal("session-1", subject.SessionId);
+        Assert.False(subject.HasUser);
+    }
+
+    [Fact]
+    public async Task EventTypeOfBothListsTerminatesTheSessionAndTheSessionsOfTheUserOnceEach()
+    {
+        List<SsfSubject> ended = [];
+        SsfSessionTerminationEventHandler both = new(new IssuerUnawareTerminator(ended), ["CaepSessionRevoked"], ["CaepSessionRevoked"]);
+        // the session, where nothing says whose it is
+        await both.HandleAsync(Context(SsfEventTypes.CaepSessionRevoked, SessionOnly("session-1")));
+        Assert.Equal("session-1", Assert.Single(ended).SessionId);
+        // the session and all sessions of the user: the session also where the receiver does not
+        // find the user of the event in it
+        ended.Clear();
+        await both.HandleAsync(Context(SsfEventTypes.CaepSessionRevoked, Complex(IssSub("https://idp.example", "alice"), Opaque("session-1"))));
+        Assert.Equal(2, ended.Count);
+        Assert.Equal("session-1", ended[0].SessionId);
+        Assert.Null(ended[1].SessionId);
+        Assert.Equal("alice", ended[1].Subject);
+    }
+
+    private static JsonObject SessionOnly(string sessionId)
+    {
+        return new JsonObject { ["format"] = "complex", ["session"] = Opaque(sessionId) };
+    }
+
+    private sealed class ReauthenticatingTerminator(List<SsfSubject> asked, List<SsfSubject> terminated) : ISsfSessionTerminator
+    {
+        public ValueTask<int> TerminateSessionsAsync(SsfSubject subject, CancellationToken cancellationToken = default)
+        {
+            terminated.Add(subject);
+            return ValueTask.FromResult(1);
+        }
+
+        public ValueTask<int> RequireAuthenticationAsync(SsfSubject subject, IReadOnlyCollection<string> issuers,
+                CancellationToken cancellationToken = default)
+        {
+            asked.Add(subject);
+            return ValueTask.FromResult(1);
+        }
     }
 
     [Fact]

@@ -509,6 +509,7 @@ it.
 | `DeliveryMethod` | `Push` | `Push` or `Poll`. |
 | `UnderstoodSubjectMembers` | `user, session, device, application, tenant, org_unit, group` | The members of a complex subject the application interprets; a SET with a member the transmitter declared critical that is not listed is rejected. |
 | `EventAliases:<alias>` | | Aliases for event type URIs, e.g. `"AcmeLogin": "https://events.acme.example/login"`, usable wherever an event type is named. |
+| `EventActions:<event>` | `CaepSessionRevoked: TerminateSession`, `CaepCredentialChange: LogoutUser` | What an event does, by event type (alias, in any case, or an alias from `EventAliases` for a URI). To the server-side sessions of an application with an `ISsfSessionTerminator`: `TerminateSession` ends the session the event names, or all sessions of its user if it names none; `LogoutUser` ends all sessions of the user, and the session the event names by itself; `RequireAuthentication` makes the user log in again and keeps the session (`ISsfSessionTerminator.RequireAuthenticationAsync`, which ends the session unless the terminator implements it); `Log` logs the event and its subject and changes nothing. In any application: `Ignore` does nothing, which also takes a default away, and any other name is that of an `ISsfEventAction` service of the application. Entries add to the defaults; a key that is no event type, or an action nobody has, fails the start. The token revocation store has its own lists, `Revocation:SessionEventTypes` and `Revocation:UserEventTypes`. |
 | `Http:Timeout` | `00:00:05` | Timeout for calls to the transmitter; a long poll waits its hold time plus a margin regardless. |
 | `Http:UserAgent` | | `User-Agent` header for calls to the transmitter. |
 | `Http:MaxResponseSize` | `4194304` (4 MiB) | Largest response body accepted from the transmitter, in bytes (metadata, JWK Set, token, stream configuration, poll response); a larger one fails the call as if the transmitter were unavailable. |
@@ -572,8 +573,8 @@ it.
 | `Revocation:UserEventTypes` | | Events that revoke the user they name, session or not; `CaepCredentialChange` for cookie sessions. If the subject names only a session, that session is revoked. |
 | `Revocation:Ttl` | `1.00:00:00` | How long a revocation is remembered; at least the longest access token or cookie lifetime, or a revoked token is accepted again once the revocation is forgotten. `AddSsfSessionRevocation()` refuses to start when the cookie's `ExpireTimeSpan` is longer. |
 | `SessionTermination:Enabled` | `true` | End server-side sessions through the registered `ISsfSessionTerminator`. |
-| `SessionTermination:SessionEventTypes` | `CaepSessionRevoked` | Events that terminate the session (or user sessions) of their subject. |
-| `SessionTermination:UserEventTypes` | `CaepCredentialChange` | Events that terminate all sessions of their subject's user. |
+| `SessionTermination:SessionEventTypes` | | Deprecated, removed in 0.11.0: use `EventActions`. Events that terminate the session (or user sessions) of their subject; if set, it replaces the events mapped to `TerminateSession`, but does not take `LogoutUser` away from an event. |
+| `SessionTermination:UserEventTypes` | | Deprecated, removed in 0.11.0: use `EventActions`. Events that terminate all sessions of their subject's user; if set, it replaces the events mapped to `LogoutUser`. |
 | `SessionTermination:ScimAttributeClaims:<attribute>` | `externalId: sub`, `id: sub`, `userName: preferred_username` | Attributes of the `scim` subject of a SCIM Event and the claim of the logged-in user each is compared with. |
 
 ### Health

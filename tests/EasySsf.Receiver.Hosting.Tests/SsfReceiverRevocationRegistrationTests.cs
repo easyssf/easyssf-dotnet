@@ -84,8 +84,10 @@ public sealed class SsfReceiverRevocationRegistrationTests : IDisposable
         string changed = _transmitter.Set("CaepCredentialChange", Complex(IssSub(_transmitter.Issuer, "bob"), Opaque("session-2")));
         Assert.Equal(202, (await pushHandler.HandleAsync(null, Encoding.UTF8.GetBytes(revoked))).Status);
         Assert.Equal(202, (await pushHandler.HandleAsync(null, Encoding.UTF8.GetBytes(changed))).Status);
-        Assert.Equal(["session-1", null], terminator.Subjects.Select(s => s.SessionId));
-        Assert.Equal(["alice", "bob"], terminator.Subjects.Select(s => s.Subject));
+        // an event that logs the user out ends the session it names by itself, then the sessions
+        // of the user
+        Assert.Equal(["session-1", "session-2", null], terminator.Subjects.Select(s => s.SessionId));
+        Assert.Equal(["alice", "bob", "bob"], terminator.Subjects.Select(s => s.Subject));
     }
 
     /// <summary>

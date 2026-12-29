@@ -49,6 +49,14 @@ public sealed class SsfReceiverOptionsValidator : IValidateOptions<SsfReceiverOp
                 }
             }
         }
+        try
+        {
+            options.ResolvedEventActions();
+        }
+        catch (SsfReceiverConfigurationException ex)
+        {
+            failures.Add(ex.Message);
+        }
         if (string.IsNullOrWhiteSpace(options.Push.EndpointPath) || !options.Push.EndpointPath.StartsWith('/'))
         {
             failures.Add($"{SsfReceiverDefaults.ConfigurationSection}:Push:EndpointPath: The path of the push endpoint must start with '/'"
