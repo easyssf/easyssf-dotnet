@@ -54,6 +54,16 @@ public sealed class SsfTransmitterParts
     public ISsfSetPusher? Pusher { get; init; }
 
     /// <summary>
+    /// Says how each receiver knows the subject of an event; by default as the application does.
+    /// </summary>
+    public ISsfSubjectMapper SubjectMapper { get; init; } = SsfMappers.IdentitySubjects;
+
+    /// <summary>
+    /// Says what the payload of an event is for each receiver; by default as it was published.
+    /// </summary>
+    public ISsfEventMapper EventMapper { get; init; } = SsfMappers.IdentityEvents;
+
+    /// <summary>
     /// Logs what the transmitter does; nothing if <see langword="null"/>.
     /// </summary>
     public ILogger<SsfTransmitter>? Logger { get; init; }
@@ -84,6 +94,10 @@ public sealed class SsfTransmitter : IAsyncDisposable
 
     private readonly ISsfSetPusher? _pusher;
 
+    private readonly ISsfSubjectMapper _subjectMapper;
+
+    private readonly ISsfEventMapper _eventMapper;
+
     private readonly ILogger _logger;
 
     /// <summary>
@@ -113,6 +127,8 @@ public sealed class SsfTransmitter : IAsyncDisposable
         _streams = parts.StreamStore;
         _outbox = parts.OutboxStore;
         _pusher = parts.Pusher;
+        _subjectMapper = parts.SubjectMapper;
+        _eventMapper = parts.EventMapper;
         _logger = parts.Logger ?? NullLogger<SsfTransmitter>.Instance;
         EventsSupported = settings.EventsSupported.Select(SsfEventTypes.Resolve).Distinct(StringComparer.Ordinal).ToArray();
         Metadata = SsfTransmitterMetadata.CreateBuilder(settings.Issuer)
@@ -256,7 +272,16 @@ public sealed class SsfTransmitter : IAsyncDisposable
     /// <param name="body">the body of the request, read strictly</param>
     /// <param name="cancellationToken">cancels the call</param>
     /// <exception cref="SsfTransmitterException">400 for a request that cannot be read or asks for what is not offered, 409 if the receiver has its streams already</exception>
-    public async Task<SsfStreamConfiguration> CreateStreamAsync(string receiver, JsonElement body, CancellationToken cancellationToken = default)
+    public Task<SsfStreamConfiguration> CreateStreamAsync(string receiver, JsonElement body, CancellationToken cancellationToken = default)
+    {
+        return CreateStreamAsync(receiver, null, body, cancellationToken);
+    }
+
+    /// <summary>
+    /// Creates a stream for a receiver that is an OAuth 2.0 client: the client is kept with the
+    /// stream, for a mapper that gives every client identifiers of its own.
+    /// </summary>
+    public async Task<SsfStreamConfiguration> CreateStreamAsync(string receiver, string? clientId, JsonElement body, CancellationToken cancellationToken = default)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(receiver);
         SsfStreamRequest request = Check(ParseRequest(body));
@@ -269,7 +294,7 @@ public sealed class SsfTransmitter : IAsyncDisposable
                     : "The receiver has " + Settings.MaxStreamsPerReceiver + " streams already");
             }
             DateTimeOffset now = Now;
-            SsfEventStream stream = new(Guid.NewGuid().ToString("N"), receiver, request, EventsDelivered(request), SsfStreamState.Enabled, null, 0, now, now);
+            SsfEventStream stream = new(Guid.NewGuid().ToString("N"), receiver, request, EventsDelivered(request), SsfStreamState.Enabled, null, 0, now, now, clientId);
             await _streams.SaveAsync(stream, cancellationToken).ConfigureAwait(false);
             _logger.LogInformation("Created stream {StreamId} of {Receiver}, delivered by {Method}", stream.StreamId, receiver, stream.Delivery.Method);
             return Configuration(stream);
@@ -464,6 +489,13 @@ public sealed class SsfTransmitter : IAsyncDisposable
             throw new SsfTransmitterException(400, "subject must be a subject identifier");
         }
         SsfEventStream stream = await StreamOfAsync(receiver, streamId, cancellationToken).ConfigureAwait(false);
+        // back to the subject the application publishes, which is what the streams are asked for
+        JsonObject? ofApplication = _subjectMapper.FromReceiver(new SsfEventMappingContext(stream, null, null, _subjectMapper), JsonObject.Create(subject.Raw)!);
+        if (ofApplication is null || SsfSubject.From(ofApplication) is not { IsEmpty: false } mapped)
+        {
+            throw new SsfTransmitterException(404, "The subject is none of the receiver");
+        }
+        subject = mapped;
         if (add)
         {
             await _streams.AddSubjectAsync(stream.StreamId, subject, cancellationToken).ConfigureAwait(false);
@@ -688,8 +720,28 @@ public sealed class SsfTransmitter : IAsyncDisposable
         {
             claims["txn"] = txn;
         }
-        claims["sub_id"] = JsonObject.Create(subject.Raw);
-        claims["events"] = new JsonObject { [ssfEvent.EventType] = JsonObject.Create(ssfEvent.Payload) ?? [] };
+        JsonObject? subjectId = JsonObject.Create(subject.Raw);
+        JsonObject? payload = JsonObject.Create(ssfEvent.Payload) ?? [];
+        if (ssfEvent is not SsfStreamEvent)
+        {
+            // as this receiver knows the subject, and what the event says for it; the events about
+            // a stream itself, whose subject is the stream, are not mapped
+            SsfEventMappingContext context = new(stream, ssfEvent.EventType, subject, _subjectMapper);
+            subjectId = _subjectMapper.ToReceiver(context, subject);
+            if (subjectId is null || subjectId.Count == 0)
+            {
+                // the receiver is not to hear about this subject
+                return false;
+            }
+            payload = _eventMapper.ToReceiver(context, payload);
+            if (payload is null)
+            {
+                return false;
+            }
+        }
+        subjectId ??= [];
+        claims["sub_id"] = (subjectId.Parent is null) ? subjectId : subjectId.DeepClone();
+        claims["events"] = new JsonObject { [ssfEvent.EventType] = (payload.Parent is null) ? payload : payload.DeepClone() };
         // what is built is read back the way a receiver reads it
         SsfEventToken.Parse(SsfJson.ToElement(claims));
         SsfOutboxStatus status = (!aboutStream && stream.Status == SsfStreamState.Paused) ? SsfOutboxStatus.Held : SsfOutboxStatus.Pending;

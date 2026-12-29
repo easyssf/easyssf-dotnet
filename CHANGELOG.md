@@ -184,6 +184,9 @@ prereleases follow the Java development line (`0.7.0-alpha.N` alongside `0.7.0-S
   to test the receiver against something real (`SsfTransmitterReceiverTests`). It is built and
   tested with the solution and has no package; nothing published changes. Not run against the
   transmitter plans of the OpenID conformance suite.
+  An `ISsfSubjectMapper` says what a subject of the application is for a receiver, which is where
+  pairwise subject identifiers go, and an `ISsfEventMapper` does the same for subjects inside the
+  payload of an event; both are told the client the receiver is.
 - **For code that produces what a receiver reads**, in `EasySsf.Core`:
   `SsfTransmitterMetadata.CreateBuilder(issuer)` writes the metadata of a transmitter, a method for
   each member of SSF 1.0, section 7.1 and `Claim(name, value)` for any other, and `Parse` and the

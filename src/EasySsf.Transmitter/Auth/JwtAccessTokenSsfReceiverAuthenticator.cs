@@ -241,11 +241,11 @@ public sealed class JwtAccessTokenSsfReceiverAuthenticator : ISsfReceiverAuthent
         string[] scopes = (claims.StringMember("scope") ?? "").Split(' ', StringSplitOptions.RemoveEmptyEntries);
         if (scopes.Contains(SsfReceiverAuthenticators.ManageScope))
         {
-            return new SsfReceiverIdentity(receiver, SsfReceiverAccess.Manage);
+            return new SsfReceiverIdentity(receiver, SsfReceiverAccess.Manage, clientId);
         }
         if (scopes.Contains(SsfReceiverAuthenticators.ReadScope))
         {
-            return new SsfReceiverIdentity(receiver, SsfReceiverAccess.Read);
+            return new SsfReceiverIdentity(receiver, SsfReceiverAccess.Read, clientId);
         }
         throw new SsfAccessDeniedException("The access token has neither the scope ssf.read nor ssf.manage");
     }

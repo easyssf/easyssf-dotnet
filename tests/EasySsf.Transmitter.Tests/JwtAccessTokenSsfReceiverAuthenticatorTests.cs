@@ -116,8 +116,8 @@ public sealed class JwtAccessTokenSsfReceiverAuthenticatorTests : IDisposable
     [Fact]
     public async Task ScopesOfTheTokenDecideWhatTheReceiverMayDo()
     {
-        Assert.Equal(new SsfReceiverIdentity("receiver", SsfReceiverAccess.Manage), await _authenticator.AuthenticateAsync(Token(Claims("ssf.read ssf.manage"))));
-        Assert.Equal(new SsfReceiverIdentity("receiver", SsfReceiverAccess.Read), await _authenticator.AuthenticateAsync(Token(Claims("openid ssf.read"))));
+        Assert.Equal(new SsfReceiverIdentity("receiver", SsfReceiverAccess.Manage, "client-1"), await _authenticator.AuthenticateAsync(Token(Claims("ssf.read ssf.manage"))));
+        Assert.Equal(new SsfReceiverIdentity("receiver", SsfReceiverAccess.Read, "client-1"), await _authenticator.AuthenticateAsync(Token(Claims("openid ssf.read"))));
         // the type written in full, and the audience as an array
         JsonObject claims = Claims();
         claims["aud"] = new JsonArray("https://other.example", Audience);

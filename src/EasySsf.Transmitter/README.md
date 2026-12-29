@@ -74,6 +74,32 @@ answered with 403 and `insufficient_scope` (RFC 6750, section 3.1), credentials 
   `UnknownClientsAreReceivers` is set.
 - `SsfReceiverAuthenticators.AnyOf` puts several together.
 
+## Subjects as a receiver knows them
+
+An application publishes an event about a subject as it knows it itself. By default every receiver
+gets that subject as it is; `SsfTransmitterParts.SubjectMapper` says otherwise: pairwise
+identifiers, where every receiver has an identifier of its own for a user, another format for a
+receiver that asks for one, or nothing at all for a receiver that is not to hear about the subject,
+which gets no SET then. It works in both directions: `ToReceiver` gives the `sub_id` of a SET, and
+`FromReceiver` takes a subject a receiver adds or removes back to the one the application
+publishes; a subject that is none of the receiver's is answered with 404.
+
+`SsfTransmitterParts.EventMapper` says what the payload of an event is for a receiver: a member
+that names a subject too is mapped with `context.ToReceiver(...)`, so that it comes out as the
+identifier the receiver finds in `sub_id`, and a member one receiver gets and another does not is
+taken out. Mappers are chained with `AndThen`. Both get an `SsfEventMappingContext` with the
+stream, the receiver and the OAuth 2.0 client it was when it created the stream (`ClientId`), which
+is what an identity provider computes a pairwise `sub` from. The events about a stream itself are
+not mapped.
+
+```csharp
+new SsfTransmitterParts
+{
+    SubjectMapper = SsfMappers.Subjects((context, subject) =>
+        SsfSubjectIdentifiers.IssSub(issuer, PairwiseSub(context.ClientId, subject.Subject))),
+}
+```
+
 ## Delivery
 
 A SET is signed when its event is published and goes into the outbox. From there:
@@ -126,7 +152,7 @@ puts right what waits against the streams as they are.
 Compared with the transmitter of easyssf for Java, this first version leaves out: a database store
 for streams and the outbox (the interfaces `ISsfStreamStore` and `ISsfOutboxStore` are there),
 several nodes, several transmitters behind one set of endpoints, the legacy SSE profile, long
-polling, token introspection, DPoP and certificate bound tokens, subject and event mappers, a
+polling, token introspection, DPoP and certificate bound tokens, a
 registration of receivers with what each may have, inactivity timeouts, rotation of the signing key
 beyond `SsfSetSigner.Retiring`, metrics, tracing, and an integration with ASP.NET Core. It has not
 been run against the transmitter plans of the OpenID conformance suite: the conformance harness of

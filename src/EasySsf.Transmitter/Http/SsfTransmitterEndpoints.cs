@@ -171,7 +171,7 @@ public sealed class SsfTransmitterEndpoints
                         return Json(200, streams);
                     case "POST":
                         return !manage ? Forbidden()
-                            : Json(201, (await _transmitter.CreateStreamAsync(name, Body(request), cancellationToken).ConfigureAwait(false)).ToJsonObject());
+                            : Json(201, (await _transmitter.CreateStreamAsync(name, receiver.ClientId, Body(request), cancellationToken).ConfigureAwait(false)).ToJsonObject());
                     case "PATCH":
                     case "PUT":
                         return !manage ? Forbidden()

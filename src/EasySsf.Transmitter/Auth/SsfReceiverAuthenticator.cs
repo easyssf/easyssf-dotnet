@@ -26,7 +26,8 @@ public enum SsfReceiverAccess
 /// </summary>
 /// <param name="Name">the name of the receiver, which its streams belong to</param>
 /// <param name="Access">what it may do</param>
-public sealed record SsfReceiverIdentity(string Name, SsfReceiverAccess Access);
+/// <param name="ClientId">the OAuth 2.0 client it is, <see langword="null"/> for a receiver that is no client</param>
+public sealed record SsfReceiverIdentity(string Name, SsfReceiverAccess Access, string? ClientId = null);
 
 /// <summary>
 /// Credentials that are known and do not allow anything at this transmitter: a token without one

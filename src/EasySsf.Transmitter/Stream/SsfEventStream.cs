@@ -21,8 +21,9 @@ namespace EasySsf.Transmitter.Stream;
 /// </param>
 /// <param name="CreatedAt">when the stream was created</param>
 /// <param name="UpdatedAt">when the stream was last changed</param>
+/// <param name="ClientId">the OAuth 2.0 client the receiver was when it created the stream, <see langword="null"/> for a receiver that is no client</param>
 public sealed record SsfEventStream(string StreamId, string Receiver, SsfStreamRequest Request, IReadOnlyList<string> EventsDelivered,
-        SsfStreamState Status, string? Reason, long Generation, DateTimeOffset CreatedAt, DateTimeOffset UpdatedAt)
+        SsfStreamState Status, string? Reason, long Generation, DateTimeOffset CreatedAt, DateTimeOffset UpdatedAt, string? ClientId = null)
 {
     /// <summary>
     /// How the SETs are delivered: what the receiver asked for, polling if it did not say.
