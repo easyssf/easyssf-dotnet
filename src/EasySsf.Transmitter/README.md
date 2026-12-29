@@ -41,12 +41,86 @@ await transmitter.PublishAsync(
     new SsfPublication(IdempotencyKey: "logout-" + sessionId));
 ```
 
-`SsfTransmitterEndpoints.HandleAsync` takes a request (method, URL, `Authorization`, body) and
-returns status, headers and body; whatever serves HTTP hands it every request below the issuer and
-the one for `/.well-known/ssf-configuration`, or asks `Handles(url)`. There is no ASP.NET Core
-integration yet; `SsfTransmitterHttpMessageHandler` serves a transmitter to an `HttpClient` in the
-same process, which is how the tests run the receiver of this repository against it
+`SsfTransmitterEndpoints.HandleAsync` takes a request (method, URL, `Authorization`, `DPoP`, client
+certificate, body) and returns status, headers and body; whatever serves HTTP hands it every
+request below the issuer and the one for `/.well-known/ssf-configuration`, or asks `Handles(url)`.
+`SsfTransmitterHttpMessageHandler` serves a transmitter to an `HttpClient` in the same process,
+which is how the tests run the receiver of this repository against it
 (`SsfTransmitterReceiverTests`).
+
+### In an ASP.NET Core application
+
+[`EasySsf.Transmitter.AspNetCore`](../EasySsf.Transmitter.AspNetCore), not published either, makes
+an application a transmitter from its configuration:
+
+```csharp
+builder.Services.AddSsfTransmitter(builder.Configuration.GetSection("EasySsf:Transmitter"));
+// ...
+app.MapSsfTransmitter();
+
+// wherever something happens
+await transmitter.PublishAsync(SsfCaepEvent.Of("CaepSessionRevoked", null)!, SsfSubject.ForIssSub(issuer, userId));
+```
+
+```json
+{
+  "EasySsf": {
+    "Transmitter": {
+      "Issuer": "https://idp.example/tenants/acme",
+      "EventsSupported": [ "CaepSessionRevoked", "CaepCredentialChange" ],
+      "Signing": { "Key": "/run/secrets/ssf-signing-key.pem", "KeyId": "ssf-2026" },
+      "Receivers": {
+        "reporting": { "AccessToken": "...", "Access": "Read" },
+        "shop": { "ClientId": "shop-backend" }
+      },
+      "OAuth2": { "Issuer": "https://login.example/realms/acme" }
+    }
+  }
+}
+```
+
+| Setting, below `EasySsf:Transmitter` | Default | |
+|---|---|---|
+| `Enabled` | `true` | Off, no endpoint is mapped and nothing is delivered. |
+| `Issuer` | | The issuer: `https`, with a host, without query or fragment; `http` on a loopback address only. Its path is where the endpoints are. Required. |
+| `EventsSupported` | CAEP, RISC, SCIM | The event types the transmitter can send (alias or URI). |
+| `DeliveryMethods` | `Push`, `Poll` | The delivery methods it offers. |
+| `DefaultSubjects` | `ALL` | Whether a new stream has all subjects or none (`NONE`). |
+| `MaxStreamsPerReceiver` | `1` | A further stream is refused with 409. |
+| `MaxPollEvents` | `100` | The most SETs a poll hands out. |
+| `MinVerificationInterval` | `00:01:00` | Between two verification requests for a stream. |
+| `InsecurePushEndpointUrls` | | The `http` URLs the transmitter pushes to, for development: a URL, a URL with `*` at its end, `http://*`. |
+| `Outbox:Interval` | `00:00:05` | How often the outbox is looked through. |
+| `Outbox:PushTimeout` | `00:00:10` | How long one push may take. |
+| `Outbox:DeliveredRetention` | `01:00:00` | How long a delivered SET is kept. |
+| `Outbox:DeadLetterRetention` | `7.00:00:00` | How long a SET that was given up is kept. |
+| `Signing:Key` | | The private key in PEM format, RSA or elliptic curve: a file, or the text. Without one a key is made at startup and lost at shutdown, with a warning. |
+| `Signing:KeyPassword` | | The password of an encrypted key. |
+| `Signing:KeyId` | `ssf-1` | The `kid` of the key. |
+| `Receivers:<name>:AccessToken` | | The fixed bearer token of a receiver. |
+| `Receivers:<name>:Access` | `Manage` | What the receiver may do with its fixed token: `Manage` or `Read`. |
+| `Receivers:<name>:ClientId` | | The client the receiver is at the authorization server of `OAuth2`. |
+| `OAuth2:Issuer` | | The authorization server whose access tokens receivers call with. |
+| `OAuth2:Audience` | the issuer of the transmitter | What tokens for this transmitter are issued for (`aud`). |
+| `OAuth2:JwkSetUri` | from the metadata | Where the keys of the authorization server are. |
+| `OAuth2:IntrospectionEndpoint` | | With it, tokens are asked about (RFC 7662) and not verified here; needs `OAuth2:ClientId` and `OAuth2:ClientSecret`. |
+| `OAuth2:IntrospectionCacheDuration` | `00:00:00` | How long an answer is kept; zero asks about every request. |
+| `OAuth2:InsecureUrls` | | The `http` URLs of the authorization server that may be called, for development. |
+| `OAuth2:UnknownClientsAreReceivers` | `false` | Whether a client no receiver names is a receiver under its client id. |
+| `OAuth2:ClientCredentialsOnly` | `true` | Whether only tokens a client got for itself are accepted. |
+| `OAuth2:Dpop` | `true` | Whether tokens bound to a key are accepted with their proof. The proofs that were used are remembered in memory unless an `ISsfDpopProofStore` is registered. |
+
+Options a transmitter cannot be made of stop the start. What the application registers before
+`AddSsfTransmitter()` takes the place of the defaults: an `ISsfSetSigner`, an `ISsfStreamStore`, an
+`ISsfOutboxStore`, an `ISsfSetPusher`, an `ISsfSubjectMapper`, an `ISsfEventMapper`; every
+`ISsfReceiverAuthenticator` of the application is asked before the receivers of the options. The
+named `HttpClient`s `EasySsf.Transmitter.Push` and `EasySsf.Transmitter.OAuth2` are the ones to
+configure for certificates and proxies. `MapSsfTransmitter()` returns a builder for conventions,
+a rate limit for instance; the endpoints are open to anonymous requests as far as ASP.NET Core is
+concerned, as the transmitter asks who is calling itself. A request is taken for one to the issuer
+whatever host it came to, so that the application can stand behind a reverse proxy; for a token
+bound to a client certificate the certificate of the connection is used, which behind a proxy that
+ends TLS needs the certificate forwarding of ASP.NET Core.
 
 | Endpoint, below the issuer | |
 |---|---|
@@ -170,6 +244,6 @@ for streams and the outbox (the interfaces `ISsfStreamStore` and `ISsfOutboxStor
 several nodes, several transmitters behind one set of endpoints, the legacy SSE profile, long
 polling, a
 registration of receivers with what each may have, inactivity timeouts, rotation of the signing key
-beyond `SsfSetSigner.Retiring`, metrics, tracing, and an integration with ASP.NET Core. It has not
+beyond `SsfSetSigner.Retiring`, metrics and tracing. It has not
 been run against the transmitter plans of the OpenID conformance suite: the conformance harness of
 this repository has the receiver plans only.

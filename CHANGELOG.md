@@ -190,6 +190,9 @@ prereleases follow the Java development line (`0.7.0-alpha.N` alongside `0.7.0-S
   A receiver can also be known by asking its authorization server about its token (RFC 7662), and
   access tokens bound to a client certificate (RFC 8705) or to a key (DPoP, RFC 9449) are accepted
   from their holder only.
+  [`EasySsf.Transmitter.AspNetCore`](src/EasySsf.Transmitter.AspNetCore), not published either,
+  makes an ASP.NET Core application a transmitter from the configuration section
+  `EasySsf:Transmitter` with `AddSsfTransmitter()` and `MapSsfTransmitter()`.
 - **For code that produces what a receiver reads**, in `EasySsf.Core`:
   `SsfTransmitterMetadata.CreateBuilder(issuer)` writes the metadata of a transmitter, a method for
   each member of SSF 1.0, section 7.1 and `Claim(name, value)` for any other, and `Parse` and the

@@ -1,0 +1,222 @@
+using System.Net;
+using System.Net.Http.Headers;
+using System.Net.Sockets;
+using System.Security.Cryptography;
+using System.Text;
+using System.Text.Json;
+
+using EasySsf.Core.Caep;
+using EasySsf.Core.Event;
+using EasySsf.Core.Stream;
+using EasySsf.Receiver.Event;
+using EasySsf.Receiver.Poll;
+using EasySsf.Receiver.Set;
+using EasySsf.Receiver.Stream;
+using EasySsf.Receiver.Transmitter;
+using EasySsf.Transmitter.AspNetCore;
+
+using Microsoft.AspNetCore.Builder;
+using Microsoft.AspNetCore.Hosting;
+using Microsoft.AspNetCore.Http;
+using Microsoft.Extensions.Configuration;
+using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.Options;
+
+namespace EasySsf.Transmitter.AspNetCore.Tests;
+
+/// <summary>
+/// An ASP.NET Core application as a transmitter, over HTTP on a port of this machine.
+/// </summary>
+public sealed class SsfTransmitterAspNetCoreTests : IAsyncDisposable
+{
+    private static readonly SsfSubject Alice = SsfSubject.ForIssSub("https://idp.example", "alice");
+
+    private readonly List<WebApplication> _apps = [];
+
+    private readonly HttpClient _http = new();
+
+    private readonly List<string> _pushed = [];
+
+    public async ValueTask DisposeAsync()
+    {
+        foreach (WebApplication app in _apps)
+        {
+            await app.StopAsync();
+            await app.DisposeAsync();
+        }
+        _http.Dispose();
+    }
+
+    private static int FreePort()
+    {
+        using TcpListener listener = new(IPAddress.Loopback, 0);
+        listener.Start();
+        return ((IPEndPoint)listener.LocalEndpoint).Port;
+    }
+
+    /// <summary>
+    /// Starts an application that is a transmitter below <c>/tenants/acme</c>, with a receiver that
+    /// may manage and one that may only read, and an endpoint that takes pushes.
+    /// </summary>
+    private async Task<(WebApplication App, string Issuer)> StartAsync(params (string Key, string? Value)[] settings)
+    {
+        int port = FreePort();
+        string issuer = $"http://127.0.0.1:{port}/tenants/acme";
+        Dictionary<string, string?> configuration = new()
+        {
+            ["EasySsf:Transmitter:Issuer"] = issuer,
+            ["EasySsf:Transmitter:EventsSupported:0"] = "CaepSessionRevoked",
+            ["EasySsf:Transmitter:Outbox:Interval"] = "00:00:00.200",
+            ["EasySsf:Transmitter:InsecurePushEndpointUrls:0"] = $"http://127.0.0.1:{port}/*",
+            ["EasySsf:Transmitter:Receivers:receiver:AccessToken"] = "manage-token",
+            ["EasySsf:Transmitter:Receivers:auditor:AccessToken"] = "read-token",
+            ["EasySsf:Transmitter:Receivers:auditor:Access"] = "Read",
+        };
+        foreach ((string key, string? value) in settings)
+        {
+            configuration[key] = value;
+        }
+        WebApplicationBuilder builder = WebApplication.CreateSlimBuilder();
+        builder.WebHost.UseUrls($"http://127.0.0.1:{port}");
+        builder.Configuration.AddInMemoryCollection(configuration);
+        builder.Services.AddSsfTransmitter(builder.Configuration.GetSection(SsfTransmitterOptions.ConfigurationSection));
+        WebApplication app = builder.Build();
+        app.MapSsfTransmitter();
+        app.MapPost("/receiver/push", async (HttpRequest request) =>
+        {
+            using StreamReader reader = new(request.Body);
+            _pushed.Add(request.Headers.Authorization + " " + request.ContentType + " " + (await reader.ReadToEndAsync()).Split('.').Length);
+            return Results.Accepted();
+        });
+        _apps.Add(app);
+        await app.StartAsync();
+        return (app, issuer);
+    }
+
+    private async Task<(HttpStatusCode Status, JsonElement? Body, HttpResponseMessage Response)> CallAsync(HttpMethod method, string url, string? token,
+            string? body = null)
+    {
+        using HttpRequestMessage request = new(method, url);
+        if (token is not null)
+        {
+            request.Headers.Authorization = new AuthenticationHeaderValue("Bearer", token);
+        }
+        if (body is not null)
+        {
+            request.Content = new StringContent(body, Encoding.UTF8, "application/json");
+        }
+        HttpResponseMessage response = await _http.SendAsync(request);
+        string text = await response.Content.ReadAsStringAsync();
+        return (response.StatusCode, (text.Length > 0) ? JsonDocument.Parse(text).RootElement.Clone() : null, response);
+    }
+
+    [Fact]
+    public async Task OptionsATransmitterCannotBeMadeOfStopTheStart()
+    {
+        foreach (((string Key, string? Value)[] settings, string named) in new ((string, string?)[], string)[]
+        {
+            ([("EasySsf:Transmitter:Issuer", null)], "EasySsf:Transmitter:Issuer"),
+            ([("EasySsf:Transmitter:Issuer", "http://tx.example")], "EasySsf:Transmitter:Issuer"),
+            ([("EasySsf:Transmitter:Issuer", "https://tx.example?tenant=a")], "EasySsf:Transmitter:Issuer"),
+            ([("EasySsf:Transmitter:DefaultSubjects", "SOME")], "EasySsf:Transmitter:DefaultSubjects"),
+            ([("EasySsf:Transmitter:Receivers:nobody:Access", "Read")], "EasySsf:Transmitter:Receivers:nobody"),
+            ([("EasySsf:Transmitter:Receivers:client:ClientId", "client-1")], "EasySsf:Transmitter:OAuth2:Issuer"),
+            ([("EasySsf:Transmitter:OAuth2:Issuer", "http://as.example")], "EasySsf:Transmitter:OAuth2:Issuer"),
+            ([("EasySsf:Transmitter:OAuth2:Issuer", "https:/as.example/realm")], "EasySsf:Transmitter:OAuth2:Issuer"),
+            ([("EasySsf:Transmitter:OAuth2:Issuer", "https://as.example"), ("EasySsf:Transmitter:OAuth2:JwkSetUri", "http://as.example/jwks")],
+                "EasySsf:Transmitter:OAuth2:JwkSetUri"),
+            ([("EasySsf:Transmitter:OAuth2:Issuer", "https://as.example"), ("EasySsf:Transmitter:OAuth2:IntrospectionEndpoint", "https://as.example/introspect")],
+                "EasySsf:Transmitter:OAuth2:IntrospectionEndpoint"),
+        })
+        {
+            OptionsValidationException ex = await Assert.ThrowsAsync<OptionsValidationException>(() => StartAsync(settings));
+            Assert.Contains(named, ex.Message);
+        }
+        // a signing key that is none, without the key in the message
+        InvalidOperationException key = await Assert.ThrowsAsync<InvalidOperationException>(
+            () => StartAsync(("EasySsf:Transmitter:Signing:Key", "-----BEGIN PRIVATE KEY-----\nc2VjcmV0\n-----END PRIVATE KEY-----")));
+        Assert.Contains("EasySsf:Transmitter:Signing:Key", key.Message);
+        Assert.DoesNotContain("c2VjcmV0", key.Message);
+    }
+
+    [Fact]
+    public async Task RequestsWithoutCredentialsOrWithTooFewAreRefused()
+    {
+        (_, string issuer) = await StartAsync();
+        Assert.Equal(HttpStatusCode.Unauthorized, (await CallAsync(HttpMethod.Get, issuer + "/streams", null)).Status);
+        Assert.Equal(HttpStatusCode.Unauthorized, (await CallAsync(HttpMethod.Get, issuer + "/streams", "wrong")).Status);
+        (HttpStatusCode status, _, HttpResponseMessage response) = await CallAsync(HttpMethod.Post, issuer + "/streams", "read-token", "{}");
+        Assert.Equal(HttpStatusCode.Forbidden, status);
+        Assert.Contains("insufficient_scope", response.Headers.WwwAuthenticate.ToString());
+        Assert.Equal(HttpStatusCode.OK, (await CallAsync(HttpMethod.Get, issuer + "/streams", "read-token")).Status);
+        // a body that is too large is not read to its end
+        Assert.Equal(HttpStatusCode.RequestEntityTooLarge,
+            (await CallAsync(HttpMethod.Post, issuer + "/streams", "manage-token", new string(' ', 300 * 1024))).Status);
+        // http push endpoints are refused unless they are named for development
+        Assert.Equal(HttpStatusCode.BadRequest, (await CallAsync(HttpMethod.Post, issuer + "/streams", "manage-token",
+            "{\"delivery\":{\"method\":\"urn:ietf:rfc:8935\",\"endpoint_url\":\"http://receiver.example/push\"}}")).Status);
+        // what is not below the issuer is not the transmitter's
+        Assert.Equal(HttpStatusCode.NotFound, (await CallAsync(HttpMethod.Get, issuer.Replace("/tenants/acme", "/tenants/other") + "/streams", "manage-token")).Status);
+    }
+
+    [Fact]
+    public async Task DisabledTransmitterMapsNothing()
+    {
+        (_, string issuer) = await StartAsync(("EasySsf:Transmitter:Enabled", "false"), ("EasySsf:Transmitter:Issuer", null));
+        Assert.Equal(HttpStatusCode.NotFound, (await _http.GetAsync(issuer.Replace("/tenants/acme", "/.well-known/ssf-configuration/tenants/acme"))).StatusCode);
+    }
+
+    [Fact]
+    public async Task MetadataAndKeysArePublicAndTheConfiguredKeySigns()
+    {
+        using RSA rsa = RSA.Create(2048);
+        (_, string issuer) = await StartAsync(("EasySsf:Transmitter:Signing:Key", rsa.ExportPkcs8PrivateKeyPem()),
+            ("EasySsf:Transmitter:Signing:KeyId", "configured-key"));
+        Uri origin = new(issuer);
+        (HttpStatusCode status, JsonElement? metadata, _) = await CallAsync(HttpMethod.Get,
+            origin.GetLeftPart(UriPartial.Authority) + "/.well-known/ssf-configuration/tenants/acme", null);
+        Assert.Equal(HttpStatusCode.OK, status);
+        Assert.Equal(issuer, metadata!.Value.GetProperty("issuer").GetString());
+        Assert.Equal(issuer + "/jwks", metadata.Value.GetProperty("jwks_uri").GetString());
+        JsonElement jwk = (await CallAsync(HttpMethod.Get, issuer + "/jwks", null)).Body!.Value.GetProperty("keys")[0];
+        Assert.Equal("configured-key", jwk.GetProperty("kid").GetString());
+        Assert.Equal(System.Buffers.Text.Base64Url.EncodeToString(rsa.ExportParameters(false).Modulus), jwk.GetProperty("n").GetString());
+    }
+
+    [Fact]
+    public async Task ReceiverOfThisRepositoryRegistersPollsAndIsPushedOverHttp()
+    {
+        (WebApplication app, string issuer) = await StartAsync();
+        SsfTransmitter transmitter = app.Services.GetRequiredService<SsfTransmitter>();
+        // the transmitter is on this machine without TLS, which the receiver is told
+        SsfTransmitterMetadataResolver metadata = new(issuer, null, _http);
+        SsfStreamClient streamClient = new(_http, SsfTransmitterTokenProviders.Fixed("manage-token"), metadata);
+        SsfReceiverStream receiverStream = new();
+        using SsfStreamRegistrar registrar = SsfStreamRegistrar.ForManagedStream(streamClient, receiverStream, SsfStreamRequest.Poll(["CaepSessionRevoked"], "polled"));
+        SsfStreamConfiguration stream = await registrar.RegisterAsync();
+        Assert.Equal(new Uri(issuer + "/poll/" + stream.StreamId), stream.DeliveryEndpointUrl);
+
+        SsfSetVerifierOptions verifierOptions = new();
+        verifierOptions.ExpectedAudiences.Add("receiver");
+        using JwtSsfSetVerifier verifier = new(issuer, new Uri(issuer + "/jwks"), _http, verifierOptions);
+        List<string> handled = [];
+        SsfSetProcessor processor = new(verifier, null, [SsfEventHandler.ForEvents<SsfCaepEvent>((caepEvent, context, _) =>
+        {
+            handled.Add(caepEvent.Alias() + " of " + context.Subject.Subject);
+            return Task.CompletedTask;
+        })]);
+        using SsfPoller poller = new(_http, SsfTransmitterTokenProviders.Fixed("manage-token"), () => receiverStream.Configuration?.DeliveryEndpointUrl, processor);
+        Assert.Equal(1, await transmitter.PublishAsync(SsfCaepEvent.Of("CaepSessionRevoked", null)!, Alice));
+        Assert.Equal(1, await poller.PollNowAsync());
+        Assert.Equal(["CaepSessionRevoked of alice"], handled);
+        Assert.Equal(0, await poller.PollNowAsync());
+
+        // the receiver asks for push instead: what is published is pushed by the delivery in the background
+        string pushEndpoint = new Uri(issuer).GetLeftPart(UriPartial.Authority) + "/receiver/push";
+        await streamClient.UpdateStreamAsync(stream.StreamId!, SsfStreamRequest.CreateBuilder()
+            .Delivery(SsfStreamDelivery.Push(new Uri(pushEndpoint)).WithAuthorizationHeader("Bearer push-secret")).Build());
+        await transmitter.PublishAsync(SsfCaepEvent.Of("CaepSessionRevoked", null)!, Alice);
+        await Eventually.UntilAsync(() => _pushed.Count == 1);
+        Assert.Equal("Bearer push-secret application/secevent+jwt 3", _pushed[0]);
+    }
+}

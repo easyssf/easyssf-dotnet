@@ -8,6 +8,7 @@
     <Project Path="src/EasySsf.Testing/EasySsf.Testing.csproj" />
     <Project Path="src/EasySsf.Testing.Conformance/EasySsf.Testing.Conformance.csproj" />
     <Project Path="src/EasySsf.Transmitter/EasySsf.Transmitter.csproj" />
+    <Project Path="src/EasySsf.Transmitter.AspNetCore/EasySsf.Transmitter.AspNetCore.csproj" />
   </Folder>
   <Folder Name="/examples-receiver/">
     <Project Path="examples-receiver/EasySsf.Examples.ResourceServer/EasySsf.Examples.ResourceServer.csproj" />
@@ -24,5 +25,6 @@
     <Project Path="tests/EasySsf.Conformance.Tests/EasySsf.Conformance.Tests.csproj" />
     <Project Path="tests/EasySsf.Examples.ScimProvisioning.Tests/EasySsf.Examples.ScimProvisioning.Tests.csproj" />
     <Project Path="tests/EasySsf.Transmitter.Tests/EasySsf.Transmitter.Tests.csproj" />
+    <Project Path="tests/EasySsf.Transmitter.AspNetCore.Tests/EasySsf.Transmitter.AspNetCore.Tests.csproj" />
   </Folder>
 </Solution>
