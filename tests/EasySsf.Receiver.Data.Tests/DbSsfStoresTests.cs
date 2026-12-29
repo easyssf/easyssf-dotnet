@@ -176,6 +176,14 @@ public sealed class DbSsfStoresTests
         Assert.DoesNotContain("s3cret", ex.Message);
         Assert.DoesNotContain("idp.example", ex.Message);
         await Assert.ThrowsAsync<ArgumentException>(() => acks.PendingAsync(longIssuer, 10).AsTask());
+        // what an integration asks when it starts, through the interfaces of the stores
+        ex = await Assert.ThrowsAsync<ArgumentException>(() => ((ISsfJtiDedupStore)stores.DedupStore()).RequireStorableIssuerAsync(longIssuer).AsTask());
+        Assert.DoesNotContain("s3cret", ex.Message);
+        ex = await Assert.ThrowsAsync<ArgumentException>(() => ((ISsfPollAckStore)acks).RequireStorableIssuerAsync(longIssuer).AsTask());
+        Assert.DoesNotContain("s3cret", ex.Message);
+        await ((ISsfJtiDedupStore)stores.DedupStore()).RequireStorableIssuerAsync("https://idp.example");
+        await ((ISsfPollAckStore)new InMemorySsfPollAckStore()).RequireStorableIssuerAsync(longIssuer);
+        await ((ISsfJtiDedupStore)new InMemorySsfJtiDedupStore(10)).RequireStorableIssuerAsync(longIssuer);
         await Assert.ThrowsAsync<ArgumentException>(() => acks.CountAsync(longIssuer).AsTask());
         await Assert.ThrowsAsync<ArgumentException>(() => acks.RemoveAsync(longIssuer, ["jti-1"]).AsTask());
         // one of 255 characters is kept

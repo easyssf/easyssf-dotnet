@@ -705,6 +705,10 @@ public static partial class DbSsfSchema
     /// poller. That is why an issuer is not left to a database to refuse either, whose error may
     /// quote the value.
     /// </para>
+    /// <para>
+    /// The stores ask this with every access and offer it as
+    /// <c>RequireStorableIssuerAsync(issuer)</c>, which an integration calls when it starts.
+    /// </para>
     /// </summary>
     /// <param name="db">says which database it is</param>
     /// <param name="issuer">the issuer of a transmitter, or the name or poll endpoint a poller keeps its acknowledgements under</param>

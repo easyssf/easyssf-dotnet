@@ -127,6 +127,39 @@ public sealed class SsfReceiverDataExtensionsTests : IClassFixture<TestTransmitt
     }
 
     [Fact]
+    public async Task IssuerTheTablesCannotKeepFailsTheStartWithItsSetting()
+    {
+        await using TestDatabase db = await TestDatabase.OpenAsync(TestDatabase.Sqlite);
+        string longIssuer = "https://tx.example/" + new string('t', 240);
+        ServiceCollection services = new();
+        services.AddReceiver(ReceiverServices.Settings(_transmitter,
+            ("EasySsf:Receiver:Transmitters:long:TransmitterIssuer", longIssuer),
+            ("EasySsf:Receiver:Transmitters:long:ExpectedAudience", TestTransmitter.Audience)), _transmitter)
+            .AddDatabaseStores(_ => db.Db);
+        await using ServiceProvider provider = services.BuildServiceProvider();
+        SsfReceiverConfigurationException ex = await Assert.ThrowsAsync<SsfReceiverConfigurationException>(() => StartAsync(provider));
+        Assert.Equal("EasySsf:Receiver:Transmitters:long:TransmitterIssuer", ex.Key);
+        Assert.Contains("255", ex.Reason);
+        Assert.Contains("EASYSSF_PROCESSED_SET", ex.Reason);
+    }
+
+    [Fact]
+    public async Task IssuerTheTablesCannotKeepStartsWhereTheirStoresAreNotUsed()
+    {
+        await using TestDatabase db = await TestDatabase.OpenAsync(TestDatabase.Sqlite);
+        ServiceCollection services = new();
+        // not polled, and no SET is remembered: neither table is written for the transmitter
+        services.AddReceiver(ReceiverServices.Settings(_transmitter,
+            ("EasySsf:Receiver:Dedup:Enabled", "false"),
+            ("EasySsf:Receiver:Transmitters:long:TransmitterIssuer", "https://tx.example/" + new string('t', 240)),
+            ("EasySsf:Receiver:Transmitters:long:ExpectedAudience", TestTransmitter.Audience)), _transmitter)
+            .AddDatabaseStores(_ => db.Db);
+        await using ServiceProvider provider = services.BuildServiceProvider();
+        await StartAsync(provider);
+        await StopAsync(provider);
+    }
+
+    [Fact]
     public async Task DisabledStoresLeaveTheStateInMemory()
     {
         await using TestDatabase db = await TestDatabase.OpenAsync(TestDatabase.Sqlite);

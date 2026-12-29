@@ -42,4 +42,20 @@ public interface ISsfPollAckStore
     /// The number of entries waiting for the transmitter.
     /// </summary>
     ValueTask<int> CountAsync(string issuer, CancellationToken cancellationToken = default);
+
+    /// <summary>
+    /// Refuses an issuer this store cannot keep acknowledgements under, a store in a database for
+    /// instance whose column is shorter than the issuer. An integration asks this when it starts
+    /// for what each of its pollers is known by, the issuer of its transmitter
+    /// (<see cref="SsfPollerOptions.Transmitter"/>) or else its poll endpoint, so that what cannot
+    /// work is said then and not with the first poll. Anything by default, as for a store in
+    /// memory.
+    /// </summary>
+    /// <param name="issuer">what <see cref="RecordAsync"/> is called with</param>
+    /// <param name="cancellationToken">cancels the call</param>
+    /// <exception cref="ArgumentException">if nothing can be kept under it; the message does not quote it, as a poll endpoint may hold a secret</exception>
+    ValueTask RequireStorableIssuerAsync(string issuer, CancellationToken cancellationToken = default)
+    {
+        return ValueTask.CompletedTask;
+    }
 }

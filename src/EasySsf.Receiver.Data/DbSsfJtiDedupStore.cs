@@ -139,11 +139,17 @@ public sealed class DbSsfJtiDedupStore : ISsfJtiDedupStore, IDbSsfExpiringStore
         await DbSsfSchema.RequireExactIdentifiersAsync(_db, Table, cancellationToken).ConfigureAwait(false);
     }
 
+    /// <inheritdoc/>
+    public async ValueTask RequireStorableIssuerAsync(string issuer, CancellationToken cancellationToken = default)
+    {
+        await DbSsfSchema.RequireStorableIssuerAsync(_db, issuer, Table, cancellationToken).ConfigureAwait(false);
+    }
+
     public async ValueTask<SsfJtiClaim> ClaimAsync(SsfEventToken eventToken, CancellationToken cancellationToken = default)
     {
         ArgumentNullException.ThrowIfNull(eventToken);
         // where every SET begins: said here, and not by the database
-        await DbSsfSchema.RequireStorableIssuerAsync(_db, eventToken.Iss, Table, cancellationToken).ConfigureAwait(false);
+        await RequireStorableIssuerAsync(eventToken.Iss, cancellationToken).ConfigureAwait(false);
         DateTimeOffset now = _timeProvider.GetUtcNow();
         await RemoveExpiredAsync(now, cancellationToken).ConfigureAwait(false);
         long token = now.ToUnixTimeMilliseconds();
@@ -182,7 +188,7 @@ public sealed class DbSsfJtiDedupStore : ISsfJtiDedupStore, IDbSsfExpiringStore
     {
         ArgumentNullException.ThrowIfNull(eventToken);
         // where every SET begins: said here, and not by the database
-        await DbSsfSchema.RequireStorableIssuerAsync(_db, eventToken.Iss, Table, cancellationToken).ConfigureAwait(false);
+        await RequireStorableIssuerAsync(eventToken.Iss, cancellationToken).ConfigureAwait(false);
         ArgumentNullException.ThrowIfNull(claim);
         long now = _timeProvider.GetUtcNow().ToUnixTimeMilliseconds();
         int updated = await _db.UpdateAsync(_markProcessed, [now, eventToken.Iss, eventToken.Jti, claim.Token], cancellationToken).ConfigureAwait(false);
@@ -206,7 +212,7 @@ public sealed class DbSsfJtiDedupStore : ISsfJtiDedupStore, IDbSsfExpiringStore
     {
         ArgumentNullException.ThrowIfNull(eventToken);
         // where every SET begins: said here, and not by the database
-        await DbSsfSchema.RequireStorableIssuerAsync(_db, eventToken.Iss, Table, cancellationToken).ConfigureAwait(false);
+        await RequireStorableIssuerAsync(eventToken.Iss, cancellationToken).ConfigureAwait(false);
         ArgumentNullException.ThrowIfNull(claim);
         await _db.UpdateAsync(_delete, [eventToken.Iss, eventToken.Jti, claim.Token], cancellationToken).ConfigureAwait(false);
     }
@@ -215,7 +221,7 @@ public sealed class DbSsfJtiDedupStore : ISsfJtiDedupStore, IDbSsfExpiringStore
     {
         ArgumentNullException.ThrowIfNull(eventToken);
         // where every SET begins: said here, and not by the database
-        await DbSsfSchema.RequireStorableIssuerAsync(_db, eventToken.Iss, Table, cancellationToken).ConfigureAwait(false);
+        await RequireStorableIssuerAsync(eventToken.Iss, cancellationToken).ConfigureAwait(false);
         ArgumentNullException.ThrowIfNull(claim);
         // the new STATE_CHANGED_AT is the token of the renewed claim: later than the old one even
         // within the same millisecond, so that the row is seen as changed

@@ -287,6 +287,10 @@ prereleases follow the Java development line (`0.7.0-alpha.N` alongside `0.7.0-S
   be its poll endpoint, with a secret in its query. Characters are counted as the database counts
   them, so an issuer of 255 characters with one outside of the Basic Multilingual Plane is kept on
   PostgreSQL, MySQL and MariaDB.
+  `ISsfJtiDedupStore.RequireStorableIssuerAsync` and `ISsfPollAckStore.RequireStorableIssuerAsync`,
+  which do nothing unless a store implements them, let an integration ask when it starts: the
+  hosting package does for the issuer of every transmitter, of the stores that are used for it,
+  and fails the start with the setting that names the issuer.
 - `DbSsfKeys.OfText` gave two texts that differ only in a surrogate without its pair, and the text
   with a question mark in that place, one key. Such a surrogate is now written as the three bytes
   its number would have, which no text that is Unicode has, as easyssf for Java writes it. Keys of

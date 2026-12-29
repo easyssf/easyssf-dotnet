@@ -3,7 +3,9 @@ using System.Text.Json.Nodes;
 using EasySsf.Core;
 using EasySsf.Core.Event;
 using EasySsf.Receiver.Event;
+using EasySsf.Receiver.Poll;
 using EasySsf.Receiver.Push;
+using EasySsf.Receiver.Set;
 using EasySsf.Receiver.Stream;
 using EasySsf.Receiver.Transmitter;
 using EasySsf.Testing;
@@ -29,6 +31,107 @@ public sealed class SsfReceiverHostedServiceTests : IDisposable
     public void Dispose()
     {
         _transmitter.Dispose();
+    }
+
+    // ---- an issuer a store cannot keep
+
+    private static async Task<SsfReceiverConfigurationException?> StartAsync(Action<ServiceCollection> stores, TestTransmitter transmitter,
+            params (string Key, string? Value)[] settings)
+    {
+        ServiceCollection services = new();
+        stores(services);
+        services.AddReceiver(ReceiverServices.Settings(transmitter, settings), transmitter);
+        await using ServiceProvider provider = services.BuildServiceProvider();
+        IHostedService hosted = Assert.Single(provider.GetServices<IHostedService>());
+        try
+        {
+            await hosted.StartAsync(CancellationToken.None);
+        }
+        catch (SsfReceiverConfigurationException ex)
+        {
+            // not started
+            Assert.Equal(0, transmitter.Requests);
+            return ex;
+        }
+        await hosted.StopAsync(CancellationToken.None);
+        return null;
+    }
+
+    [Fact]
+    public async Task IssuerAStoreCannotKeepFailsTheStartWithItsSetting()
+    {
+        SsfReceiverConfigurationException? ex = await StartAsync(services => services.AddSingleton<ISsfJtiDedupStore>(new PickyStore()), _transmitter);
+        Assert.Equal("EasySsf:Receiver:TransmitterIssuer", ex?.Key);
+        Assert.Contains("cannot be kept", ex!.Reason);
+
+        // a default transmitter that is configured among the named ones is named there
+        ex = await StartAsync(services => services.AddSingleton<ISsfJtiDedupStore>(new PickyStore()), _transmitter,
+            ("EasySsf:Receiver:TransmitterIssuer", null), ("EasySsf:Receiver:ExpectedAudience", null),
+            ("EasySsf:Receiver:Transmitters:default:TransmitterIssuer", _transmitter.Issuer),
+            ("EasySsf:Receiver:Transmitters:default:ExpectedAudience", TestTransmitter.Audience));
+        Assert.Equal("EasySsf:Receiver:Transmitters:default:TransmitterIssuer", ex?.Key);
+
+        // the store of the acknowledgements, for a transmitter that is polled
+        ex = await StartAsync(services => services.AddSingleton<ISsfPollAckStore>(new PickyStore()), _transmitter,
+            ("EasySsf:Receiver:DeliveryMethod", "Poll"), ("EasySsf:Receiver:Poll:EndpointUrl", _transmitter.Issuer + "/poll"),
+            ("EasySsf:Receiver:Poll:AutoStartup", "false"), ("EasySsf:Receiver:TransmitterAccessToken", "token"));
+        Assert.Equal("EasySsf:Receiver:TransmitterIssuer", ex?.Key);
+    }
+
+    [Fact]
+    public async Task StoreThatIsNotUsedIsNotAskedAboutAnIssuer()
+    {
+        // de-duplication is switched off
+        Assert.Null(await StartAsync(services => services.AddSingleton<ISsfJtiDedupStore>(new PickyStore()), _transmitter,
+            ("EasySsf:Receiver:Dedup:Enabled", "false")));
+        // nothing is polled
+        Assert.Null(await StartAsync(services => services.AddSingleton<ISsfPollAckStore>(new PickyStore()), _transmitter));
+    }
+
+    /// <summary>
+    /// A store that can keep no issuer at all, and is used for nothing else.
+    /// </summary>
+    private sealed class PickyStore : ISsfJtiDedupStore, ISsfPollAckStore
+    {
+        public ValueTask RequireStorableIssuerAsync(string issuer, CancellationToken cancellationToken = default)
+        {
+            throw new ArgumentException("An issuer of " + issuer.Length + " characters cannot be kept");
+        }
+
+        public ValueTask<SsfJtiClaim> ClaimAsync(SsfEventToken eventToken, CancellationToken cancellationToken = default)
+        {
+            throw new NotSupportedException();
+        }
+
+        public ValueTask ProcessedAsync(SsfEventToken eventToken, SsfJtiClaim claim, CancellationToken cancellationToken = default)
+        {
+            throw new NotSupportedException();
+        }
+
+        public ValueTask ForgetAsync(SsfEventToken eventToken, SsfJtiClaim claim, CancellationToken cancellationToken = default)
+        {
+            throw new NotSupportedException();
+        }
+
+        public ValueTask RecordAsync(string issuer, SsfPendingAck ack, CancellationToken cancellationToken = default)
+        {
+            throw new NotSupportedException();
+        }
+
+        public ValueTask<IReadOnlyList<SsfPendingAck>> PendingAsync(string issuer, int limit, CancellationToken cancellationToken = default)
+        {
+            throw new NotSupportedException();
+        }
+
+        public ValueTask RemoveAsync(string issuer, IEnumerable<string> jtis, CancellationToken cancellationToken = default)
+        {
+            throw new NotSupportedException();
+        }
+
+        public ValueTask<int> CountAsync(string issuer, CancellationToken cancellationToken = default)
+        {
+            throw new NotSupportedException();
+        }
     }
 
     [Fact]

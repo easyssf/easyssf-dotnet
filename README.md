@@ -434,7 +434,12 @@ builder.AddSsfReceiver().AddDatabaseStores(() => new SqliteConnection(connection
   `SESSION/ISS+ID`, the same for `SUBJECT`). The issuer of a transmitter, and the name or poll
   endpoint a poller keeps its acknowledgements under, has 255 characters at most: the stores for
   processed SETs and for acknowledgements keep it as it is and refuse a longer one with a message
-  that says so.
+  that says so, without quoting it. An application whose transmitter has a longer issuer does not
+  start with these stores, and the error names the setting (`...:TransmitterIssuer`); only a store
+  that is used is asked, the one for processed SETs unless `Dedup:Enabled` is off and the one for
+  acknowledgements for a transmitter that is polled. A store of your own takes part by
+  implementing `RequireStorableIssuerAsync` of `ISsfJtiDedupStore` or `ISsfPollAckStore`, which
+  accepts everything by default.
 - **Several instances**: a SET is claimed before its handlers run and marked processed afterwards.
   An instance that receives a SET another one is handling leaves it for the transmitter's redelivery,
   neither handling nor acknowledging it, so a handler failure on the first instance is not masked by
