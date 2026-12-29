@@ -137,9 +137,11 @@ public static class SsfTransmitterFactory
                 "{Prefix}ExpectedAudience is not set, SETs that the transmitter {Transmitter} issued for other receivers are accepted as well",
                 Prefix(name), Describe(name, options.TransmitterIssuer ?? ""));
         }
+        SsfSetMaxAgePolicy? maxAge = ConfiguredMaxAge(name, validation);
+        JwtSsfSetVerifier verifier;
         try
         {
-            return new JwtSsfSetVerifier(Issuer(name, options), JwkSetUri(name, options, metadataResolver), httpClient, verifierOptions,
+            verifier = new JwtSsfSetVerifier(Issuer(name, options), JwkSetUri(name, options, metadataResolver), httpClient, verifierOptions,
                 loggerFactory?.CreateLogger<JwtSsfSetVerifier>());
         }
         catch (ArgumentException ex)
@@ -147,6 +149,50 @@ public static class SsfTransmitterFactory
             throw new SsfReceiverConfigurationException(Prefix(name) + "SetValidation:AcceptedAlgorithms",
                 string.Join(", ", validation.EffectiveAcceptedAlgorithms), ex.Message);
         }
+        if (maxAge is not null)
+        {
+            verifier.AddPolicy(maxAge);
+        }
+        return verifier;
+    }
+
+    /// <summary>
+    /// The policy for the age of a SET that the settings <c>SetValidation:MaxAge</c> and
+    /// <c>SetValidation:EventMaxAge</c> of a transmitter say. <see cref="Verifier"/> gives it to
+    /// the verifier it makes; whoever replaces that verifier gives it to the new one with
+    /// <see cref="SsfSetPolicies.Apply"/>, which adds it where it is not there yet: two policies
+    /// with the same limits are equal.
+    /// </summary>
+    /// <returns>the policy, <see langword="null"/> if the settings say nothing</returns>
+    /// <exception cref="SsfReceiverConfigurationException">
+    /// if an age is not positive, or a key of <c>EventMaxAge</c> is no event type, family or
+    /// namespace: a limit for nothing
+    /// </exception>
+    public static SsfSetMaxAgePolicy? ConfiguredMaxAge(string name, SsfSetValidationOptions validation)
+    {
+        ArgumentNullException.ThrowIfNull(validation);
+        SsfSetMaxAgePolicy.Builder policy = SsfSetMaxAgePolicy.CreateBuilder();
+        try
+        {
+            policy.MaxAge(validation.MaxAge);
+        }
+        catch (ArgumentException ex)
+        {
+            throw new SsfReceiverConfigurationException(Prefix(name) + "SetValidation:MaxAge", validation.MaxAge?.ToString(), ex.Message);
+        }
+        foreach ((string eventName, TimeSpan maxAge) in validation.EventMaxAge)
+        {
+            try
+            {
+                policy.MaxAgeOf(eventName, maxAge);
+            }
+            catch (ArgumentException ex)
+            {
+                throw new SsfReceiverConfigurationException(Prefix(name) + "SetValidation:EventMaxAge:" + eventName, maxAge.ToString(), ex.Message);
+            }
+        }
+        SsfSetMaxAgePolicy built = policy.Build();
+        return built.IsEmpty ? null : built;
     }
 
     /// <param name="name">the name of the transmitter</param>
@@ -601,6 +647,14 @@ public static class SsfTransmitterFactory
             {
                 failures.Add(prefix + "SetValidation:AcceptedAlgorithms: Not an asymmetric signature algorithm: " + algorithm);
             }
+        }
+        try
+        {
+            ConfiguredMaxAge(name, options.SetValidation);
+        }
+        catch (SsfReceiverConfigurationException ex)
+        {
+            failures.Add(ex.Message);
         }
         if (string.IsNullOrWhiteSpace(options.ExpectedAudience) && !RegistersStream(options) && !options.SetValidation.AllowAnyAudience)
         {

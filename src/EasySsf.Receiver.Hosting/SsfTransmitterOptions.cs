@@ -461,6 +461,26 @@ public sealed class SsfSetValidationOptions
     public TimeSpan ClockSkew { get; set; } = TimeSpan.FromSeconds(60);
 
     /// <summary>
+    /// How long ago a SET may have been issued (<c>iat</c>), for events
+    /// <see cref="EventMaxAge"/> says nothing of. Not set, the default, a SET may have any age:
+    /// RFC 8417 does not limit it, and a transmitter delivers a SET again with the <c>iat</c> it
+    /// had. A limit has to be longer than the transmitter keeps trying. No clock skew is added.
+    /// </summary>
+    public TimeSpan? MaxAge { get; set; }
+
+    /// <summary>
+    /// How long ago a SET with an event may have been issued, by a family of event types
+    /// (<c>Caep</c>, <c>Risc</c>, <c>Scim</c>, <c>Wise</c>, <c>Ssf</c>) or an event type
+    /// (<c>CaepSessionRevoked</c>), in any case. What is said of an event type comes before its
+    /// family, that before <see cref="MaxAge"/>; of several events in a SET the shortest holds. A
+    /// key that is neither fails the start. A configuration key cannot hold a URI, as <c>:</c>
+    /// separates its parts: an event type without an alias is given one with
+    /// <c>EasySsf:Receiver:EventAliases</c>, and what the URIs of some event types start with (a
+    /// key that ends in <c>/</c> or <c>:</c>) is said in code.
+    /// </summary>
+    public Dictionary<string, TimeSpan> EventMaxAge { get; } = new(StringComparer.OrdinalIgnoreCase);
+
+    /// <summary>
     /// Accepts SETs whatever audience they carry when neither <c>ExpectedAudience</c> is set nor a
     /// stream is registered or looked up (<c>Stream:Management</c>, <c>Stream:Id</c>) that tells the
     /// audience. Off by default: a receiver without a known audience fails to start, because it

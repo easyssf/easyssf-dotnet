@@ -34,6 +34,28 @@ prereleases follow the Java development line (`0.7.0-alpha.N` alongside `0.7.0-S
 - `SsfEventTypes.ResolveName` finds the event type a configuration names: a URI, an alias, or an
   alias in another case if exactly one alias is written that way, as an environment variable has
   it, and `null` for a name that is no event type.
+- `ISsfSetPolicy` is what a receiver demands of a SET beyond what makes it a valid SET of its
+  transmitter, by event type, event family or transmitter. `JwtSsfSetVerifier.AddPolicy` adds one:
+  it is asked about every SET that is verified, after the ones added before, and a SET it refuses
+  with an `SsfSetVerificationException` is answered like one that is not valid (RFC 8935, section
+  2.4). `Policies` and `RemovePolicy` say and change which they are, `SsfSetPolicies.WithPolicies`
+  puts policies around a verifier of another kind, and `SsfSetPolicies.Of` makes a policy of a
+  function. A policy is asynchronous (`CheckAsync`), unlike in easyssf for Java.
+- `SsfSetMaxAgePolicy` is the policy for the age of a SET (`iat`): for all events, by family, by
+  what the URIs of the event types of an application start with, the longest first, and by event
+  type; of several events in a SET the shortest limit holds, and no clock skew is added. Its
+  builder reads the names a configuration has with `MaxAgeOf(name, maxAge)` and refuses a name
+  that is no event type, family or start of URIs, so that a limit is never one for nothing. Two
+  policies with the same limits are equal. Nothing is refused by default: RFC 8417 does not limit
+  the age of a SET, and a transmitter delivers one again with the `iat` it had.
+- `EasySsf:Receiver:SetValidation:MaxAge` and `SetValidation:EventMaxAge:<event or family>`, also
+  per transmitter, make that policy. The hosting package gives it and the `ISsfSetPolicy` services
+  of the application to the verifier each transmitter has in the end, also one an
+  `ISsfTransmitterCustomizer` puts in, with `SsfSetPolicies.Apply`: a `JwtSsfSetVerifier` is given
+  each policy it does not have yet, any other verifier is wrapped, and no verifier loses a policy.
+  A key of `EventMaxAge` that is no event type or family fails the start. Unlike a Spring
+  property, a configuration key cannot hold a URI: an event type without an alias gets one with
+  `EventAliases`, and a namespace is given a limit in code.
 - `TestTransmitter.SignSet(string)` signs the claims of a SET given as JSON text as they are, for a
   SET no JSON writer produces, and `TestTransmitter.Sign(key, algorithm, type, string)` does so
   with any key and algorithm.

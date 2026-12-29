@@ -315,6 +315,35 @@ public class SsfReceiverOptionsValidatorTests
         return _validator.Validate(Options.DefaultName, options);
     }
 
+    [Fact]
+    public void AgeLimitForANameThatIsNoEventTypeFailsTheStart()
+    {
+        // a limit for nothing, without anybody noticing
+        AssertFails(options =>
+        {
+            options.TransmitterIssuer = "https://idp.example";
+            options.SetValidation.EventMaxAge["CaepSesionRevoked"] = TimeSpan.FromMinutes(5);
+        }, "EasySsf:Receiver:SetValidation:EventMaxAge:CaepSesionRevoked", "is no event type");
+        AssertFails(options =>
+        {
+            options.Transmitters["b"] = new SsfTransmitterOptions { TransmitterIssuer = "https://b.example", ExpectedAudience = "receiver" };
+            options.Transmitters["b"].SetValidation.EventMaxAge["nothing"] = TimeSpan.FromMinutes(5);
+        }, "EasySsf:Receiver:Transmitters:b:SetValidation:EventMaxAge:nothing");
+        AssertFails(options =>
+        {
+            options.TransmitterIssuer = "https://idp.example";
+            options.SetValidation.MaxAge = TimeSpan.Zero;
+        }, "EasySsf:Receiver:SetValidation:MaxAge", "positive");
+        Assert.True(Validate(options =>
+        {
+            options.TransmitterIssuer = "https://idp.example";
+            options.SetValidation.MaxAge = TimeSpan.FromHours(6);
+            options.SetValidation.EventMaxAge["caep"] = TimeSpan.FromHours(1);
+            options.SetValidation.EventMaxAge["CAEPSESSIONREVOKED"] = TimeSpan.FromMinutes(5);
+            options.SetValidation.EventMaxAge["https://events.example/billing/"] = TimeSpan.FromMinutes(5);
+        }).Succeeded);
+    }
+
     private void AssertFails(Action<SsfReceiverOptions> configure, params string[] messageParts)
     {
         ValidateOptionsResult result = Validate(configure);

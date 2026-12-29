@@ -150,6 +150,7 @@ public static class SsfReceiverServiceCollectionExtensions
             ISsfPollAckStore? ackStore = provider.GetService<ISsfPollAckStore>();
             ISsfClientAssertionProvider? clientAssertionProvider = provider.GetService<ISsfClientAssertionProvider>();
             IEnumerable<ISsfTransmitterCustomizer> customizers = provider.GetServices<ISsfTransmitterCustomizer>();
+            ISsfSetPolicy[] setPolicies = [.. provider.GetServices<ISsfSetPolicy>()];
             List<SsfTransmitter> transmitters = [];
             foreach ((string name, SsfTransmitterOptions transmitterOptions) in options.ConfiguredTransmitters())
             {
@@ -159,6 +160,18 @@ public static class SsfReceiverServiceCollectionExtensions
                 foreach (ISsfTransmitterCustomizer customizer in customizers)
                 {
                     customizer.Customize(builder);
+                }
+                if (builder.Verifier is { } verifier)
+                {
+                    // what the configuration and the application demand of a SET holds for the
+                    // verifier the transmitter ends up with, also one a customizer put in
+                    List<ISsfSetPolicy> policies = [];
+                    if (SsfTransmitterFactory.ConfiguredMaxAge(name, transmitterOptions.SetValidation) is { } maxAge)
+                    {
+                        policies.Add(maxAge);
+                    }
+                    policies.AddRange(setPolicies);
+                    builder.Verifier = SsfSetPolicies.Apply(verifier, policies);
                 }
                 transmitters.Add(builder.Build());
             }

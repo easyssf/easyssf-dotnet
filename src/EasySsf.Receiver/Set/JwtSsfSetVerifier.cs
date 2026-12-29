@@ -58,6 +58,14 @@ public sealed class JwtSsfSetVerifier : ISsfSetVerifier, IDisposable
 
     private readonly SemaphoreSlim _fetchLock = new(1, 1);
 
+    private readonly Lock _policyLock = new();
+
+    /// <summary>
+    /// Replaced as a whole when a policy is added or removed, so that a SET is asked about one
+    /// state of the list.
+    /// </summary>
+    private volatile ISsfSetPolicy[] _policies = [];
+
     private volatile JwkSetSnapshot? _jwkSet;
 
     /// <summary>
@@ -113,6 +121,61 @@ public sealed class JwtSsfSetVerifier : ISsfSetVerifier, IDisposable
     /// </summary>
     public SsfSetVerifierOptions Options => _options;
 
+    /// <summary>
+    /// The policies that are asked about a SET, in their order.
+    /// </summary>
+    public IReadOnlyList<ISsfSetPolicy> Policies => Array.AsReadOnly(_policies);
+
+    /// <summary>
+    /// Adds a policy that is asked about every SET once its signature and claims are verified,
+    /// after the ones added before: <see cref="SsfSetMaxAgePolicy"/> for the age of a SET by its
+    /// events, or one of the application. A SET a policy refuses is not returned.
+    /// </summary>
+    public void AddPolicy(ISsfSetPolicy policy)
+    {
+        ArgumentNullException.ThrowIfNull(policy);
+        lock (_policyLock)
+        {
+            _policies = [.. _policies, policy];
+        }
+    }
+
+    /// <summary>
+    /// Adds a policy unless the verifier has one that is equal to it.
+    /// </summary>
+    /// <returns>whether the policy was added</returns>
+    internal bool AddPolicyIfAbsent(ISsfSetPolicy policy)
+    {
+        ArgumentNullException.ThrowIfNull(policy);
+        lock (_policyLock)
+        {
+            if (_policies.Contains(policy))
+            {
+                return false;
+            }
+            _policies = [.. _policies, policy];
+            return true;
+        }
+    }
+
+    /// <summary>
+    /// Takes a policy away again that was added: for whoever asks it elsewhere from now on.
+    /// </summary>
+    /// <returns>whether the policy was among the ones of this verifier</returns>
+    public bool RemovePolicy(ISsfSetPolicy policy)
+    {
+        lock (_policyLock)
+        {
+            int index = Array.IndexOf(_policies, policy);
+            if (index < 0)
+            {
+                return false;
+            }
+            _policies = [.. _policies[..index], .. _policies[(index + 1)..]];
+            return true;
+        }
+    }
+
     private static Func<CancellationToken, ValueTask<Uri>> Resolved(Uri jwkSetUri)
     {
         ArgumentNullException.ThrowIfNull(jwkSetUri);
@@ -157,7 +220,12 @@ public sealed class JwtSsfSetVerifier : ISsfSetVerifier, IDisposable
             throw Rejected(result.Exception);
         }
         Validate(jws);
-        return ToEventToken(jws.Claims);
+        SsfEventToken eventToken = ToEventToken(jws.Claims);
+        foreach (ISsfSetPolicy policy in _policies)
+        {
+            await policy.CheckAsync(eventToken, cancellationToken).ConfigureAwait(false);
+        }
+        return eventToken;
     }
 
     private static SsfSetVerificationException Rejected(Exception? cause)

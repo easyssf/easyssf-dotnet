@@ -125,6 +125,69 @@ public sealed class SsfReceiverServiceCollectionExtensionsTests : IDisposable
     }
 
     [Fact]
+    public async Task SetOlderThanTheSettingsAllowIsRefusedWhateverVerifierTheTransmitterEndsUpWith()
+    {
+        JsonObject claims = _keycloak.SetClaims("CaepSessionRevoked", Opaque("session-1"));
+        claims["iat"] = DateTimeOffset.UtcNow.AddMinutes(-10).ToUnixTimeSeconds();
+        byte[] tenMinutesOld = Encoding.UTF8.GetBytes(_keycloak.SignSet(claims));
+        claims = _keycloak.SetClaims("CaepCredentialChange", Opaque("user-1"));
+        claims["iat"] = DateTimeOffset.UtcNow.AddMinutes(-10).ToUnixTimeSeconds();
+        byte[] ofAnotherType = Encoding.UTF8.GetBytes(_keycloak.SignSet(claims));
+        (string, string?)[] settings =
+        [
+            ("EasySsf:Receiver:SetValidation:MaxAge", "01:00:00"),
+            // as an environment variable has the key
+            ("EasySsf:Receiver:SetValidation:EventMaxAge:CAEPSESSIONREVOKED", "00:05:00"),
+        ];
+
+        // the verifier the factory makes of the settings
+        ServiceCollection services = new();
+        int asked = 0;
+        services.AddSingleton(SsfSetPolicies.Of(_ => asked++));
+        services.AddReceiver(ReceiverServices.Settings(_keycloak, settings), _keycloak);
+        using ServiceProvider provider = services.BuildServiceProvider();
+        SsfPushHandler pushHandler = provider.GetRequiredService<SsfPushHandler>();
+        SsfPushResponse refused = await pushHandler.HandleAsync(null, tenMinutesOld);
+        Assert.Equal(400, refused.Status);
+        Assert.Contains("invalid_request", refused.Body);
+        Assert.Equal(202, (await pushHandler.HandleAsync(null, ofAnotherType)).Status);
+        // the policy of the application was asked about the SET that passed the age, after it
+        Assert.Equal(1, asked);
+        JwtSsfSetVerifier made = Assert.IsType<JwtSsfSetVerifier>(provider.GetRequiredService<SsfTransmitters>().Primary!.Verifier);
+        // the policy of the settings is there once, not once from the factory and once more
+        Assert.Equal(2, made.Policies.Count);
+
+        // a verifier a customizer puts in: of the library, and of another kind
+        foreach (bool wrapped in new[] { false, true })
+        {
+            ServiceCollection replaced = new();
+            using HttpClient http = _keycloak.CreateHttpClient();
+            using JwtSsfSetVerifier own = new(_keycloak.Issuer, new Uri(_keycloak.JwksUri), http);
+            replaced.AddReceiver(ReceiverServices.Settings(_keycloak, settings), _keycloak)
+                .AddTransmitterCustomizer(builder => builder.Verifier = wrapped ? new Around(own) : own);
+            using ServiceProvider replacedProvider = replaced.BuildServiceProvider();
+            pushHandler = replacedProvider.GetRequiredService<SsfPushHandler>();
+            Assert.Equal(400, (await pushHandler.HandleAsync(null, tenMinutesOld)).Status);
+            Assert.Equal(202, (await pushHandler.HandleAsync(null, ofAnotherType)).Status);
+            // a verifier that is wrapped is not changed, it may be used on its own as well
+            Assert.Equal(wrapped ? 0 : 1, own.Policies.Count);
+        }
+    }
+
+    private sealed class Around(ISsfSetVerifier inner) : ISsfSetVerifier
+    {
+        public Task<SsfEventToken> VerifyAsync(string encodedSet, CancellationToken cancellationToken = default)
+        {
+            return inner.VerifyAsync(encodedSet, cancellationToken);
+        }
+
+        public bool KnowsIssuer(string? issuer)
+        {
+            return inner.KnowsIssuer(issuer);
+        }
+    }
+
+    [Fact]
     public void RejectsTwoTransmittersWithTheSameIssuerAndMissingIssuer()
     {
         ServiceCollection services = new();
