@@ -98,7 +98,7 @@ public sealed class JwtAccessTokenSsfReceiverAuthenticatorTests : IDisposable
         Assert.Null(await _authenticator.AuthenticateAsync(Token(early)));
         Assert.Null(await _authenticator.AuthenticateAsync("Bearer not-a-jwt"));
         Assert.Null(await _authenticator.AuthenticateAsync("Basic dXNlcjpwYXNz"));
-        Assert.Null(await _authenticator.AuthenticateAsync(null));
+        Assert.Null(await _authenticator.AuthenticateAsync((string?)null));
     }
 
     [Fact]
@@ -106,11 +106,106 @@ public sealed class JwtAccessTokenSsfReceiverAuthenticatorTests : IDisposable
     {
         JsonObject unknown = Claims();
         unknown["client_id"] = "client-2";
+        unknown["sub"] = "client-2";
         await Assert.ThrowsAsync<SsfAccessDeniedException>(() => _authenticator.AuthenticateAsync(Token(unknown)).AsTask());
         await Assert.ThrowsAsync<SsfAccessDeniedException>(() => _authenticator.AuthenticateAsync(Token(Claims("openid profile"))).AsTask());
         JsonObject noScope = Claims();
         noScope.Remove("scope");
         await Assert.ThrowsAsync<SsfAccessDeniedException>(() => _authenticator.AuthenticateAsync(Token(noScope)).AsTask());
+    }
+
+    [Fact]
+    public async Task TokenAClientGotForAUserIsRefusedUnlessThatIsSwitchedOff()
+    {
+        // what a user may do does not make the client a receiver
+        JsonObject ofAUser = Claims();
+        ofAUser["sub"] = "alice";
+        Assert.Null(await _authenticator.AuthenticateAsync(Token(ofAUser)));
+        using JwtAccessTokenSsfReceiverAuthenticator lenient = new(Issuer, Audience, _http, new SsfJwtAccessTokenOptions
+        {
+            Receivers = new Dictionary<string, string> { ["client-1"] = "receiver" },
+            ClientCredentialsOnly = false,
+        });
+        Assert.NotNull(await lenient.AuthenticateAsync(Token(ofAUser)));
+        // a token that names its client as azp, and its scopes as an array
+        JsonObject azp = Claims();
+        azp.Remove("client_id");
+        azp["azp"] = "client-1";
+        azp["scope"] = new JsonArray("ssf.read");
+        Assert.Equal(SsfReceiverAccess.Read, (await _authenticator.AuthenticateAsync(Token(azp)))!.Access);
+    }
+
+    [Fact]
+    public async Task TokenBoundToACertificateIsAcceptedFromTheHolderOfThatCertificateOnly()
+    {
+        // RFC 8705, section 3.1
+        using TestTlsIdentity holder = TestTlsIdentity.Create("receiver");
+        using TestTlsIdentity thief = TestTlsIdentity.Create("someone-else");
+        JsonObject claims = Claims();
+        claims["cnf"] = new JsonObject { ["x5t#S256"] = System.Buffers.Text.Base64Url.EncodeToString(System.Security.Cryptography.SHA256.HashData(holder.Certificate.RawData)) };
+        string token = Token(claims);
+        Assert.Null(await _authenticator.AuthenticateAsync(token));
+        Assert.Null(await _authenticator.AuthenticateAsync(token, certificate: thief.Certificate));
+        // the DPoP scheme is for tokens bound to a key
+        Assert.Null(await _authenticator.AuthenticateAsync("DPoP" + token["Bearer".Length..], certificate: holder.Certificate));
+        Assert.NotNull(await _authenticator.AuthenticateAsync(token, certificate: holder.Certificate));
+        // bound in a way that cannot be checked here
+        claims["cnf"] = new JsonObject { ["kid"] = "key-1" };
+        Assert.Null(await _authenticator.AuthenticateAsync(Token(claims), certificate: holder.Certificate));
+        claims["cnf"] = new JsonObject();
+        Assert.Null(await _authenticator.AuthenticateAsync(Token(claims), certificate: holder.Certificate));
+        claims["cnf"] = "bound";
+        Assert.Null(await _authenticator.AuthenticateAsync(Token(claims), certificate: holder.Certificate));
+    }
+
+    [Fact]
+    public async Task TokenBoundToAKeyIsAcceptedOnlyWithAProofOfThatKeyForThisRequest()
+    {
+        using TestSigningKey holder = TestSigningKey.GenerateEc("P-256", "holder");
+        using TestSigningKey thief = TestSigningKey.GenerateEc("P-256", "thief");
+        using JwtAccessTokenSsfReceiverAuthenticator authenticator = new(Issuer, Audience, _http, new SsfJwtAccessTokenOptions
+        {
+            Receivers = new Dictionary<string, string> { ["client-1"] = "receiver" },
+            DpopProofVerifier = new SsfDpopProofVerifier(),
+        });
+        JsonObject claims = Claims();
+        claims["cnf"] = new JsonObject { ["jkt"] = AuthTestSupport.Thumbprint(holder) };
+        string accessToken = TestTransmitter.Sign(_key, "RS256", "at+jwt", claims);
+        string dpop = "DPoP " + accessToken;
+
+        // presented as a bearer token, by whoever got hold of it (RFC 9449, section 7.1)
+        Assert.Null(await authenticator.AuthenticateAsync("Bearer " + accessToken));
+        Assert.Null(await authenticator.AuthenticateAsync("Bearer " + accessToken, AuthTestSupport.Proof(holder, accessToken)));
+        // without a proof, with two, with one of another key
+        Assert.Null(await authenticator.AuthenticateAsync(dpop));
+        Assert.Null(await authenticator.AuthenticateAsync(dpop, AuthTestSupport.Proof(holder, accessToken) + "," + AuthTestSupport.Proof(holder, accessToken)));
+        Assert.Null(await authenticator.AuthenticateAsync(dpop, AuthTestSupport.Proof(thief, accessToken)));
+        // a proof for another request, another token, another time
+        Assert.Null(await authenticator.AuthenticateAsync(dpop, AuthTestSupport.Proof(holder, accessToken, method: "POST")));
+        Assert.Null(await authenticator.AuthenticateAsync(dpop, AuthTestSupport.Proof(holder, accessToken, url: "https://tx.example/status")));
+        Assert.Null(await authenticator.AuthenticateAsync(dpop, AuthTestSupport.Proof(holder, accessToken, url: "https://other.example/streams")));
+        Assert.Null(await authenticator.AuthenticateAsync(dpop, AuthTestSupport.Proof(holder, "another-token")));
+        Assert.Null(await authenticator.AuthenticateAsync(dpop, AuthTestSupport.Proof(holder, accessToken, (_, proof) => proof.Remove("ath"))));
+        Assert.Null(await authenticator.AuthenticateAsync(dpop, AuthTestSupport.Proof(holder, accessToken, issuedAt: DateTimeOffset.UtcNow.AddMinutes(-5))));
+        Assert.Null(await authenticator.AuthenticateAsync(dpop, AuthTestSupport.Proof(holder, accessToken, issuedAt: DateTimeOffset.UtcNow.AddMinutes(5))));
+        // what is no proof (RFC 9449, section 4.3)
+        Assert.Null(await authenticator.AuthenticateAsync(dpop, AuthTestSupport.Proof(holder, accessToken, (header, _) => header["typ"] = "JWT")));
+        Assert.Null(await authenticator.AuthenticateAsync(dpop, AuthTestSupport.Proof(holder, accessToken, (header, _) => header.Remove("jwk"))));
+        Assert.Null(await authenticator.AuthenticateAsync(dpop, AuthTestSupport.Proof(holder, accessToken, (header, _) => header["jwk"]!["d"] = "AAAA")));
+        Assert.Null(await authenticator.AuthenticateAsync(dpop, AuthTestSupport.Proof(holder, accessToken, (header, _) => header["alg"] = "none")));
+        Assert.Null(await authenticator.AuthenticateAsync(dpop, AuthTestSupport.Proof(holder, accessToken, (_, proof) => proof.Remove("jti"))));
+        Assert.Null(await authenticator.AuthenticateAsync(dpop, "not.a.proof"));
+        // an authenticator that cannot verify proofs takes no such token
+        Assert.Null(await _authenticator.AuthenticateAsync(dpop, AuthTestSupport.Proof(holder, accessToken)));
+
+        // the holder, with a proof for this request; the URL of the proof may be written another way
+        string proof = AuthTestSupport.Proof(holder, accessToken);
+        Assert.NotNull(await authenticator.AuthenticateAsync(dpop, proof));
+        // and a proof is taken once (RFC 9449, section 11.1)
+        Assert.Null(await authenticator.AuthenticateAsync(dpop, proof));
+        Assert.NotNull(await authenticator.AuthenticateAsync(dpop, AuthTestSupport.Proof(holder, accessToken, url: "HTTPS://TX.example:443/streams?x=1")));
+        // a token that is not bound is not presented with the DPoP scheme
+        Assert.Null(await authenticator.AuthenticateAsync("DPoP " + TestTransmitter.Sign(_key, "RS256", "at+jwt", Claims()), AuthTestSupport.Proof(holder, accessToken)));
     }
 
     [Fact]

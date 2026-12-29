@@ -69,10 +69,26 @@ answered with 403 and `insufficient_scope` (RFC 6750, section 3.1), credentials 
 - `FixedTokenSsfReceiverAuthenticator` knows one receiver by a bearer token.
 - `JwtAccessTokenSsfReceiverAuthenticator` verifies JWT access tokens of an authorization server
   (RFC 9068): typed `at+jwt`, signed with a key of its JWK Set, issued for this transmitter
-  (`aud`), with an `exp`, which is required. The `client_id` says which receiver it is; a client
-  that `SsfJwtAccessTokenOptions.Receivers` does not name is refused unless
-  `UnknownClientsAreReceivers` is set.
+  (`aud`), with an `exp`, which is required.
+- `IntrospectionSsfReceiverAuthenticator` asks the authorization server about a token (RFC 7662):
+  for opaque tokens, and for tokens whose revocation has to be seen at once. An answer is kept
+  only where `CacheDuration` says so. A JWT of another issuer is not sent to this authorization
+  server.
 - `SsfReceiverAuthenticators.AnyOf` puts several together.
+
+What holds for every access token is in their base, `AccessTokenSsfReceiverAuthenticator`: the
+scopes decide the access, only a token the client got for itself is accepted unless
+`ClientCredentialsOnly` is switched off, and the client (`client_id`, or `azp`) says which receiver
+it is; a client that `Receivers` does not name is refused unless `UnknownClientsAreReceivers` is
+set. A token that is bound to its holder is accepted from that holder only:
+
+- bound to a client certificate (RFC 8705, `cnf` with `x5t#S256`): compared with the certificate of
+  the request, which whatever serves HTTP hands over (`SsfEndpointRequest.ClientCertificate`);
+- bound to a key (DPoP, RFC 9449, `cnf` with `jkt`): presented with the `DPoP` scheme and one proof
+  for this request (`htm`, `htu`), this token (`ath`) and this moment, signed with that key. An
+  `SsfDpopProofVerifier` has to be given (`DpopProofVerifier`); it takes a proof once, and its
+  `ISsfDpopProofStore` is in memory, so several nodes need one they share;
+- bound in another way: refused, as it cannot be checked here.
 
 ## Subjects as a receiver knows them
 
@@ -152,7 +168,7 @@ puts right what waits against the streams as they are.
 Compared with the transmitter of easyssf for Java, this first version leaves out: a database store
 for streams and the outbox (the interfaces `ISsfStreamStore` and `ISsfOutboxStore` are there),
 several nodes, several transmitters behind one set of endpoints, the legacy SSE profile, long
-polling, token introspection, DPoP and certificate bound tokens, a
+polling, a
 registration of receivers with what each may have, inactivity timeouts, rotation of the signing key
 beyond `SsfSetSigner.Retiring`, metrics, tracing, and an integration with ASP.NET Core. It has not
 been run against the transmitter plans of the OpenID conformance suite: the conformance harness of

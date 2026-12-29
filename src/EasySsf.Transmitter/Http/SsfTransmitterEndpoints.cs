@@ -16,7 +16,10 @@ namespace EasySsf.Transmitter.Http;
 /// <param name="Url">the URL as the receiver called it, with scheme and host</param>
 /// <param name="AuthorizationHeader">the <c>Authorization</c> header, may be <see langword="null"/></param>
 /// <param name="Body">the body, may be <see langword="null"/>; an adapter reads no more than <see cref="SsfTransmitterEndpoints.MaxRequestSize"/> and one byte</param>
-public sealed record SsfEndpointRequest(string Method, Uri Url, string? AuthorizationHeader, ReadOnlyMemory<byte>? Body);
+/// <param name="DpopProof">the <c>DPoP</c> header (RFC 9449), may be <see langword="null"/></param>
+/// <param name="ClientCertificate">the certificate the client presented in the TLS handshake (RFC 8705), may be <see langword="null"/></param>
+public sealed record SsfEndpointRequest(string Method, Uri Url, string? AuthorizationHeader, ReadOnlyMemory<byte>? Body, string? DpopProof = null,
+        System.Security.Cryptography.X509Certificates.X509Certificate2? ClientCertificate = null);
 
 /// <summary>
 /// The answer of a transmitter.
@@ -118,7 +121,8 @@ public sealed class SsfTransmitterEndpoints
         SsfReceiverIdentity? receiver;
         try
         {
-            receiver = await _authenticator.AuthenticateAsync(request.AuthorizationHeader, cancellationToken).ConfigureAwait(false);
+            receiver = await _authenticator.AuthenticateAsync(new SsfAuthenticationRequest(method, request.Url, request.AuthorizationHeader,
+                request.DpopProof, request.ClientCertificate), cancellationToken).ConfigureAwait(false);
         }
         catch (SsfAccessDeniedException)
         {
@@ -302,8 +306,11 @@ public sealed class SsfTransmitterHttpMessageHandler(SsfTransmitterEndpoints end
         ArgumentNullException.ThrowIfNull(request);
         byte[]? body = (request.Content is null) ? null : await request.Content.ReadAsByteArrayAsync(cancellationToken).ConfigureAwait(false);
         string? authorization = request.Headers.TryGetValues("Authorization", out IEnumerable<string>? values) ? values.FirstOrDefault() : null;
+        // several DPoP headers are one too many (RFC 9449, section 4.3), which the comma tells
+        string? dpop = request.Headers.TryGetValues("DPoP", out IEnumerable<string>? proofs) ? string.Join(",", proofs) : null;
         SsfEndpointResponse answer = await endpoints.HandleAsync(
-            new SsfEndpointRequest(request.Method.Method, request.RequestUri!, authorization, (body is null) ? null : body), cancellationToken).ConfigureAwait(false);
+            new SsfEndpointRequest(request.Method.Method, request.RequestUri!, authorization, (body is null) ? null : body, dpop), cancellationToken)
+            .ConfigureAwait(false);
         HttpResponseMessage response = new((HttpStatusCode)answer.Status) { RequestMessage = request };
         // also an answer without a body has content, as one that came over a socket has
         response.Content = (answer.Body is null) ? new ByteArrayContent([]) : new StringContent(answer.Body, Encoding.UTF8, "application/json");

@@ -10,7 +10,7 @@ namespace EasySsf.Transmitter.Auth;
 /// <summary>
 /// How access tokens that are JWTs are verified.
 /// </summary>
-public sealed class SsfJwtAccessTokenOptions
+public sealed class SsfJwtAccessTokenOptions : SsfAccessTokenOptions
 {
     /// <summary>
     /// Where the keys of the authorization server are. If <see langword="null"/>, the
@@ -27,19 +27,6 @@ public sealed class SsfJwtAccessTokenOptions
     public IReadOnlyList<string> InsecureUrlPatterns { get; init; } = [];
 
     /// <summary>
-    /// The receiver a client is, by its <c>client_id</c>; a client that is not named is the
-    /// receiver of its own name if <see cref="UnknownClientsAreReceivers"/>.
-    /// </summary>
-    public IReadOnlyDictionary<string, string> Receivers { get; init; } = new Dictionary<string, string>();
-
-    /// <summary>
-    /// Whether a client that <see cref="Receivers"/> does not name is a receiver, under its
-    /// <c>client_id</c>. Off by default: every client of the authorization server with one of the
-    /// scopes would be a receiver.
-    /// </summary>
-    public bool UnknownClientsAreReceivers { get; init; }
-
-    /// <summary>
     /// How much the clocks of the two sides may differ.
     /// </summary>
     public TimeSpan ClockSkew { get; init; } = TimeSpan.FromSeconds(30);
@@ -48,11 +35,6 @@ public sealed class SsfJwtAccessTokenOptions
     /// How long the keys are kept before they are fetched again.
     /// </summary>
     public TimeSpan JwkSetCacheLifetime { get; init; } = TimeSpan.FromMinutes(5);
-
-    /// <summary>
-    /// The clock, for a test that lets time pass.
-    /// </summary>
-    public TimeProvider TimeProvider { get; init; } = TimeProvider.System;
 }
 
 /// <summary>
@@ -60,17 +42,16 @@ public sealed class SsfJwtAccessTokenOptions
 /// the token is typed <c>at+jwt</c>, signed with a key of the authorization server, issued by it
 /// for this transmitter (<c>aud</c>), and not expired, for which it has to say when it expires
 /// (<c>exp</c>). The scopes decide the access, <c>ssf.manage</c> and <c>ssf.read</c>, and the
-/// <c>client_id</c> says which receiver it is.
+/// <c>client_id</c> says which receiver it is, see <see cref="AccessTokenSsfReceiverAuthenticator"/>
+/// for what holds for every access token, a token that is bound to its holder included.
 /// <para>
 /// The metadata and the keys of the authorization server are called over <c>https</c> only, unless
 /// a URL is allowed for development; an issuer without a host, or with a query or fragment, is
 /// refused before any URL is made of it (RFC 8414, section 2).
 /// </para>
 /// </summary>
-public sealed class JwtAccessTokenSsfReceiverAuthenticator : ISsfReceiverAuthenticator, IDisposable
+public sealed class JwtAccessTokenSsfReceiverAuthenticator : AccessTokenSsfReceiverAuthenticator, IDisposable
 {
-    private static readonly string[] Algorithms = ["RS256", "RS384", "RS512", "PS256", "PS384", "PS512", "ES256", "ES384", "ES512"];
-
     private readonly string _issuer;
 
     private readonly string _audience;
@@ -91,6 +72,7 @@ public sealed class JwtAccessTokenSsfReceiverAuthenticator : ISsfReceiverAuthent
     /// <param name="options">how the tokens are verified, the defaults if <see langword="null"/></param>
     /// <exception cref="ArgumentException">if the issuer, or the URL of the keys, is not one that may be called</exception>
     public JwtAccessTokenSsfReceiverAuthenticator(string issuer, string audience, HttpClient httpClient, SsfJwtAccessTokenOptions? options = null)
+        : base(options ??= new SsfJwtAccessTokenOptions())
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(issuer);
         ArgumentException.ThrowIfNullOrWhiteSpace(audience);
@@ -98,7 +80,7 @@ public sealed class JwtAccessTokenSsfReceiverAuthenticator : ISsfReceiverAuthent
         _issuer = issuer;
         _audience = audience;
         _httpClient = httpClient;
-        _options = options ?? new SsfJwtAccessTokenOptions();
+        _options = options;
         if (_options.JwkSetUri is { } jwkSetUri)
         {
             _jwkSetUri = Allowed(jwkSetUri, "The URL of the keys");
@@ -152,15 +134,6 @@ public sealed class JwtAccessTokenSsfReceiverAuthenticator : ISsfReceiverAuthent
         return locations.Distinct().ToArray();
     }
 
-    private static bool MayBeCalled(Uri url, IReadOnlyList<string> insecureUrlPatterns)
-    {
-        if (!url.IsAbsoluteUri || string.IsNullOrEmpty(url.Host))
-        {
-            return false;
-        }
-        return url.Scheme == Uri.UriSchemeHttps || (url.Scheme == Uri.UriSchemeHttp && SsfUrlPatterns.Matches(insecureUrlPatterns, url));
-    }
-
     private Uri Allowed(Uri url, string what)
     {
         return MayBeCalled(url, _options.InsecureUrlPatterns) ? url
@@ -168,10 +141,9 @@ public sealed class JwtAccessTokenSsfReceiverAuthenticator : ISsfReceiverAuthent
     }
 
     /// <inheritdoc/>
-    public async ValueTask<SsfReceiverIdentity?> AuthenticateAsync(string? authorizationHeader, CancellationToken cancellationToken = default)
+    protected override async ValueTask<SsfAccessToken?> AccessTokenAsync(string token, CancellationToken cancellationToken)
     {
-        string? token = SsfReceiverAuthenticators.BearerToken(authorizationHeader);
-        string[] parts = token?.Split('.') ?? [];
+        string[] parts = token.Split('.');
         if (parts.Length != 3 || parts[2].Length == 0)
         {
             return null;
@@ -197,7 +169,7 @@ public sealed class JwtAccessTokenSsfReceiverAuthenticator : ISsfReceiverAuthent
             return null;
         }
         string? algorithm = header.StringMember("alg");
-        if (algorithm is null || !Algorithms.Contains(algorithm) || claims.StringMember("iss") != _issuer)
+        if (algorithm is null || !SsfJwk.Algorithms.Contains(algorithm) || claims.StringMember("iss") != _issuer)
         {
             return null;
         }
@@ -225,29 +197,8 @@ public sealed class JwtAccessTokenSsfReceiverAuthenticator : ISsfReceiverAuthent
         {
             return null;
         }
-        string? clientId = claims.StringMember("client_id");
-        if (clientId is null)
-        {
-            return null;
-        }
-        if (!_options.Receivers.TryGetValue(clientId, out string? receiver))
-        {
-            if (!_options.UnknownClientsAreReceivers)
-            {
-                throw new SsfAccessDeniedException("The client is no receiver of this transmitter");
-            }
-            receiver = clientId;
-        }
-        string[] scopes = (claims.StringMember("scope") ?? "").Split(' ', StringSplitOptions.RemoveEmptyEntries);
-        if (scopes.Contains(SsfReceiverAuthenticators.ManageScope))
-        {
-            return new SsfReceiverIdentity(receiver, SsfReceiverAccess.Manage, clientId);
-        }
-        if (scopes.Contains(SsfReceiverAuthenticators.ReadScope))
-        {
-            return new SsfReceiverIdentity(receiver, SsfReceiverAccess.Read, clientId);
-        }
-        throw new SsfAccessDeniedException("The access token has neither the scope ssf.read nor ssf.manage");
+        string? clientId = ClientId(claims);
+        return (clientId is null) ? null : new SsfAccessToken(token, clientId, Scopes(claims), IsOfTheClient(claims, clientId), Confirmation(claims));
     }
 
     private async Task<bool> VerifyAsync(string? keyId, string algorithm, byte[] signingInput, byte[] signature, CancellationToken cancellationToken)
@@ -343,59 +294,10 @@ public sealed class JwtAccessTokenSsfReceiverAuthenticator : ISsfReceiverAuthent
                 {
                     continue;
                 }
-                try
+                if (SsfJwk.Verify(key, algorithm, signingInput, signature))
                 {
-                    if (VerifyWith(key, algorithm, signingInput, signature))
-                    {
-                        return true;
-                    }
+                    return true;
                 }
-                catch (Exception ex) when (ex is CryptographicException or FormatException or ArgumentException)
-                {
-                    // not a key for this token
-                }
-            }
-            return false;
-        }
-
-        private static bool VerifyWith(JsonElement key, string algorithm, byte[] signingInput, byte[] signature)
-        {
-            HashAlgorithmName hash = algorithm[2..] switch
-            {
-                "384" => HashAlgorithmName.SHA384,
-                "512" => HashAlgorithmName.SHA512,
-                _ => HashAlgorithmName.SHA256,
-            };
-            string? type = key.StringMember("kty");
-            if (type == "RSA" && !algorithm.StartsWith("ES", StringComparison.Ordinal))
-            {
-                using RSA rsa = RSA.Create(new RSAParameters
-                {
-                    Modulus = Base64Url.DecodeFromChars(key.StringMember("n")),
-                    Exponent = Base64Url.DecodeFromChars(key.StringMember("e")),
-                });
-                return rsa.KeySize >= 2048 && rsa.VerifyData(signingInput, signature, hash,
-                    algorithm.StartsWith("PS", StringComparison.Ordinal) ? RSASignaturePadding.Pss : RSASignaturePadding.Pkcs1);
-            }
-            if (type == "EC" && algorithm.StartsWith("ES", StringComparison.Ordinal))
-            {
-                // RFC 7518, section 3.4: an ECDSA algorithm goes with one curve
-                (string curve, ECCurve named) = algorithm switch
-                {
-                    "ES256" => ("P-256", ECCurve.NamedCurves.nistP256),
-                    "ES384" => ("P-384", ECCurve.NamedCurves.nistP384),
-                    _ => ("P-521", ECCurve.NamedCurves.nistP521),
-                };
-                if (key.StringMember("crv") != curve)
-                {
-                    return false;
-                }
-                using ECDsa ec = ECDsa.Create(new ECParameters
-                {
-                    Curve = named,
-                    Q = new ECPoint { X = Base64Url.DecodeFromChars(key.StringMember("x")), Y = Base64Url.DecodeFromChars(key.StringMember("y")) },
-                });
-                return ec.VerifyData(signingInput, signature, hash, DSASignatureFormat.IeeeP1363FixedFieldConcatenation);
             }
             return false;
         }

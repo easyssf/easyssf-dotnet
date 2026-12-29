@@ -187,6 +187,9 @@ prereleases follow the Java development line (`0.7.0-alpha.N` alongside `0.7.0-S
   An `ISsfSubjectMapper` says what a subject of the application is for a receiver, which is where
   pairwise subject identifiers go, and an `ISsfEventMapper` does the same for subjects inside the
   payload of an event; both are told the client the receiver is.
+  A receiver can also be known by asking its authorization server about its token (RFC 7662), and
+  access tokens bound to a client certificate (RFC 8705) or to a key (DPoP, RFC 9449) are accepted
+  from their holder only.
 - **For code that produces what a receiver reads**, in `EasySsf.Core`:
   `SsfTransmitterMetadata.CreateBuilder(issuer)` writes the metadata of a transmitter, a method for
   each member of SSF 1.0, section 7.1 and `Claim(name, value)` for any other, and `Parse` and the

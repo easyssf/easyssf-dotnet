@@ -30,6 +30,17 @@ public enum SsfReceiverAccess
 public sealed record SsfReceiverIdentity(string Name, SsfReceiverAccess Access, string? ClientId = null);
 
 /// <summary>
+/// What of a request tells who is calling.
+/// </summary>
+/// <param name="Method">the HTTP method</param>
+/// <param name="Url">the URL as the receiver called it, which a DPoP proof is made for</param>
+/// <param name="Authorization">the <c>Authorization</c> header, may be <see langword="null"/></param>
+/// <param name="DpopProof">the <c>DPoP</c> header (RFC 9449), may be <see langword="null"/></param>
+/// <param name="ClientCertificate">the certificate the client presented in the TLS handshake (RFC 8705), may be <see langword="null"/></param>
+public sealed record SsfAuthenticationRequest(string Method, Uri Url, string? Authorization, string? DpopProof = null,
+        System.Security.Cryptography.X509Certificates.X509Certificate2? ClientCertificate = null);
+
+/// <summary>
 /// Credentials that are known and do not allow anything at this transmitter: a token without one
 /// of the scopes. The request is answered with 403 and <c>insufficient_scope</c> (RFC 6750,
 /// section 3.1).
@@ -45,11 +56,11 @@ public interface ISsfReceiverAuthenticator
     /// <summary>
     /// The receiver of a request.
     /// </summary>
-    /// <param name="authorizationHeader">the <c>Authorization</c> header of the request, may be <see langword="null"/></param>
+    /// <param name="request">what of the request tells who is calling</param>
     /// <param name="cancellationToken">cancels the call</param>
     /// <returns>the receiver, <see langword="null"/> for credentials this authenticator does not know: 401</returns>
     /// <exception cref="SsfAccessDeniedException">for credentials that are known and allow nothing here: 403</exception>
-    ValueTask<SsfReceiverIdentity?> AuthenticateAsync(string? authorizationHeader, CancellationToken cancellationToken = default);
+    ValueTask<SsfReceiverIdentity?> AuthenticateAsync(SsfAuthenticationRequest request, CancellationToken cancellationToken = default);
 }
 
 /// <summary>
@@ -93,11 +104,11 @@ public static class SsfReceiverAuthenticators
 
     private sealed class Any(ISsfReceiverAuthenticator[] authenticators) : ISsfReceiverAuthenticator
     {
-        public async ValueTask<SsfReceiverIdentity?> AuthenticateAsync(string? authorizationHeader, CancellationToken cancellationToken = default)
+        public async ValueTask<SsfReceiverIdentity?> AuthenticateAsync(SsfAuthenticationRequest request, CancellationToken cancellationToken = default)
         {
             foreach (ISsfReceiverAuthenticator authenticator in authenticators)
             {
-                if (await authenticator.AuthenticateAsync(authorizationHeader, cancellationToken).ConfigureAwait(false) is { } receiver)
+                if (await authenticator.AuthenticateAsync(request, cancellationToken).ConfigureAwait(false) is { } receiver)
                 {
                     return receiver;
                 }
@@ -129,9 +140,10 @@ public sealed class FixedTokenSsfReceiverAuthenticator : ISsfReceiverAuthenticat
     }
 
     /// <inheritdoc/>
-    public ValueTask<SsfReceiverIdentity?> AuthenticateAsync(string? authorizationHeader, CancellationToken cancellationToken = default)
+    public ValueTask<SsfReceiverIdentity?> AuthenticateAsync(SsfAuthenticationRequest request, CancellationToken cancellationToken = default)
     {
-        string? token = SsfReceiverAuthenticators.BearerToken(authorizationHeader);
+        ArgumentNullException.ThrowIfNull(request);
+        string? token = SsfReceiverAuthenticators.BearerToken(request.Authorization);
         // compared in constant time, and by a hash so that the length does not tell either
         bool known = token is not null && CryptographicOperations.FixedTimeEquals(SHA256.HashData(Encoding.UTF8.GetBytes(token)), _tokenHash);
         return ValueTask.FromResult(known ? _receiver : null);
