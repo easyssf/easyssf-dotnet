@@ -10,7 +10,11 @@ namespace EasySsf.Transmitter.Stream;
 /// </summary>
 /// <param name="StreamId">the identifier of the stream, unique for the transmitter</param>
 /// <param name="Receiver">the name of the receiver the stream belongs to</param>
-/// <param name="Request">what the receiver asked for; a stream without a delivery is polled</param>
+/// <param name="Request">
+/// what the receiver asked for; a stream without a delivery is polled. The
+/// <c>authorization_header</c> of its delivery is what the <see cref="ISsfSecretStore"/> of the
+/// transmitter returned for the header the receiver named, not the header
+/// </param>
 /// <param name="EventsDelivered">the event types the stream delivers, as URIs</param>
 /// <param name="Status">the status of the stream (SSF 1.0, section 8.1.2)</param>
 /// <param name="Reason">why the stream has that status, may be <see langword="null"/></param>

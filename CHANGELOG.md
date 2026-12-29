@@ -209,7 +209,10 @@ prereleases follow the Java development line (`0.7.0-alpha.N` alongside `0.7.0-S
   `easyssf-transmitter-jdbc`, so that a transmitter survives a restart, runs on several nodes, and
   queues an event in the transaction of what caused it; tested on SQLite, PostgreSQL, MySQL and
   MariaDB. The streams of a transmitter are changed by one node at a time, under an
-  `ISsfTransmitterLock`, a row with a lease in the database (`DbSsfTransmitterLock`).
+  `ISsfTransmitterLock`, a row with a lease in the database (`DbSsfTransmitterLock`). The
+  `Authorization` header a receiver wants on its pushes is kept by an `ISsfSecretStore`, as in the
+  Java library: with the stream in clear text by default, and encrypted with ASP.NET Core Data
+  Protection with `AddSsfTransmitterSecretProtection()`.
 - **For code that produces what a receiver reads**, in `EasySsf.Core`:
   `SsfTransmitterMetadata.CreateBuilder(issuer)` writes the metadata of a transmitter, a method for
   each member of SSF 1.0, section 7.1 and `Claim(name, value)` for any other, and `Parse` and the

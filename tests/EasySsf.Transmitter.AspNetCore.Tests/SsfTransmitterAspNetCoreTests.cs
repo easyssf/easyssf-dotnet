@@ -14,8 +14,10 @@ using EasySsf.Receiver.Set;
 using EasySsf.Receiver.Stream;
 using EasySsf.Receiver.Transmitter;
 using EasySsf.Transmitter.AspNetCore;
+using EasySsf.Transmitter.Stream;
 
 using Microsoft.AspNetCore.Builder;
+using Microsoft.AspNetCore.DataProtection;
 using Microsoft.AspNetCore.Hosting;
 using Microsoft.AspNetCore.Http;
 using Microsoft.Extensions.Configuration;
@@ -36,6 +38,8 @@ public sealed class SsfTransmitterAspNetCoreTests : IAsyncDisposable
     private readonly HttpClient _http = new();
 
     private readonly List<string> _pushed = [];
+
+    private Action<IServiceCollection>? _services;
 
     public async ValueTask DisposeAsync()
     {
@@ -79,6 +83,7 @@ public sealed class SsfTransmitterAspNetCoreTests : IAsyncDisposable
         WebApplicationBuilder builder = WebApplication.CreateSlimBuilder();
         builder.WebHost.UseUrls($"http://127.0.0.1:{port}");
         builder.Configuration.AddInMemoryCollection(configuration);
+        _services?.Invoke(builder.Services);
         builder.Services.AddSsfTransmitter(builder.Configuration.GetSection(SsfTransmitterOptions.ConfigurationSection));
         WebApplication app = builder.Build();
         app.MapSsfTransmitter();
@@ -226,5 +231,54 @@ public sealed class SsfTransmitterAspNetCoreTests : IAsyncDisposable
         await transmitter.PublishAsync(SsfCaepEvent.Of("CaepSessionRevoked", null)!, Alice);
         await Eventually.UntilAsync(() => _pushed.Count == 1);
         Assert.Equal("Bearer push-secret application/secevent+jwt 3", _pushed[0]);
+    }
+
+    // ---- the header of the pushes, encrypted
+
+    [Fact]
+    public async Task HeaderThatWasEncryptedForAnotherStreamOrWithAnotherKeyRingIsNotHad()
+    {
+        DataProtectionSsfSecretStore secrets = new(new EphemeralDataProtectionProvider());
+        SsfSecretContext stream = new("https://tx.example", "receiver", "stream-1");
+        string reference = await secrets.StoreAsync(stream, "Bearer push-secret");
+        Assert.DoesNotContain("push-secret", reference);
+        Assert.Equal("Bearer push-secret", await secrets.ResolveAsync(stream, reference));
+        // copied to another stream, to another receiver or to another transmitter
+        foreach (SsfSecretContext other in new[]
+        {
+            stream with { StreamId = "stream-2" }, stream with { Receiver = "other" }, stream with { Issuer = "https://tx.example/tenants/other" },
+        })
+        {
+            await Assert.ThrowsAsync<CryptographicException>(async () => await secrets.ResolveAsync(other, reference));
+        }
+        await Assert.ThrowsAsync<CryptographicException>(async () => await secrets.ResolveAsync(stream, "Bearer push-secret"));
+        await Assert.ThrowsAsync<CryptographicException>(
+            async () => await new DataProtectionSsfSecretStore(new EphemeralDataProtectionProvider()).ResolveAsync(stream, reference));
+    }
+
+    [Fact]
+    public async Task HeaderOfThePushesIsKeptEncryptedAndSentInClear()
+    {
+        InMemorySsfStreamStore streams = new();
+        _services = services =>
+        {
+            services.AddSingleton<ISsfStreamStore>(streams);
+            services.AddSsfTransmitterSecretProtection().UseEphemeralDataProtectionProvider();
+        };
+        (WebApplication app, string issuer) = await StartAsync();
+        string pushEndpoint = new Uri(issuer).GetLeftPart(UriPartial.Authority) + "/receiver/push";
+        (HttpStatusCode status, JsonElement? created, _) = await CallAsync(HttpMethod.Post, issuer + "/streams", "manage-token",
+            "{\"delivery\":{\"method\":\"urn:ietf:rfc:8935\",\"endpoint_url\":\"" + pushEndpoint + "\",\"authorization_header\":\"Bearer push-secret\"}}");
+        Assert.Equal(HttpStatusCode.Created, status);
+        Assert.DoesNotContain("authorization_header", created!.Value.GetRawText());
+
+        SsfEventStream stream = Assert.Single(await streams.ListAsync());
+        string kept = stream.Delivery.AuthorizationHeader!;
+        Assert.DoesNotContain("push-secret", kept);
+        Assert.DoesNotContain("push-secret", stream.Request.ToJsonObject().ToJsonString());
+
+        await app.Services.GetRequiredService<SsfTransmitter>().PublishAsync(SsfCaepEvent.Of("CaepSessionRevoked", null)!, Alice);
+        await Eventually.UntilAsync(() => _pushed.Count == 1);
+        Assert.StartsWith("Bearer push-secret ", _pushed[0]);
     }
 }

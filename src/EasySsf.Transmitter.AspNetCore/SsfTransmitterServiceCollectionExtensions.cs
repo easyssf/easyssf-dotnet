@@ -56,7 +56,7 @@ public static class SsfTransmitterServiceCollectionExtensions
     /// Adds the transmitter: <see cref="SsfTransmitter"/> to publish events with, its endpoints,
     /// and the delivery in the background. What is registered before wins: an
     /// <see cref="ISsfSetSigner"/>, an <see cref="ISsfStreamStore"/>, an
-    /// <see cref="ISsfOutboxStore"/>, an <see cref="ISsfTransmitterLock"/>, an <see cref="ISsfSetPusher"/>, an
+    /// <see cref="ISsfOutboxStore"/>, an <see cref="ISsfTransmitterLock"/>, an <see cref="ISsfSecretStore"/>, an <see cref="ISsfSetPusher"/>, an
     /// <see cref="ISsfSubjectMapper"/> and an <see cref="ISsfEventMapper"/> of the application take
     /// the place of the defaults, and every <see cref="ISsfReceiverAuthenticator"/> of the
     /// application is asked next to the receivers of the options.
@@ -99,6 +99,7 @@ public static class SsfTransmitterServiceCollectionExtensions
                 OutboxStore = provider.GetRequiredService<ISsfOutboxStore>(),
                 Pusher = provider.GetRequiredService<ISsfSetPusher>(),
                 Lock = provider.GetService<ISsfTransmitterLock>() ?? SsfTransmitterLocks.Local,
+                SecretStore = provider.GetService<ISsfSecretStore>() ?? SsfSecretStores.Plain,
                 SubjectMapper = provider.GetService<ISsfSubjectMapper>() ?? SsfMappers.IdentitySubjects,
                 EventMapper = provider.GetService<ISsfEventMapper>() ?? SsfMappers.IdentityEvents,
                 Logger = provider.GetService<ILogger<SsfTransmitter>>(),

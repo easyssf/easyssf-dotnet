@@ -356,7 +356,7 @@ public sealed class DbSsfTransmitterStoresTests
 
     // ---- a transmitter on the stores
 
-    private static SsfTransmitter Transmitter(TestDatabase database, SsfSetSigner signer, ISsfSetPusher? pusher = null)
+    private static SsfTransmitter Transmitter(TestDatabase database, SsfSetSigner signer, ISsfSetPusher? pusher = null, ISsfSecretStore? secrets = null)
     {
         return new SsfTransmitter(new SsfTransmitterSettings(Issuer) { EventsSupported = ["CaepSessionRevoked"] }, signer, new SsfTransmitterParts
         {
@@ -364,7 +364,61 @@ public sealed class DbSsfTransmitterStoresTests
             OutboxStore = new DbSsfOutboxStore(database.Db, Issuer),
             Lock = new DbSsfTransmitterLock(database.Db),
             Pusher = pusher,
+            SecretStore = secrets ?? SsfSecretStores.Plain,
         });
+    }
+
+    [Theory]
+    [MemberData(nameof(Databases))]
+    public async Task HeaderOfThePushesIsNotInTheTableOfTheStreamsWithASecretStore(string kind)
+    {
+        await using TestDatabase database = await OpenAsync(kind);
+        using SsfSetSigner signer = SsfSetSigner.Generate();
+        SealingSecretStore secrets = new();
+        await using (SsfTransmitter transmitter = Transmitter(database, signer, null, secrets))
+        {
+            await transmitter.CreateStreamAsync("receiver", SsfJson.Parse("{\"delivery\":{\"method\":\"urn:ietf:rfc:8935\","
+                + "\"endpoint_url\":\"https://receiver.example/ssf/push\",\"authorization_header\":\"Bearer push-secret\"}}"));
+        }
+        string request = Assert.Single(await database.QueryAsync("SELECT REQUEST FROM EASYSSF_STREAM", reader => reader.GetString(0)));
+        Assert.DoesNotContain("push-secret", request);
+        Assert.Contains("sealed:", request);
+
+        // another node, the same database and the same secret store: pushed with the header
+        HeaderPusher pusher = new();
+        await using SsfTransmitter secondNode = Transmitter(database, signer, pusher, secrets);
+        Assert.Equal(1, await secondNode.PublishAsync(SsfCaepEvent.Of("CaepSessionRevoked", null)!, Alice));
+        Assert.Equal(1, await secondNode.DeliverDueAsync());
+        Assert.Equal(["Bearer push-secret"], pusher.Headers);
+    }
+
+    private sealed class SealingSecretStore : ISsfSecretStore
+    {
+        public ValueTask<string> StoreAsync(SsfSecretContext context, string secret, CancellationToken cancellationToken = default)
+        {
+            return ValueTask.FromResult("sealed:" + Convert.ToBase64String(System.Text.Encoding.UTF8.GetBytes(context.StreamId + secret)));
+        }
+
+        public ValueTask<string> ResolveAsync(SsfSecretContext context, string reference, CancellationToken cancellationToken = default)
+        {
+            return ValueTask.FromResult(System.Text.Encoding.UTF8.GetString(Convert.FromBase64String(reference["sealed:".Length..]))[context.StreamId.Length..]);
+        }
+
+        public ValueTask DeleteAsync(SsfSecretContext context, string reference, CancellationToken cancellationToken = default)
+        {
+            return ValueTask.CompletedTask;
+        }
+    }
+
+    private sealed class HeaderPusher : ISsfSetPusher
+    {
+        public List<string?> Headers { get; } = [];
+
+        public Task<SsfPushResult> PushAsync(Uri endpoint, string? authorizationHeader, string set, CancellationToken cancellationToken = default)
+        {
+            Headers.Add(authorizationHeader);
+            return Task.FromResult(new SsfPushResult(SsfPushOutcome.Delivered, null, null));
+        }
     }
 
     [Theory]

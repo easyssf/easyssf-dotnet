@@ -8,6 +8,7 @@ using EasySsf.Transmitter.Auth;
 using EasySsf.Transmitter.Delivery;
 using EasySsf.Transmitter.Http;
 using EasySsf.Transmitter.Set;
+using EasySsf.Transmitter.Stream;
 
 namespace EasySsf.Transmitter.Tests;
 
@@ -59,14 +60,17 @@ public sealed class TransmitterFixture : IAsyncDisposable
 
     public const string OtherToken = "other-token";
 
-    public TransmitterFixture(Func<SsfTransmitterSettings, SsfTransmitterSettings>? configure = null, string issuer = Issuer)
+    public TransmitterFixture(Func<SsfTransmitterSettings, SsfTransmitterSettings>? configure = null, string issuer = Issuer,
+            ISsfSecretStore? secrets = null, ISsfStreamStore? streams = null)
     {
         Clock = new TestClock();
         SsfTransmitterSettings settings = new(issuer) { TimeProvider = Clock, EventsSupported = ["CaepSessionRevoked", "CaepCredentialChange"] };
         Settings = configure?.Invoke(settings) ?? settings;
         Signer = SsfSetSigner.Generate();
         Pusher = new RecordingPusher();
-        Transmitter = new SsfTransmitter(Settings, Signer, new SsfTransmitterParts { Pusher = Pusher });
+        Streams = streams ?? new InMemorySsfStreamStore();
+        Transmitter = new SsfTransmitter(Settings, Signer,
+            new SsfTransmitterParts { Pusher = Pusher, StreamStore = Streams, SecretStore = secrets ?? SsfSecretStores.Plain });
         Endpoints = new SsfTransmitterEndpoints(Transmitter, SsfReceiverAuthenticators.AnyOf(
             new FixedTokenSsfReceiverAuthenticator("receiver", ManageToken),
             new FixedTokenSsfReceiverAuthenticator("receiver", ReadToken, SsfReceiverAccess.Read),
@@ -80,6 +84,8 @@ public sealed class TransmitterFixture : IAsyncDisposable
     public SsfSetSigner Signer { get; }
 
     public RecordingPusher Pusher { get; }
+
+    public ISsfStreamStore Streams { get; }
 
     public SsfTransmitter Transmitter { get; }
 

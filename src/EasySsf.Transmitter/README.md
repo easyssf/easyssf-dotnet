@@ -261,7 +261,7 @@ SsfTransmitter transmitter = new(settings, signer, new SsfTransmitterParts
 ```
 
 In an ASP.NET Core application the stores and the lock are registered as `ISsfStreamStore`,
-`ISsfOutboxStore` and `ISsfTransmitterLock` before `AddSsfTransmitter()`.
+`ISsfOutboxStore`, `ISsfTransmitterLock` and `ISsfSecretStore` before `AddSsfTransmitter()`.
 
 | Store | Table | Holds |
 |---|---|---|
@@ -298,8 +298,32 @@ are compared exactly under every collation. Tested on SQLite, PostgreSQL, MySQL 
   rollback takes it away, and it is pushed right after the commit. Microsoft.Data.Sqlite does not
   enlist. An application with a transaction of its own kind gives the store an `ISsfDbOperations`
   that is bound to it and calls `transmitter.WakeUp()` once it has committed.
-- **The header of a push** a receiver asked for is kept with the request of its stream, as it was
-  sent: who can read the table can read that secret.
+- **The header of a push** a receiver asked for is a credential the transmitter has to send again
+  and again, so no hash of it will do. It is kept by an `ISsfSecretStore`
+  (`SsfTransmitterParts.SecretStore`): the stream is stored with what the store returns for the
+  header, a reference, and the header is asked for right before a push, and for nothing else. A
+  receiver that reads its stream is shown neither. By default the header is its own reference,
+  `SsfSecretStores.Plain`: it is kept with the request of its stream as it was sent
+  (`EASYSSF_STREAM.REQUEST`), and who can read the table can read that secret. In an ASP.NET Core
+  application
+
+  ```csharp
+  builder.Services.AddSsfTransmitterSecretProtection()      // before AddSsfTransmitter()
+      .PersistKeysToFileSystem(new DirectoryInfo("/var/lib/ssf/keys"));
+  ```
+
+  keeps it encrypted with [ASP.NET Core Data Protection](https://learn.microsoft.com/en-us/aspnet/core/security/data-protection/introduction)
+  (`DataProtectionSsfSecretStore`), for the issuer, the receiver and the stream it was sent for:
+  what is copied to the row of another stream is not that stream's header. The key ring has to
+  outlive the streams and be the same on every node, so persist it (`PersistKeysTo...`) and
+  protect it (`ProtectKeysWith...`); the keys of an application that persists none are gone with
+  its restart. A header whose key is gone cannot be had again: its pushes fail and are tried again
+  until they are given up, and the receiver has to name the header anew. A store of your own, for
+  a vault, is an `ISsfSecretStore` registered before `AddSsfTransmitter()`. What a store throws
+  when a header is put away refuses the request of the receiver with 503; when the header cannot
+  be had, the push is tried again later and never sent without it. A stream that was created with
+  one store cannot be pushed to with another: changing the store means the receivers name their
+  headers again.
 - Whether a stream has a subject is decided from the subjects of that stream, read for every
   stream and event; the Java library asks from the subject, which scales further.
 

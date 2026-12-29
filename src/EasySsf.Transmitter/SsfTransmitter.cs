@@ -54,6 +54,12 @@ public sealed class SsfTransmitterParts
     public ISsfSetPusher? Pusher { get; init; }
 
     /// <summary>
+    /// Where the <c>Authorization</c> header a receiver wants on its pushes is kept; by default
+    /// with the stream, in clear text.
+    /// </summary>
+    public ISsfSecretStore SecretStore { get; init; } = SsfSecretStores.Plain;
+
+    /// <summary>
     /// The lock the streams of the transmitter are changed under; by default the one of this
     /// process. Several nodes on one database need one they share.
     /// </summary>
@@ -102,6 +108,8 @@ public sealed class SsfTransmitter : IAsyncDisposable
 
     private readonly ISsfTransmitterLock _lock;
 
+    private readonly ISsfSecretStore _secrets;
+
     /// <summary>
     /// Who this transmitter is to the lock: another one for every instance, also in one process.
     /// </summary>
@@ -141,6 +149,7 @@ public sealed class SsfTransmitter : IAsyncDisposable
         _outbox = parts.OutboxStore;
         _pusher = parts.Pusher;
         _lock = parts.Lock;
+        _secrets = parts.SecretStore;
         _subjectMapper = parts.SubjectMapper;
         _eventMapper = parts.EventMapper;
         _logger = parts.Logger ?? NullLogger<SsfTransmitter>.Instance;
@@ -359,8 +368,21 @@ public sealed class SsfTransmitter : IAsyncDisposable
                     : "The receiver has " + Settings.MaxStreamsPerReceiver + " streams already");
             }
             DateTimeOffset now = Now;
-            SsfEventStream stream = new(Guid.NewGuid().ToString("N"), receiver, request, EventsDelivered(request), SsfStreamState.Enabled, null, 0, now, now, clientId);
-            await _streams.SaveAsync(stream, cancellationToken).ConfigureAwait(false);
+            string streamId = Guid.NewGuid().ToString("N");
+            // the stream is kept with what stands for the header of its pushes
+            SsfSecretContext secretOf = new(Settings.Issuer, receiver, streamId);
+            request = await KeepSecretAsync(secretOf, request, cancellationToken).ConfigureAwait(false);
+            SsfEventStream stream = new(streamId, receiver, request, EventsDelivered(request), SsfStreamState.Enabled, null, 0, now, now, clientId);
+            try
+            {
+                await _streams.SaveAsync(stream, cancellationToken).ConfigureAwait(false);
+            }
+            catch when (stream.Delivery.AuthorizationHeader is not null)
+            {
+                // no stream, no secret
+                await ForgetSecretAsync(secretOf, stream.Delivery.AuthorizationHeader).ConfigureAwait(false);
+                throw;
+            }
             _logger.LogInformation("Created stream {StreamId} of {Receiver}, delivered by {Method}", stream.StreamId, receiver, stream.Delivery.Method);
             return Configuration(stream);
         }
@@ -410,11 +432,31 @@ public sealed class SsfTransmitter : IAsyncDisposable
             {
                 throw new SsfTransmitterException(400, mismatch + " is supplied by the transmitter and cannot be changed");
             }
-            SsfStreamRequest request = Check(replace ? changes : stream.Request.Merge(changes));
+            // checked as it was sent, and only then put away: a request that is refused keeps no secret
+            Check(replace ? changes : stream.Request.Merge(changes));
+            SsfSecretContext secretOf = new(Settings.Issuer, stream.Receiver, stream.StreamId);
+            changes = await KeepSecretAsync(secretOf, changes, cancellationToken).ConfigureAwait(false);
+            SsfStreamRequest request = replace ? changes : stream.Request.Merge(changes);
             SsfEventStream updated = stream with { Request = request, EventsDelivered = EventsDelivered(request), UpdatedAt = Now };
-            // what waits goes the way the stream goes now
-            await _outbox.RetargetAsync(streamId, updated.Delivery.IsPush, cancellationToken).ConfigureAwait(false);
-            await _streams.SaveAsync(updated, cancellationToken).ConfigureAwait(false);
+            string? former = stream.Delivery.AuthorizationHeader;
+            string? kept = updated.Delivery.AuthorizationHeader;
+            try
+            {
+                // what waits goes the way the stream goes now
+                await _outbox.RetargetAsync(streamId, updated.Delivery.IsPush, cancellationToken).ConfigureAwait(false);
+                await _streams.SaveAsync(updated, cancellationToken).ConfigureAwait(false);
+            }
+            catch when (kept is not null && kept != former)
+            {
+                // the stream stays as it was, with the secret it had
+                await ForgetSecretAsync(secretOf, kept).ConfigureAwait(false);
+                throw;
+            }
+            if (former is not null && former != kept)
+            {
+                // the stream has no header any more, or another one under another reference
+                await ForgetSecretAsync(secretOf, former).ConfigureAwait(false);
+            }
             WakeUp();
             return Configuration(updated);
         }
@@ -436,6 +478,10 @@ public sealed class SsfTransmitter : IAsyncDisposable
             SsfEventStream stream = await StreamOfAsync(receiver, streamId, cancellationToken).ConfigureAwait(false);
             await _outbox.DiscardAsync(stream.StreamId, true, cancellationToken).ConfigureAwait(false);
             await _streams.DeleteAsync(stream.StreamId, cancellationToken).ConfigureAwait(false);
+            if (stream.Delivery.AuthorizationHeader is { } reference)
+            {
+                await ForgetSecretAsync(new SsfSecretContext(Settings.Issuer, stream.Receiver, stream.StreamId), reference).ConfigureAwait(false);
+            }
             lock (_lastVerification)
             {
                 _lastVerification.Remove(stream.StreamId);
@@ -603,6 +649,49 @@ public sealed class SsfTransmitter : IAsyncDisposable
         }
         await QueueAsync(stream, SsfStreamEvent.Verification(state), StreamSubject(stream), null, null, false, cancellationToken).ConfigureAwait(false);
         WakeUp();
+    }
+
+    /// <summary>
+    /// Puts the <c>Authorization</c> header a request names away and returns the request with what
+    /// stands for it, see <see cref="ISsfSecretStore"/>; the request as it is if it names none.
+    /// </summary>
+    /// <exception cref="SsfTransmitterException">503 if the secret cannot be kept: the request of the receiver is refused</exception>
+    private async Task<SsfStreamRequest> KeepSecretAsync(SsfSecretContext context, SsfStreamRequest request, CancellationToken cancellationToken)
+    {
+        if (request.Delivery?.AuthorizationHeader is not { } header)
+        {
+            return request;
+        }
+        string reference;
+        try
+        {
+            reference = await _secrets.StoreAsync(context, header, cancellationToken).ConfigureAwait(false);
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException)
+        {
+            // neither the header nor what the store said about it
+            _logger.LogWarning("Could not keep the header of the pushes of stream {StreamId}: {Reason}", context.StreamId, ex.GetType().Name);
+            throw new SsfTransmitterException(503, "The authorization_header of the stream could not be kept, try again", TimeSpan.FromSeconds(1));
+        }
+        SsfStreamRequest.Builder kept = SsfStreamRequest.CreateBuilder().Delivery(request.Delivery.WithAuthorizationHeader(reference))
+            .EventsRequested(request.EventsRequested).Description(request.Description);
+        foreach ((string name, JsonElement value) in request.AdditionalProperties)
+        {
+            kept.Property(name, value);
+        }
+        return kept.Build();
+    }
+
+    private async Task ForgetSecretAsync(SsfSecretContext context, string reference)
+    {
+        try
+        {
+            await _secrets.DeleteAsync(context, reference, CancellationToken.None).ConfigureAwait(false);
+        }
+        catch (Exception ex)
+        {
+            _logger.LogWarning("Could not delete the header of the pushes of stream {StreamId} where it is kept: {Reason}", context.StreamId, ex.GetType().Name);
+        }
     }
 
     private async Task<SsfEventStream> StreamOfAsync(string receiver, string streamId, CancellationToken cancellationToken)
@@ -948,7 +1037,26 @@ public sealed class SsfTransmitter : IAsyncDisposable
             }
             else
             {
-                result = await _pusher.PushAsync(stream.Delivery.EndpointUrl!, stream.Delivery.AuthorizationHeader, entry.Set, cancellationToken).ConfigureAwait(false);
+                string? header = null;
+                bool resolved = true;
+                if (stream.Delivery.AuthorizationHeader is { } reference)
+                {
+                    // asked for right before the push, and for nothing else
+                    try
+                    {
+                        header = await _secrets.ResolveAsync(new SsfSecretContext(Settings.Issuer, stream.Receiver, stream.StreamId), reference, cancellationToken)
+                            .ConfigureAwait(false);
+                    }
+                    catch (Exception ex) when (ex is not OperationCanceledException)
+                    {
+                        _logger.LogWarning("Could not get the header of the pushes of stream {StreamId}: {Reason}", stream.StreamId, ex.GetType().Name);
+                        resolved = false;
+                    }
+                }
+                // a push whose header cannot be had is tried again, and never sent without it
+                result = resolved
+                    ? await _pusher.PushAsync(stream.Delivery.EndpointUrl!, header, entry.Set, cancellationToken).ConfigureAwait(false)
+                    : new SsfPushResult(SsfPushOutcome.Failed, "The Authorization header of the stream could not be had from where it is kept", null);
             }
             now = Now;
             int attempts = entry.Attempts + 1;
