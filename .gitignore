@@ -8,6 +8,11 @@
 
 scratch/
 
+# Claude Code: the settings of one machine and the worktrees of its agents. The rest of .claude/
+# (shared settings, skills, agents) is meant to be committed
+.claude/settings.local.json
+.claude/worktrees/
+
 # User-specific files
 *.rsuser
 *.suo
