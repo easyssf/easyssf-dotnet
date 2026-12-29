@@ -127,7 +127,7 @@ public sealed class DbSsfPollAckStore : ISsfPollAckStore, IDbSsfExpiringStore
     public async ValueTask RecordAsync(string issuer, SsfPendingAck ack, CancellationToken cancellationToken = default)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(issuer);
-        DbSsfSchema.RequireStorableIssuer(issuer, Table);
+        await DbSsfSchema.RequireStorableIssuerAsync(_db, issuer, Table, cancellationToken).ConfigureAwait(false);
         ArgumentNullException.ThrowIfNull(ack);
         DateTimeOffset now = _timeProvider.GetUtcNow();
         await RemoveExpiredAsync(now, cancellationToken).ConfigureAwait(false);
@@ -151,19 +151,19 @@ public sealed class DbSsfPollAckStore : ISsfPollAckStore, IDbSsfExpiringStore
         }
     }
 
-    public ValueTask<IReadOnlyList<SsfPendingAck>> PendingAsync(string issuer, int limit, CancellationToken cancellationToken = default)
+    public async ValueTask<IReadOnlyList<SsfPendingAck>> PendingAsync(string issuer, int limit, CancellationToken cancellationToken = default)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(issuer);
-        DbSsfSchema.RequireStorableIssuer(issuer, Table);
-        return _db.QueryAsync(_select, limit,
+        await DbSsfSchema.RequireStorableIssuerAsync(_db, issuer, Table, cancellationToken).ConfigureAwait(false);
+        return await _db.QueryAsync(_select, limit,
             reader => new SsfPendingAck(reader.GetString(0), reader.IsDBNull(1) ? null : reader.GetString(1), reader.IsDBNull(2) ? null : reader.GetString(2)),
-            [issuer], cancellationToken);
+            [issuer], cancellationToken).ConfigureAwait(false);
     }
 
     public async ValueTask RemoveAsync(string issuer, IEnumerable<string> jtis, CancellationToken cancellationToken = default)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(issuer);
-        DbSsfSchema.RequireStorableIssuer(issuer, Table);
+        await DbSsfSchema.RequireStorableIssuerAsync(_db, issuer, Table, cancellationToken).ConfigureAwait(false);
         ArgumentNullException.ThrowIfNull(jtis);
         List<string> remaining = jtis.ToList();
         for (int from = 0; from < remaining.Count; from += DeleteBatchSize)
@@ -183,7 +183,7 @@ public sealed class DbSsfPollAckStore : ISsfPollAckStore, IDbSsfExpiringStore
     public async ValueTask<int> CountAsync(string issuer, CancellationToken cancellationToken = default)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(issuer);
-        DbSsfSchema.RequireStorableIssuer(issuer, Table);
+        await DbSsfSchema.RequireStorableIssuerAsync(_db, issuer, Table, cancellationToken).ConfigureAwait(false);
         IReadOnlyList<long> count = await _db.QueryAsync(_count, reader => DbSsfJtiDedupStore.Int64(reader, 0), [issuer], cancellationToken)
             .ConfigureAwait(false);
         return (int)count[0];

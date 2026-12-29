@@ -161,17 +161,20 @@ public sealed class DbSsfStoresTests
     public async Task IssuerThatTheColumnCannotKeepIsRefusedWithAMessageThatSaysSo(string database)
     {
         await using Stores stores = await Stores.CreateAsync(database);
-        string longIssuer = "https://idp.example/" + new string('t', 240);
+        // as a poll endpoint with a secret in its query, which the message is not to show
+        string longIssuer = "https://idp.example/poll?token=s3cret&pad=" + new string('t', 240);
         Assert.True(longIssuer.Length > 255);
         ArgumentException ex = await Assert.ThrowsAsync<ArgumentException>(() => stores.DedupStore().ClaimAsync(Set(longIssuer, "jti-1")).AsTask());
         Assert.Contains("255", ex.Message);
         Assert.Contains(DbSsfSchema.ProcessedSetTable(Prefix), ex.Message);
+        Assert.DoesNotContain("s3cret", ex.Message);
+        Assert.DoesNotContain("idp.example", ex.Message);
         DbSsfPollAckStore acks = stores.AckStore();
         ex = await Assert.ThrowsAsync<ArgumentException>(() => acks.RecordAsync(longIssuer, SsfPendingAck.Ack("jti-1")).AsTask());
         Assert.Contains("255", ex.Message);
         Assert.Contains(DbSsfSchema.PollAckTable(Prefix), ex.Message);
-        // not the whole of it, which may be anything
-        Assert.DoesNotContain(new string('t', 100), ex.Message);
+        Assert.DoesNotContain("s3cret", ex.Message);
+        Assert.DoesNotContain("idp.example", ex.Message);
         await Assert.ThrowsAsync<ArgumentException>(() => acks.PendingAsync(longIssuer, 10).AsTask());
         await Assert.ThrowsAsync<ArgumentException>(() => acks.CountAsync(longIssuer).AsTask());
         await Assert.ThrowsAsync<ArgumentException>(() => acks.RemoveAsync(longIssuer, ["jti-1"]).AsTask());
@@ -181,6 +184,33 @@ public sealed class DbSsfStoresTests
         Assert.True((await stores.DedupStore().ClaimAsync(Set(longest, "jti-1"))).IsNew);
         await acks.RecordAsync(longest, SsfPendingAck.Ack("jti-1"));
         Assert.Equal(1, await acks.CountAsync(longest));
+    }
+
+    [Theory]
+    [MemberData(nameof(TestDatabase.All), MemberType = typeof(TestDatabase))]
+    public async Task IssuerOfAsManyCharactersAsTheColumnKeepsIsNotRefusedForACharacterThatIsTwoInDotNet(string database)
+    {
+        await using Stores stores = await Stores.CreateAsync(database);
+        // 255 characters as PostgreSQL, MySQL and MariaDB count them, and 256 for string.Length: a
+        // key outside of the Basic Multilingual Plane; as a poll endpoint with a secret in its query
+        string issuer = "https://idp.example/\U0001F511?token=s3cret&pad=" + new string('t', 216);
+        Assert.Equal(255, issuer.EnumerateRunes().Count());
+        Assert.Equal(256, issuer.Length);
+        DbSsfPollAckStore acks = stores.AckStore();
+        if (database != TestDatabase.Sqlite)
+        {
+            Assert.True((await stores.DedupStore().ClaimAsync(Set(issuer, "jti-1"))).IsNew);
+            await acks.RecordAsync(issuer, SsfPendingAck.Ack("jti-1"));
+            Assert.Single(await acks.PendingAsync(issuer, 10));
+            return;
+        }
+        // any other database is not left to refuse it: its error may quote the value, and with it the secret
+        ArgumentException ex = await Assert.ThrowsAsync<ArgumentException>(() => stores.DedupStore().ClaimAsync(Set(issuer, "jti-1")).AsTask());
+        Assert.Contains("255", ex.Message);
+        Assert.Contains("256 as .NET counts them", ex.Message);
+        Assert.DoesNotContain("s3cret", ex.Message);
+        ex = await Assert.ThrowsAsync<ArgumentException>(() => acks.RecordAsync(issuer, SsfPendingAck.Ack("jti-1")).AsTask());
+        Assert.DoesNotContain("s3cret", ex.Message);
     }
 
     [Theory]

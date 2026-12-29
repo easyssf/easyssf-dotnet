@@ -690,23 +690,50 @@ public static partial class DbSsfSchema
     /// <summary>
     /// Refuses an issuer, or what a poller is known by in its place, that the column
     /// <c>ISSUER</c> cannot keep, and says so: the database would refuse the row with an error that
-    /// names neither the limit nor the issuer, or keep the start of it only, as MySQL does outside
+    /// names neither the limit nor the table, or keep the start of it only, as MySQL does outside
     /// of its strict mode, which would be the issuer of another row.
+    /// <para>
+    /// PostgreSQL, MySQL and MariaDB count a character outside of the Basic Multilingual Plane as
+    /// one for a <c>VARCHAR</c>, which a .NET string has as two: an issuer of
+    /// <see cref="MaxIdentifierLength"/> characters with such a character is kept by them and not
+    /// refused. Any other database is taken to count as .NET does, and is asked which it is only
+    /// for an issuer between the two counts.
+    /// </para>
+    /// <para>
+    /// The message does not quote the issuer: for a poller it may be its poll endpoint, a URL that
+    /// may hold a secret in its query, and the message is logged and kept as the last error of the
+    /// poller. That is why an issuer is not left to a database to refuse either, whose error may
+    /// quote the value.
+    /// </para>
     /// </summary>
+    /// <param name="db">says which database it is</param>
     /// <param name="issuer">the issuer of a transmitter, or the name or poll endpoint a poller keeps its acknowledgements under</param>
     /// <param name="table">the table it is to be kept in</param>
+    /// <param name="cancellationToken">cancels the call</param>
     /// <returns>the issuer</returns>
-    /// <exception cref="ArgumentException">if it has more than <see cref="MaxIdentifierLength"/> characters</exception>
-    public static string RequireStorableIssuer(string issuer, string table)
+    /// <exception cref="ArgumentException">if it has more than <see cref="MaxIdentifierLength"/> characters as the database counts them</exception>
+    public static async ValueTask<string> RequireStorableIssuerAsync(ISsfDbOperations db, string issuer, string table, CancellationToken cancellationToken = default)
     {
+        ArgumentNullException.ThrowIfNull(db);
         ArgumentNullException.ThrowIfNull(issuer);
-        if (issuer.Length > MaxIdentifierLength)
+        if (issuer.Length <= MaxIdentifierLength)
         {
-            throw new ArgumentException($"The issuer {SsfUnicode.Storable(issuer[..64])}... has {issuer.Length} characters, and the table {table} keeps"
-                + $" {MaxIdentifierLength}: a transmitter with such an issuer, or a poller that is known by such a poll endpoint, cannot use the"
-                + " database stores of the receiver", nameof(issuer));
+            return issuer;
         }
-        return issuer;
+        int characters = issuer.EnumerateRunes().Count();
+        if (characters <= MaxIdentifierLength)
+        {
+            string? database = await db.DatabaseProductNameAsync(cancellationToken).ConfigureAwait(false);
+            if (database is not null && (database.Equals("PostgreSQL", StringComparison.OrdinalIgnoreCase)
+                    || database.Equals("MySQL", StringComparison.OrdinalIgnoreCase) || database.Equals("MariaDB", StringComparison.OrdinalIgnoreCase)))
+            {
+                return issuer;
+            }
+        }
+        throw new ArgumentException($"An issuer of {characters} characters"
+            + ((characters != issuer.Length) ? $", {issuer.Length} as .NET counts them," : "")
+            + $" cannot be kept in the table {table}, which keeps {MaxIdentifierLength}: a transmitter with such an issuer, or a poller that is known"
+            + " by such a poll endpoint, cannot use the database stores of the receiver", nameof(issuer));
     }
 
     private static string ValidPrefix(string tablePrefix)

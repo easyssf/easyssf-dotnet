@@ -271,7 +271,11 @@ prereleases follow the Java development line (`0.7.0-alpha.N` alongside `0.7.0-S
 - The database stores for processed SETs and for poll acknowledgements keep the issuer, or the
   poll endpoint a poller is known by, in a column of 255 characters. A longer one was refused by
   the database with an error that names neither the limit nor the issuer, or cut where a database
-  is not strict. The stores say it themselves now (`DbSsfSchema.RequireStorableIssuer`).
+  is not strict. The stores say it themselves now (`DbSsfSchema.RequireStorableIssuerAsync`), with
+  a message that names the table and the lengths and quotes nothing: for a poller the issuer may
+  be its poll endpoint, with a secret in its query. Characters are counted as the database counts
+  them, so an issuer of 255 characters with one outside of the Basic Multilingual Plane is kept on
+  PostgreSQL, MySQL and MariaDB.
 - `DbSsfKeys.OfText` gave two texts that differ only in a surrogate without its pair, and the text
   with a question mark in that place, one key. Such a surrogate is now written as the three bytes
   its number would have, which no text that is Unicode has, as easyssf for Java writes it. Keys of
