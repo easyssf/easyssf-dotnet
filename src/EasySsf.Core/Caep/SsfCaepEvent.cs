@@ -18,7 +18,7 @@ namespace EasySsf.Core.Caep;
 /// handler: CAEP does not prescribe a subject format.
 /// </para>
 /// </summary>
-public sealed record SsfCaepEvent
+public sealed record SsfCaepEvent : ISsfEvent
 {
     /// <param name="eventType">the event type URI</param>
     /// <param name="kind">the kind of event, <see cref="SsfCaepEventKind.Other"/> for a CAEP event type this version does not know</param>

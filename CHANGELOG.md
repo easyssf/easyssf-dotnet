@@ -56,6 +56,16 @@ prereleases follow the Java development line (`0.7.0-alpha.N` alongside `0.7.0-S
   A key of `EventMaxAge` that is no event type or family fails the start. Unlike a Spring
   property, a configuration key cannot hold a URI: an event type without an alias gets one with
   `EventAliases`, and a namespace is given a limit in code.
+- `ISsfEvent` in `EasySsf.Core` is what the events of all families have in common: type and
+  payload, with `Alias()` and `Initiator()`, the `initiating_entity` of an event as
+  `SsfInitiatingEntity`; `SsfCaepEvent.InitiatingEntity` still returns the text, also one CAEP
+  does not define. `SsfCaepEvent`, `SsfRiscEvent` and `SsfScimEvent` implement it, and there are
+  two new ones: `SsfStreamEvent` (`EasySsf.Core.Stream`) for the verification and the stream
+  updated event, and `SsfGenericEvent` for event types easyssf has no model of.
+- `SsfEventContext.Events` gives the events of a SET as the types of their families, and
+  `EventsOf<SsfCaepEvent>()` those of one; `SsfEventHandler.ForEvents<T>(handler)` makes a handler
+  that is called for each event of a type, `SsfReceiverBuilder.AddHandlerForEvents<T>` registers
+  one. The handlers of the receiver for CAEP, RISC and SCIM events read their events as before.
 - `TestTransmitter.SignSet(string)` signs the claims of a SET given as JSON text as they are, for a
   SET no JSON writer produces, and `TestTransmitter.Sign(key, algorithm, type, string)` does so
   with any key and algorithm.

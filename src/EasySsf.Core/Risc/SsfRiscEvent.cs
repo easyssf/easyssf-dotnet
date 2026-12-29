@@ -18,7 +18,7 @@ namespace EasySsf.Core.Risc;
 /// handler.
 /// </para>
 /// </summary>
-public sealed record SsfRiscEvent
+public sealed record SsfRiscEvent : ISsfEvent
 {
     /// <param name="eventType">the event type URI</param>
     /// <param name="kind">the kind of event, <see cref="SsfRiscEventKind.Other"/> for a RISC event type this version does not know</param>

@@ -28,6 +28,46 @@ public static class SsfEventHandler
         return new DelegateHandler(handler, SsfEventTypes.Resolve(aliasOrUri));
     }
 
+    /// <summary>
+    /// A handler for the events of one type, which is called once for each such event of a SET
+    /// and not at all for a SET without one:
+    /// <code>
+    /// SsfEventHandler.ForEvents&lt;SsfCaepEvent&gt;((caepEvent, context, cancellationToken) =&gt; ...);
+    /// </code>
+    /// What <see cref="ISsfEventHandler"/> says about handling at least once holds here as well:
+    /// a handler that throws has the SET delivered again, with all its events.
+    /// </summary>
+    /// <typeparam name="T">
+    /// the type of the events: a family, an event type of the application's own that implements
+    /// <see cref="ISsfEvent"/>, or <see cref="SsfGenericEvent"/> for the event types that have no
+    /// model
+    /// </typeparam>
+    /// <param name="handler">handles each of them, with the SET it came in: its subject, issuer and <c>jti</c></param>
+    /// <seealso cref="SsfEventContext.EventsOf{T}"/>
+    public static ISsfEventHandler ForEvents<T>(Func<T, SsfEventContext, CancellationToken, Task> handler)
+        where T : ISsfEvent
+    {
+        ArgumentNullException.ThrowIfNull(handler);
+        return new TypedHandler<T>(handler);
+    }
+
+    private sealed class TypedHandler<T>(Func<T, SsfEventContext, CancellationToken, Task> handler) : ISsfEventHandler
+        where T : ISsfEvent
+    {
+        public async Task HandleAsync(SsfEventContext eventContext, CancellationToken cancellationToken = default)
+        {
+            foreach (T ssfEvent in eventContext.EventsOf<T>())
+            {
+                await handler(ssfEvent, eventContext, cancellationToken).ConfigureAwait(false);
+            }
+        }
+
+        public override string ToString()
+        {
+            return "SsfEventHandler.ForEvents<" + typeof(T).Name + ">";
+        }
+    }
+
     private sealed class DelegateHandler(Func<SsfEventContext, CancellationToken, Task> handler, string? eventType)
         : ISsfEventHandler
     {

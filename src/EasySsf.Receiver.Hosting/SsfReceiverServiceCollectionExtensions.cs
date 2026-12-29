@@ -388,6 +388,21 @@ public sealed class SsfReceiverBuilder
     }
 
     /// <summary>
+    /// Adds a handler for the events of one type, called once for each such event of a SET:
+    /// a family such as <c>SsfCaepEvent</c>, or <see cref="SsfGenericEvent"/> for the event types
+    /// that have no model.
+    /// </summary>
+    /// <typeparam name="TEvent">the type of the events</typeparam>
+    /// <param name="handler">handles each event, with the SET it came in</param>
+    /// <seealso cref="SsfEventHandler.ForEvents"/>
+    public SsfReceiverBuilder AddHandlerForEvents<TEvent>(Func<TEvent, SsfEventContext, CancellationToken, Task> handler)
+        where TEvent : ISsfEvent
+    {
+        Services.AddSingleton(SsfEventHandler.ForEvents(handler));
+        return this;
+    }
+
+    /// <summary>
     /// Replaces a store the receiver registered by default, the in-memory <see cref="ISsfJtiDedupStore"/>
     /// or <see cref="ISsfTokenRevocationStore"/>, and adds a store it did not register, such as the
     /// <see cref="ISsfPollAckStore"/>. A store the application registered itself is kept, so an

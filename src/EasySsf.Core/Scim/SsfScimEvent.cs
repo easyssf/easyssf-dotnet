@@ -15,7 +15,7 @@ namespace EasySsf.Core.Scim;
 /// same resource, so they share the <see cref="Subject"/>.
 /// </para>
 /// </summary>
-public sealed record SsfScimEvent
+public sealed record SsfScimEvent : ISsfEvent
 {
     /// <param name="eventType">the event type URI</param>
     /// <param name="operation">what the event reports</param>

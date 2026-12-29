@@ -40,7 +40,13 @@ public sealed class SsfReceiverServiceCollectionExtensionsTests : IDisposable
     public async Task AssemblesTheDefaultTransmitterAndHandlesPushedSets()
     {
         ServiceCollection services = new();
+        List<string> typed = [];
         services.AddReceiver(ReceiverServices.Settings(_keycloak, ("EasySsf:Receiver:Push:ExpectedAuthHeader", "Bearer push-secret")), _keycloak)
+            .AddHandlerForEvents<EasySsf.Core.Caep.SsfCaepEvent>((caepEvent, _, _) =>
+            {
+                typed.Add(caepEvent.Kind.ToString());
+                return Task.CompletedTask;
+            })
             .AddEventHandler("CaepSessionRevoked", (context, _) =>
             {
                 _handled.Add(context.SubjectFor("CaepSessionRevoked").OpaqueId!);
@@ -65,6 +71,7 @@ public sealed class SsfReceiverServiceCollectionExtensionsTests : IDisposable
         Assert.Equal(202, (await pushHandler.HandleAsync("Bearer push-secret", Encoding.UTF8.GetBytes(set))).Status);
         Assert.Equal(401, (await pushHandler.HandleAsync("Bearer wrong", Encoding.UTF8.GetBytes(set))).Status);
         Assert.Equal(["session-1"], _handled);
+        Assert.Equal(["SessionRevoked"], typed);
     }
 
     [Fact]

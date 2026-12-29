@@ -105,4 +105,54 @@ public class SsfEventContextTests
         return new SsfEventContext(new SsfEventToken("jti-1", "https://idp.example", IssuedAt, null, payloads, subject, null,
             SsfJson.EmptyObject));
     }
+
+    [Fact]
+    public void EventsOfASetAreGivenAsTheTypesOfTheirFamilies()
+    {
+        string vendorType = "https://schemas.example.org/event-type/widget-replaced";
+        SsfEventContext context = Contexts.Of(new JsonObject
+        {
+            [SsfEventTypes.CaepSessionRevoked] = new JsonObject { ["initiating_entity"] = "admin" },
+            [SsfEventTypes.RiscAccountDisabled] = new JsonObject { ["reason"] = "hijacking" },
+            [SsfEventTypes.SsfStreamVerification] = new JsonObject { ["state"] = "abc" },
+            [vendorType] = new JsonObject { ["widget"] = "w-1" },
+        }, null);
+
+        Assert.Equal([SsfEventTypes.CaepSessionRevoked, SsfEventTypes.RiscAccountDisabled, SsfEventTypes.SsfStreamVerification, vendorType],
+            context.Events.Select(e => e.EventType));
+        Assert.IsType<EasySsf.Core.Caep.SsfCaepEvent>(context.Events[0]);
+        Assert.IsType<EasySsf.Core.Risc.SsfRiscEvent>(context.Events[1]);
+        Assert.IsType<EasySsf.Core.Stream.SsfStreamEvent>(context.Events[2]);
+        // an event type without a model is still an event
+        Assert.IsType<SsfGenericEvent>(context.Events[3]);
+        Assert.Equal("w-1", context.Events[3].Payload.GetProperty("widget").GetString());
+
+        Assert.Equal("admin", Assert.Single(context.EventsOf<EasySsf.Core.Caep.SsfCaepEvent>()).InitiatingEntity);
+        Assert.Equal("abc", Assert.Single(context.EventsOf<EasySsf.Core.Stream.SsfStreamEvent>()).State);
+        Assert.Single(context.EventsOf<SsfGenericEvent>());
+        Assert.Equal(4, context.EventsOf<ISsfEvent>().Count);
+        Assert.Empty(Contexts.Of(new JsonObject { [vendorType] = new JsonObject() }, null).EventsOf<EasySsf.Core.Caep.SsfCaepEvent>());
+    }
+
+    [Fact]
+    public async Task TypedHandlerIsCalledForEveryEventOfItsTypeAndForNoOther()
+    {
+        List<string> handled = [];
+        ISsfEventHandler caep = SsfEventHandler.ForEvents<EasySsf.Core.Caep.SsfCaepEvent>((caepEvent, eventContext, _) =>
+        {
+            handled.Add(caepEvent.Alias() + " of " + eventContext.EventToken.Jti);
+            return Task.CompletedTask;
+        });
+
+        await caep.HandleAsync(Contexts.Of(new JsonObject { [SsfEventTypes.RiscAccountDisabled] = new JsonObject() }, null));
+        Assert.Empty(handled);
+
+        await caep.HandleAsync(Contexts.Of(new JsonObject
+        {
+            [SsfEventTypes.CaepSessionRevoked] = new JsonObject(),
+            [SsfEventTypes.CaepCredentialChange] = new JsonObject(),
+            [SsfEventTypes.RiscAccountDisabled] = new JsonObject(),
+        }, null));
+        Assert.Equal(["CaepSessionRevoked of jti-1", "CaepCredentialChange of jti-1"], handled);
+    }
 }

@@ -1,6 +1,10 @@
 using System.Text.Json;
 
+using EasySsf.Core.Caep;
 using EasySsf.Core.Event;
+using EasySsf.Core.Risc;
+using EasySsf.Core.Scim;
+using EasySsf.Core.Stream;
 using EasySsf.Core.Support;
 
 namespace EasySsf.Receiver.Event;
@@ -14,6 +18,8 @@ public sealed class SsfEventContext
     private SsfSubject? _subject;
 
     private IReadOnlyCollection<string>? _eventTypes;
+
+    private IReadOnlyList<ISsfEvent>? _events;
 
     /// <param name="eventToken">the verified SET</param>
     /// <param name="subjectIssuers">
@@ -65,6 +71,51 @@ public sealed class SsfEventContext
     /// The event type URIs contained in the SET.
     /// </summary>
     public IReadOnlyCollection<string> EventTypes => _eventTypes ??= EventToken.Events.Keys.ToList().AsReadOnly();
+
+    /// <summary>
+    /// The events of the SET as the types of their families, in the order of its <c>events</c>
+    /// claim: <see cref="SsfCaepEvent"/>, <see cref="SsfRiscEvent"/>, <see cref="SsfScimEvent"/>,
+    /// <see cref="SsfStreamEvent"/> for the events about the stream, and
+    /// <see cref="SsfGenericEvent"/> for an event type no family has.
+    /// </summary>
+    public IReadOnlyList<ISsfEvent> Events => _events ??= EventToken.Events.Select(e => Typed(e.Key, e.Value)).ToArray();
+
+    /// <summary>
+    /// The events of the SET that are of a type: <c>EventsOf&lt;SsfCaepEvent&gt;()</c> for the
+    /// CAEP events.
+    /// </summary>
+    /// <typeparam name="T">the type of the events, a family or <see cref="ISsfEvent"/> for all</typeparam>
+    /// <returns>the events of that type in the order of the SET, empty if there is none</returns>
+    public IReadOnlyList<T> EventsOf<T>()
+        where T : ISsfEvent
+    {
+        return Events.OfType<T>().ToArray();
+    }
+
+    /// <summary>
+    /// An event of the SET as the type of its family, or as a generic event if no family has its
+    /// type.
+    /// </summary>
+    private ISsfEvent Typed(string eventType, JsonElement payload)
+    {
+        if (SsfCaepEventKinds.Of(eventType) is { } caep)
+        {
+            return new SsfCaepEvent(eventType, caep, payload);
+        }
+        if (SsfRiscEventKinds.Of(eventType) is { } risc)
+        {
+            return new SsfRiscEvent(eventType, risc, payload);
+        }
+        if (SsfScimOperations.Of(eventType) is { } scim)
+        {
+            return new SsfScimEvent(eventType, scim, SsfScimSubject.From(Subject), payload);
+        }
+        if (SsfStreamEvent.IsStreamEvent(eventType))
+        {
+            return new SsfStreamEvent(eventType, payload);
+        }
+        return new SsfGenericEvent(eventType, payload);
+    }
 
     /// <summary>
     /// Whether the SET contains an event of the given type.
