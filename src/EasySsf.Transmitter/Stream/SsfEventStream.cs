@@ -194,15 +194,27 @@ public sealed class InMemorySsfStreamStore : ISsfStreamStore
         ArgumentNullException.ThrowIfNull(subject);
         lock (_lock)
         {
-            if (_removed.GetValueOrDefault(streamId)?.Any(removed => StandsFor(removed, subject)) == true)
+            if (_removed.GetValueOrDefault(streamId)?.Any(removed => SsfSubjectMatching.StandsFor(removed, subject)) == true)
             {
                 return ValueTask.FromResult(false);
             }
-            return ValueTask.FromResult(allByDefault || _added.GetValueOrDefault(streamId)?.Any(added => StandsFor(added, subject)) == true);
+            return ValueTask.FromResult(allByDefault || _added.GetValueOrDefault(streamId)?.Any(added => SsfSubjectMatching.StandsFor(added, subject)) == true);
         }
     }
+}
 
-    internal static bool StandsFor(SsfSubject registered, SsfSubject ofEvent)
+/// <summary>
+/// Which subject a receiver registered stands for the subject of an event, for a store of streams.
+/// </summary>
+public static class SsfSubjectMatching
+{
+    /// <summary>
+    /// Whether a subject a receiver registered stands for the subject of an event: the two are the
+    /// same identifier, or every member of a registered complex subject is the same as that member
+    /// of the event's subject, or a simple identifier that is registered is the <c>user</c> of a
+    /// complex subject.
+    /// </summary>
+    public static bool StandsFor(SsfSubject registered, SsfSubject ofEvent)
     {
         if (registered.Equals(ofEvent))
         {

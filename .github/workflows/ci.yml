@@ -196,8 +196,11 @@ jobs:
           key: nuget-${{ runner.os }}-${{ hashFiles('**/*.csproj', '**/Directory.Build.props', '**/Directory.Packages.props') }}
           restore-keys: nuget-${{ runner.os }}-
 
-      - name: Test the stores on PostgreSQL
+      - name: Test the stores of the receiver on PostgreSQL, MySQL and MariaDB
         run: dotnet test tests/EasySsf.Receiver.Data.Tests --configuration Release --logger trx --results-directory TestResults
+
+      - name: Test the stores of the transmitter on PostgreSQL, MySQL and MariaDB
+        run: dotnet test tests/EasySsf.Transmitter.Data.Tests --configuration Release --logger trx --results-directory TestResults
 
       - name: Upload test results
         if: always()

@@ -1,0 +1,24 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <PropertyGroup>
+    <Description>EXPERIMENTAL, a proof of concept: the stores of the minimal SSF transmitter of EasySsf.Transmitter on ADO.NET, in plain SQL on the tables of the Java library: streams, their subjects and the outbox.</Description>
+    <!-- built and tested with the solution, not published, as EasySsf.Transmitter -->
+    <IsPackable>false</IsPackable>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <ProjectReference Include="..\EasySsf.Transmitter\EasySsf.Transmitter.csproj" />
+    <!-- for ISsfDbOperations, the migrator and the keys of rows, which the Java library has in its
+         core for both sides; here they are where they were released -->
+    <ProjectReference Include="..\EasySsf.Receiver.Data\EasySsf.Receiver.Data.csproj" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <!-- the SQL of the tables, the same scripts as in easyssf-transmitter-jdbc of the Java library -->
+    <EmbeddedResource Include="schema.sql" LogicalName="schema.sql" />
+    <EmbeddedResource Include="schema-oracle.sql" LogicalName="schema-oracle.sql" />
+    <EmbeddedResource Include="schema-sqlserver.sql" LogicalName="schema-sqlserver.sql" />
+    <EmbeddedResource Include="migration\*.sql" LogicalName="migration/%(Filename)%(Extension)" />
+  </ItemGroup>
+
+</Project>

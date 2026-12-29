@@ -1,0 +1,415 @@
+using System.Text.Json.Nodes;
+using System.Transactions;
+
+using EasySsf.Core.Caep;
+using EasySsf.Core.Event;
+using EasySsf.Core.Stream;
+using EasySsf.Core.Support;
+using EasySsf.Receiver.Data;
+using EasySsf.Receiver.Data.Tests;
+using EasySsf.Transmitter.Delivery;
+using EasySsf.Transmitter.Outbox;
+using EasySsf.Transmitter.Set;
+using EasySsf.Transmitter.Stream;
+
+namespace EasySsf.Transmitter.Data.Tests;
+
+/// <summary>
+/// The stores of the transmitter on a database: SQLite always, PostgreSQL, MySQL and MariaDB with
+/// <c>EASYSSF_DATABASE_TESTS</c>.
+/// </summary>
+public sealed class DbSsfTransmitterStoresTests
+{
+    private const string Issuer = "https://tx.example/tenants/acme";
+
+    private static readonly DateTimeOffset T0 = DateTimeOffset.FromUnixTimeMilliseconds(1_800_000_000_000);
+
+    private static readonly SsfSubject Alice = SsfSubject.ForIssSub("https://idp.example", "alice");
+
+    public static TheoryData<string> Databases => TestDatabase.All;
+
+    private static async Task<TestDatabase> OpenAsync(string kind)
+    {
+        TestDatabase database = await TestDatabase.OpenAsync(kind);
+        await DbSsfTransmitterSchema.MigrateAsync(database.Db);
+        return database;
+    }
+
+    private static SsfOutboxEntry Entry(string streamId, string jti, bool pushed = true, SsfOutboxStatus status = SsfOutboxStatus.Pending,
+            string eventType = SsfEventTypes.CaepSessionRevoked, DateTimeOffset? at = null, long generation = 0)
+    {
+        DateTimeOffset when = at ?? T0;
+        return new SsfOutboxEntry(streamId, jti, "header.claims.signature-of-" + jti, eventType, eventType == SsfEventTypes.SsfStreamUpdated, generation,
+            status, 0, when, null, when, null, pushed);
+    }
+
+    private sealed class Clock : TimeProvider
+    {
+        public DateTimeOffset Now { get; set; } = T0;
+
+        public override DateTimeOffset GetUtcNow()
+        {
+            return Now;
+        }
+    }
+
+    // ---- the schema
+
+    [Theory]
+    [MemberData(nameof(Databases))]
+    public async Task SchemaIsCreatedOnceAndNotedAsTheTransmitters(string kind)
+    {
+        await using TestDatabase database = await TestDatabase.OpenAsync(kind);
+        // an installation that may not change its tables is told that they are not there
+        Assert.Contains("EASYSSF_SCHEMA_VERSION", await DbSsfTransmitterSchema.MismatchAsync(database.Db));
+        Assert.Equal([1, 2], (await DbSsfTransmitterSchema.MigrateAsync(database.Db)).Select(migration => migration.Version));
+        Assert.Empty(await DbSsfTransmitterSchema.MigrateAsync(database.Db));
+        Assert.Null(await DbSsfTransmitterSchema.MismatchAsync(database.Db));
+        Assert.Equal(["transmitter", "transmitter"], await database.QueryAsync(
+            "SELECT COMPONENT FROM EASYSSF_SCHEMA_VERSION ORDER BY VERSION", reader => reader.GetString(0)));
+        // the generation of a stream came with version 2
+        Assert.Equal(0, await database.CountAsync("EASYSSF_STREAM WHERE GENERATION IS NOT NULL"));
+        // a receiver in the same database keeps its versions next to them
+        await DbSsfSchema.MigrateAsync(database.Db, DbSsfSchema.DefaultTablePrefix);
+        Assert.Empty(await DbSsfTransmitterSchema.MigrateAsync(database.Db));
+        Assert.Contains("receiver", await database.QueryAsync("SELECT COMPONENT FROM EASYSSF_SCHEMA_VERSION", reader => reader.GetString(0)));
+    }
+
+    [Fact]
+    public void ScriptsAreTheOnesOfTheJavaLibraryAndLeadToTheSchema()
+    {
+        string schema = DbSsfTransmitterSchema.SchemaSql;
+        Assert.Contains("CREATE TABLE EASYSSF_OUTBOX", schema);
+        Assert.Contains("GENERATION", schema);
+        IReadOnlyList<DbSsfVersionedMigration> migrations = DbSsfTransmitterSchema.Migrations("TX_", null);
+        Assert.Equal(2, migrations.Count);
+        Assert.All(migrations.SelectMany(migration => migration.Statements), statement => Assert.DoesNotContain("EASYSSF_", statement));
+        Assert.Contains(migrations[1].Statements, statement => statement.Contains("TX_STREAM ADD GENERATION", StringComparison.Ordinal));
+        Assert.NotNull(DbSsfTransmitterSchema.Resource("schema-oracle.sql"));
+        Assert.Throws<ArgumentException>(() => DbSsfTransmitterSchema.Migrations("DROP TABLE x; --", null));
+    }
+
+    // ---- the outbox
+
+    [Theory]
+    [MemberData(nameof(Databases))]
+    public async Task SetOfAStreamIsQueuedOnceAndIsNoneOfAnotherTransmitter(string kind)
+    {
+        await using TestDatabase database = await OpenAsync(kind);
+        DbSsfOutboxStore outbox = new(database.Db, Issuer);
+        DbSsfOutboxStore other = new(database.Db, "https://tx.example/tenants/other");
+        Assert.True(await outbox.AddAsync(Entry("stream-1", "jti-1")));
+        Assert.False(await outbox.AddAsync(Entry("stream-1", "jti-1")));
+        Assert.True(await outbox.ContainsAsync("stream-1", "jti-1"));
+        // a jti is unique for its stream, and a stream for its transmitter
+        Assert.True(await outbox.AddAsync(Entry("stream-2", "jti-1")));
+        Assert.False(await other.ContainsAsync("stream-1", "jti-1"));
+        Assert.True(await other.AddAsync(Entry("stream-1", "jti-1")));
+        // and identifiers are compared exactly, whatever the collation
+        Assert.False(await outbox.ContainsAsync("stream-1", "JTI-1"));
+        Assert.True(await outbox.AddAsync(Entry("stream-1", "JTI-1")));
+        Assert.Equal(3, (await outbox.ListAsync()).Count);
+        Assert.Single(await other.ListAsync());
+        Assert.Empty(await other.WaitingAsync("stream-2", int.MaxValue));
+        await other.DiscardAsync("stream-1", true);
+        Assert.Equal(3, (await outbox.ListAsync()).Count);
+    }
+
+    [Theory]
+    [MemberData(nameof(Databases))]
+    public async Task SetThatIsDueIsHandedToOneNodeAtATime(string kind)
+    {
+        await using TestDatabase database = await OpenAsync(kind);
+        Clock clock = new();
+        DbSsfOutboxStore node1 = new(database.Db, Issuer, timeProvider: clock) { ClaimLease = TimeSpan.FromMinutes(1) };
+        DbSsfOutboxStore node2 = new(database.Db, Issuer, timeProvider: clock) { ClaimLease = TimeSpan.FromMinutes(1) };
+        await node1.AddAsync(Entry("stream-1", "due"));
+        await node1.AddAsync(Entry("stream-1", "later", at: T0.AddMinutes(10)));
+        await node1.AddAsync(Entry("stream-1", "polled", pushed: false));
+        await node1.AddAsync(Entry("stream-1", "held", status: SsfOutboxStatus.Held));
+
+        // not what is due later, waits for a poll or is held
+        SsfOutboxEntry claimed = Assert.Single(await node1.DueAsync(T0, 10));
+        Assert.Equal("due", claimed.Jti);
+        Assert.True(claimed.Pushed);
+        // the other node, and the same one, find it taken
+        Assert.Empty(await node2.DueAsync(T0, 10));
+        Assert.Empty(await node1.DueAsync(T0, 10));
+        // a node that died leaves it to the others once its lease is over
+        clock.Now = T0.AddSeconds(61);
+        Assert.Single(await node2.DueAsync(T0, 10));
+        // what became of it is written back, and it is nobody's any more
+        await node2.UpdateAsync(claimed with { Attempts = 1, NextAttemptAt = T0.AddMinutes(2), LastError = "The receiver answered with status 503" });
+        Assert.Empty(await node1.DueAsync(T0.AddMinutes(1), 10));
+        SsfOutboxEntry again = Assert.Single(await node1.DueAsync(T0.AddMinutes(2), 10));
+        Assert.Equal(1, again.Attempts);
+        Assert.Equal("The receiver answered with status 503", again.LastError);
+        // what was claimed and not written back is the claimer's until its lease is over
+        Assert.Equal(["later"], (await node2.DueAsync(T0.AddMinutes(20), 10)).Select(entry => entry.Jti));
+    }
+
+    [Theory]
+    [MemberData(nameof(Databases))]
+    public async Task WhatWaitsForAStreamIsHeldReleasedRetargetedAndDroppedButForTheEventsAboutTheStream(string kind)
+    {
+        await using TestDatabase database = await OpenAsync(kind);
+        DbSsfOutboxStore outbox = new(database.Db, Issuer);
+        await outbox.AddAsync(Entry("stream-1", "a", at: T0, generation: 3));
+        await outbox.AddAsync(Entry("stream-1", "b", at: T0.AddMilliseconds(1)));
+        await outbox.AddAsync(Entry("stream-1", "updated", eventType: SsfEventTypes.SsfStreamUpdated, at: T0.AddMilliseconds(2)));
+        await outbox.AddAsync(Entry("stream-2", "other", at: T0));
+        // in the order they were queued, with what was kept with them
+        IReadOnlyList<SsfOutboxEntry> waiting = await outbox.WaitingAsync("stream-1", int.MaxValue);
+        Assert.Equal(["a", "b", "updated"], waiting.Select(entry => entry.Jti));
+        Assert.Equal(3, waiting[0].Generation);
+        Assert.True(waiting[2].AboutStream);
+        Assert.False(waiting[0].AboutStream);
+        Assert.Equal("header.claims.signature-of-a", waiting[0].Set);
+        Assert.Equal(T0, waiting[0].CreatedAt);
+        Assert.Equal(["a", "b"], (await outbox.WaitingAsync("stream-1", 2)).Select(entry => entry.Jti));
+
+        await outbox.HoldAsync("stream-1");
+        Assert.Equal([SsfOutboxStatus.Held, SsfOutboxStatus.Held, SsfOutboxStatus.Pending], (await outbox.WaitingAsync("stream-1", int.MaxValue)).Select(e => e.Status));
+        Assert.Equal(SsfOutboxStatus.Pending, Assert.Single(await outbox.WaitingAsync("stream-2", int.MaxValue)).Status);
+        await outbox.ReleaseAsync("stream-1");
+        Assert.All(await outbox.WaitingAsync("stream-1", int.MaxValue), entry => Assert.Equal(SsfOutboxStatus.Pending, entry.Status));
+
+        await outbox.RetargetAsync("stream-1", false);
+        Assert.All(await outbox.WaitingAsync("stream-1", int.MaxValue), entry => Assert.False(entry.Pushed));
+        Assert.Equal(["other"], (await outbox.DueAsync(T0.AddMinutes(1), 10)).Select(entry => entry.Jti));
+
+        // delivered and dead are kept as long as they are, a dropped stream keeps the event about it
+        await outbox.UpdateAsync(waiting[0] with { Status = SsfOutboxStatus.Delivered, SettledAt = T0.AddMinutes(1) });
+        await outbox.DiscardAsync("stream-1", false);
+        Assert.Equal(["a", "updated", "other"], (await outbox.ListAsync()).Select(entry => entry.Jti).OrderBy(jti => jti == "other").ThenBy(jti => jti));
+        await outbox.PurgeAsync(T0.AddMinutes(1), T0);
+        Assert.Contains(await outbox.ListAsync(), entry => entry.Jti == "a");
+        await outbox.PurgeAsync(T0.AddMinutes(2), T0);
+        Assert.DoesNotContain(await outbox.ListAsync(), entry => entry.Jti == "a");
+        await outbox.RemoveAsync("stream-2", "other");
+        await outbox.DiscardAsync("stream-1", true);
+        Assert.Empty(await outbox.ListAsync());
+    }
+
+    [Theory]
+    [MemberData(nameof(Databases))]
+    public async Task ErrorACollumnCannotKeepIsMadeToFit(string kind)
+    {
+        await using TestDatabase database = await OpenAsync(kind);
+        DbSsfOutboxStore outbox = new(database.Db, Issuer);
+        await outbox.AddAsync(Entry("stream-1", "a"));
+        SsfOutboxEntry entry = Assert.Single(await outbox.WaitingAsync("stream-1", int.MaxValue));
+        // longer than the column, with what PostgreSQL keeps in no text column, and a pair at the cut
+        string error = "nul \0 " + new string('x', 2041) + "\U0001F600 and more";
+        await outbox.UpdateAsync(entry with { Status = SsfOutboxStatus.Dead, LastError = error, SettledAt = T0 });
+        string kept = Assert.Single(await outbox.ListAsync()).LastError!;
+        Assert.Equal(2047, kept.Length);
+        Assert.StartsWith("nul � xxx", kept);
+        Assert.True(SsfUnicode.IsWellFormed(kept));
+    }
+
+    // ---- the streams
+
+    [Theory]
+    [MemberData(nameof(Databases))]
+    public async Task StreamIsReadBackAsItWasStored(string kind)
+    {
+        await using TestDatabase database = await OpenAsync(kind);
+        DbSsfStreamStore streams = new(database.Db, Issuer);
+        DbSsfStreamStore other = new(database.Db, "https://tx.example/tenants/other");
+        SsfStreamRequest request = SsfStreamRequest.CreateBuilder()
+            .Delivery(SsfStreamDelivery.Push(new Uri("https://receiver.example/ssf/push")).WithAuthorizationHeader("Bearer push-secret")
+                .WithProperty("https://vendor.example/batch", SsfJson.Parse("10")))
+            .EventsRequested("CaepSessionRevoked")
+            .Description("Tëst \U0001F600")
+            .Property("https://vendor.example/priority", SsfJson.Parse("\"high\""))
+            .Property("https://vendor.example/nothing", SsfJson.Parse("null"))
+            .Build();
+        SsfEventStream stream = new("stream-1", "receiver", request, [SsfEventTypes.CaepSessionRevoked], SsfStreamState.Paused, "maintenance", 2,
+            DateTimeOffset.FromUnixTimeSeconds(1_800_000_000), DateTimeOffset.FromUnixTimeSeconds(1_800_000_060), "client-1");
+        await streams.SaveAsync(stream);
+        await streams.SaveAsync(stream with { StreamId = "stream-2", Receiver = "Receiver", Request = SsfStreamRequest.Poll([], null), Reason = null, ClientId = null });
+
+        SsfEventStream read = (await streams.FindAsync("stream-1"))!;
+        Assert.Equal(stream, read with { EventsDelivered = stream.EventsDelivered });
+        Assert.Equal(stream.EventsDelivered, read.EventsDelivered);
+        // with the header of the push, the additional properties, and null as null
+        Assert.Equal("Bearer push-secret", read.Delivery.AuthorizationHeader);
+        Assert.Equal(request, read.Request);
+        Assert.Equal(System.Text.Json.JsonValueKind.Null, read.Request.AdditionalProperties["https://vendor.example/nothing"].ValueKind);
+        Assert.Equal(10, read.Delivery.AdditionalProperties["https://vendor.example/batch"].GetInt32());
+
+        Assert.Null(await streams.FindAsync("stream-3"));
+        Assert.Null(await streams.FindAsync("STREAM-1"));
+        Assert.Null(await other.FindAsync("stream-1"));
+        Assert.Equal(["stream-1", "stream-2"], (await streams.ListAsync()).Select(one => one.StreamId));
+        // a receiver name is compared exactly
+        Assert.Equal(["stream-1"], (await streams.ListAsync("receiver")).Select(one => one.StreamId));
+        Assert.Equal(["stream-2"], (await streams.ListAsync("Receiver")).Select(one => one.StreamId));
+        Assert.Empty(await other.ListAsync());
+
+        // stored again, it is changed, not doubled
+        await streams.SaveAsync(read with { Status = SsfStreamState.Enabled, Reason = null, Generation = 3 });
+        SsfEventStream changed = (await streams.FindAsync("stream-1"))!;
+        Assert.Equal((SsfStreamState.Enabled, (string?)null, 3L), (changed.Status, changed.Reason, changed.Generation));
+        Assert.Equal(2, (await streams.ListAsync()).Count);
+        Assert.True(await streams.DeleteAsync("stream-1"));
+        Assert.False(await streams.DeleteAsync("stream-1"));
+        Assert.Null(await streams.FindAsync("stream-1"));
+    }
+
+    [Theory]
+    [MemberData(nameof(Databases))]
+    public async Task SubjectsOfAStreamAreFollowedAndLeftOut(string kind)
+    {
+        await using TestDatabase database = await OpenAsync(kind);
+        DbSsfStreamStore streams = new(database.Db, Issuer);
+        SsfSubject bob = SsfSubject.ForIssSub("https://idp.example", "bob");
+        // nothing said: all subjects, or none
+        Assert.True(await streams.HasSubjectAsync("stream-1", Alice, true));
+        Assert.False(await streams.HasSubjectAsync("stream-1", Alice, false));
+        await streams.AddSubjectAsync("stream-1", Alice);
+        await streams.AddSubjectAsync("stream-1", Alice);
+        Assert.True(await streams.HasSubjectAsync("stream-1", Alice, false));
+        Assert.False(await streams.HasSubjectAsync("stream-1", bob, false));
+        Assert.False(await streams.HasSubjectAsync("stream-2", Alice, false));
+        // however the members of the identifier were ordered when it was sent
+        Assert.True(await streams.HasSubjectAsync("stream-1", SsfSubject.From(SsfJson.Parse("{\"sub\":\"alice\",\"iss\":\"https://idp.example\",\"format\":\"iss_sub\"}")), false));
+        // a stream that follows a user is told of an event about a session of that user
+        Assert.True(await streams.HasSubjectAsync("stream-1",
+            SsfSubject.ForUserAndSession(SsfSubjectIdentifiers.IssSub("https://idp.example", "alice"), SsfSubjectIdentifiers.Opaque("s-1")), false));
+        // subjects are compared exactly
+        Assert.False(await streams.HasSubjectAsync("stream-1", SsfSubject.ForIssSub("https://idp.example", "ALICE"), false));
+
+        await streams.RemoveSubjectAsync("stream-1", Alice);
+        Assert.False(await streams.HasSubjectAsync("stream-1", Alice, false));
+        Assert.False(await streams.HasSubjectAsync("stream-1", Alice, true));
+        Assert.True(await streams.HasSubjectAsync("stream-1", bob, true));
+        await streams.AddSubjectAsync("stream-1", Alice);
+        Assert.True(await streams.HasSubjectAsync("stream-1", Alice, true));
+        // gone with the stream
+        await streams.DeleteAsync("stream-1");
+        Assert.False(await streams.HasSubjectAsync("stream-1", Alice, false));
+        Assert.Equal(0, await database.CountAsync("EASYSSF_STREAM_SUBJECT"));
+    }
+
+    // ---- a transmitter on the stores
+
+    private static SsfTransmitter Transmitter(TestDatabase database, SsfSetSigner signer, ISsfSetPusher? pusher = null)
+    {
+        return new SsfTransmitter(new SsfTransmitterSettings(Issuer) { EventsSupported = ["CaepSessionRevoked"] }, signer, new SsfTransmitterParts
+        {
+            StreamStore = new DbSsfStreamStore(database.Db, Issuer),
+            OutboxStore = new DbSsfOutboxStore(database.Db, Issuer),
+            Pusher = pusher,
+        });
+    }
+
+    [Theory]
+    [MemberData(nameof(Databases))]
+    public async Task TransmitterSurvivesARestartAndASecondNodeSharesItsStreams(string kind)
+    {
+        await using TestDatabase database = await OpenAsync(kind);
+        using SsfSetSigner signer = SsfSetSigner.Generate();
+        string streamId;
+        string first;
+        await using (SsfTransmitter transmitter = Transmitter(database, signer))
+        {
+            streamId = (await transmitter.CreateStreamAsync("receiver", SsfJson.Parse("{}"))).StreamId!;
+            // a stream that was disabled and enabled again: its generation is kept
+            await transmitter.UpdateStatusAsync("receiver", SsfJson.Parse("{\"stream_id\":\"" + streamId + "\",\"status\":\"disabled\"}"));
+            await transmitter.UpdateStatusAsync("receiver", SsfJson.Parse("{\"stream_id\":\"" + streamId + "\",\"status\":\"enabled\"}"));
+            Assert.Equal(1, await transmitter.PublishAsync(SsfCaepEvent.Of("CaepSessionRevoked", null)!, Alice, new SsfPublication(IdempotencyKey: "logout-1")));
+            first = Assert.Single(await transmitter.Outbox.ListAsync()).Jti;
+        }
+        // another process, the same database
+        await using SsfTransmitter restarted = Transmitter(database, signer);
+        await using SsfTransmitter secondNode = Transmitter(database, signer);
+        Assert.Equal(streamId, Assert.Single(await restarted.GetStreamsAsync("receiver")).StreamId);
+        // the SET of before the restart is not queued again under its key, by either node
+        Assert.Equal(0, await secondNode.PublishAsync(SsfCaepEvent.Of("CaepSessionRevoked", null)!, Alice, new SsfPublication(IdempotencyKey: "logout-1")));
+        // a SET a publisher queued for the stream as it was before it was disabled is dropped, also after a restart
+        await restarted.Outbox.AddAsync(new SsfOutboxEntry(streamId, "late", "a.b.c", SsfEventTypes.CaepSessionRevoked, false, 0,
+            SsfOutboxStatus.Pending, 0, DateTimeOffset.UtcNow, null, DateTimeOffset.UtcNow, null));
+        JsonObject polled = await secondNode.PollAsync("receiver", streamId, SsfJson.Parse("{}"));
+        Assert.Equal([first], polled["sets"]!.AsObject().Select(set => set.Key));
+        // acknowledged at one node, settled for the other
+        await restarted.PollAsync("receiver", streamId, SsfJson.Parse("{\"ack\":[\"" + first + "\"]}"));
+        Assert.Empty((await secondNode.PollAsync("receiver", streamId, SsfJson.Parse("{}")))["sets"]!.AsObject());
+        Assert.Equal(SsfOutboxStatus.Delivered, Assert.Single(await secondNode.Outbox.ListAsync()).Status);
+    }
+
+    [Theory]
+    [MemberData(nameof(Databases))]
+    public async Task TwoNodesPushASetOnce(string kind)
+    {
+        await using TestDatabase database = await OpenAsync(kind);
+        using SsfSetSigner signer = SsfSetSigner.Generate();
+        CountingPusher pusher = new();
+        await using SsfTransmitter node1 = Transmitter(database, signer, pusher);
+        await using SsfTransmitter node2 = Transmitter(database, signer, pusher);
+        await node1.CreateStreamAsync("receiver", SsfJson.Parse("{\"delivery\":{\"method\":\"urn:ietf:rfc:8935\",\"endpoint_url\":\"https://receiver.example/push\"}}"));
+        for (int i = 0; i < 20; i++)
+        {
+            await ((i % 2 == 0) ? node1 : node2).PublishAsync(SsfCaepEvent.Of("CaepSessionRevoked", null)!, Alice);
+        }
+        int[] delivered = await Task.WhenAll(Task.Run(() => node1.DeliverDueAsync()), Task.Run(() => node2.DeliverDueAsync()),
+            Task.Run(() => node1.DeliverDueAsync()), Task.Run(() => node2.DeliverDueAsync()));
+        await node1.DeliverDueAsync();
+        Assert.Equal(20, pusher.Sets.Count);
+        Assert.Equal(20, pusher.Sets.Distinct().Count());
+        Assert.True(delivered.Sum() <= 20);
+        Assert.All(await node1.Outbox.ListAsync(), entry => Assert.Equal(SsfOutboxStatus.Delivered, entry.Status));
+    }
+
+    /// <summary>
+    /// The outbox as a transactional outbox: with a provider that enlists its connections in a
+    /// <see cref="TransactionScope"/>, a SET is queued with the transaction of the application.
+    /// Microsoft.Data.Sqlite does not enlist, so this runs on the other databases.
+    /// </summary>
+    [Theory]
+    [MemberData(nameof(Databases))]
+    public async Task SetPublishedInATransactionOfTheApplicationIsQueuedWithIt(string kind)
+    {
+        if (kind == TestDatabase.Sqlite)
+        {
+            return;
+        }
+        await using TestDatabase database = await OpenAsync(kind);
+        using SsfSetSigner signer = SsfSetSigner.Generate();
+        CountingPusher pusher = new();
+        await using SsfTransmitter transmitter = Transmitter(database, signer, pusher);
+        await transmitter.CreateStreamAsync("receiver", SsfJson.Parse("{\"delivery\":{\"method\":\"urn:ietf:rfc:8935\",\"endpoint_url\":\"https://receiver.example/push\"}}"));
+        using (TransactionScope rolledBack = new(TransactionScopeAsyncFlowOption.Enabled))
+        {
+            Assert.Equal(1, await transmitter.PublishAsync(SsfCaepEvent.Of("CaepSessionRevoked", null)!, Alice));
+        }
+        Assert.Empty(await transmitter.Outbox.ListAsync());
+        using (TransactionScope committed = new(TransactionScopeAsyncFlowOption.Enabled))
+        {
+            Assert.Equal(1, await transmitter.PublishAsync(SsfCaepEvent.Of("CaepSessionRevoked", null)!, Alice));
+            // another connection does not see it before the commit
+            using (TransactionScope outside = new(TransactionScopeOption.Suppress, TransactionScopeAsyncFlowOption.Enabled))
+            {
+                Assert.Empty(await transmitter.Outbox.ListAsync());
+            }
+            Assert.Empty(pusher.Sets);
+            committed.Complete();
+        }
+        Assert.Single(await transmitter.Outbox.ListAsync());
+        await transmitter.DeliverDueAsync();
+        Assert.Single(pusher.Sets);
+    }
+
+    private sealed class CountingPusher : ISsfSetPusher
+    {
+        public System.Collections.Concurrent.ConcurrentBag<string> Sets { get; } = [];
+
+        public async Task<SsfPushResult> PushAsync(Uri endpoint, string? authorizationHeader, string set, CancellationToken cancellationToken = default)
+        {
+            Sets.Add(set);
+            await Task.Yield();
+            return new SsfPushResult(SsfPushOutcome.Delivered, null, null);
+        }
+    }
+}

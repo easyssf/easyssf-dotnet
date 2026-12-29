@@ -237,11 +237,66 @@ puts right what waits against the streams as they are.
   query or a fragment, is refused before any URL is made of it (RFC 8414, section 2), and metadata
   of another issuer is not taken (section 3.3).
 
+## On a database
+
+[`EasySsf.Transmitter.Data`](../EasySsf.Transmitter.Data), not published either, has the stores on
+ADO.NET, in plain SQL over the `ISsfDbOperations` of `EasySsf.Receiver.Data`: with them a
+transmitter survives a restart, several nodes share its streams and deliver from one outbox, and an
+event is queued in the transaction of what caused it.
+
+```csharp
+ISsfDbOperations db = new DataSourceSsfDbOperations(dataSource);
+await DbSsfTransmitterSchema.MigrateAsync(db);      // creates or updates the tables, or run the scripts with a migration tool
+
+SsfTransmitter transmitter = new(settings, signer, new SsfTransmitterParts
+{
+    StreamStore = new DbSsfStreamStore(db, settings.Issuer),
+    OutboxStore = new DbSsfOutboxStore(db, settings.Issuer),
+    Pusher = new HttpSsfSetPusher(httpClient),
+});
+```
+
+In an ASP.NET Core application the two stores are registered as `ISsfStreamStore` and
+`ISsfOutboxStore` before `AddSsfTransmitter()`.
+
+| Store | Table | Holds |
+|---|---|---|
+| `DbSsfOutboxStore` | `EASYSSF_OUTBOX` | The SETs that wait for delivery and what became of them |
+| `DbSsfStreamStore` | `EASYSSF_STREAM` | The streams: request and configuration as JSON, status, receiver, times, generation |
+| | `EASYSSF_STREAM_SUBJECT` | A row for every subject a stream follows or leaves out |
+
+The tables are those of `easyssf-transmitter-jdbc` of the Java library, from the same scripts:
+`schema.sql` for a database that is new, and numbered migrations (`V1__baseline`,
+`V2__stream_generation`) that `DbSsfTransmitterSchema.MigrateAsync` applies and notes in
+`EASYSSF_SCHEMA_VERSION` as the component `transmitter`, next to the versions of a receiver in the
+same database. `MismatchAsync` says whether the tables are where the release needs them without
+changing anything. The rows are not promised to be read by the Java transmitter: what is kept as
+JSON in them is this library's. `EASYSSF_LOCK` and `EASYSSF_RECEIVER` are created and not used.
+Everything that is looked up is looked up by a column ending in `_KEY`, a SHA-256, so identifiers
+are compared exactly under every collation. Tested on SQLite, PostgreSQL, MySQL and MariaDB.
+
+- **Several transmitters** share the tables: every row has its issuer, and a store is made for one.
+- **Several nodes.** `DbSsfOutboxStore.DueAsync` hands a SET to one node at a time: a node claims
+  the rows it was handed for `ClaimLease`, five minutes, and writes back what became of them. A
+  node that dies with a claim leaves the SET to the others once the lease is over, so a SET may be
+  pushed twice; a receiver knows it by its `jti`. Changes of one stream from two nodes at the same
+  moment are not put in order across nodes: what the generation and the look through the outbox
+  put right is put right, the lock table of the Java library is not used.
+- **A transactional outbox.** With a provider that enlists its connections in a
+  `TransactionScope` (Npgsql, MySqlConnector), an event published inside the scope is queued with
+  the transaction of the application: no other connection sees the SET before the commit, a
+  rollback takes it away, and it is pushed right after the commit. Microsoft.Data.Sqlite does not
+  enlist. An application with a transaction of its own kind gives the store an `ISsfDbOperations`
+  that is bound to it and calls `transmitter.WakeUp()` once it has committed.
+- **The header of a push** a receiver asked for is kept with the request of its stream, as it was
+  sent: who can read the table can read that secret.
+- Whether a stream has a subject is decided from the subjects of that stream, read for every
+  stream and event; the Java library asks from the subject, which scales further.
+
 ## Limits
 
-Compared with the transmitter of easyssf for Java, this first version leaves out: a database store
-for streams and the outbox (the interfaces `ISsfStreamStore` and `ISsfOutboxStore` are there),
-several nodes, several transmitters behind one set of endpoints, the legacy SSE profile, long
+Compared with the transmitter of easyssf for Java, this version leaves out: a lock for
+changes of streams across nodes, several transmitters behind one set of endpoints, the legacy SSE profile, long
 polling, a
 registration of receivers with what each may have, inactivity timeouts, rotation of the signing key
 beyond `SsfSetSigner.Retiring`, metrics and tracing. It has not
