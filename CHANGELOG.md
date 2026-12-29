@@ -24,6 +24,16 @@ prereleases follow the Java development line (`0.7.0-alpha.N` alongside `0.7.0-S
   members of an error and the error codes (RFC 8935, section 2.4). `SsfSetVerificationException`
   has `AuthenticationFailed` and `AccessDenied` besides the four codes it had; the constants that
   existed stay and have the same values.
+- `SsfEventFamily` (`Ssf`, `Caep`, `Risc`, `Scim`, `Wise`) with `SsfEventFamilies.Namespace`, `Of`
+  and `Named`, and on `SsfEventTypes` `FamilyOf(aliasOrUri)`, `EventTypes(family)` and
+  `EventTypes()`, the event types a stream can deliver, in the order of their specifications.
+  `Wise` is the family of the event types of the Workload Identity Shared Events profile,
+  `https://schemas.openid.net/secevent/wise/event-type/`. The profile is a draft: there are no
+  constants and no aliases for its event types yet, an application registers the ones it uses with
+  `SsfEventTypes.RegisterAlias` or `EasySsf:Receiver:EventAliases`.
+- `SsfEventTypes.ResolveName` finds the event type a configuration names: a URI, an alias, or an
+  alias in another case if exactly one alias is written that way, as an environment variable has
+  it, and `null` for a name that is no event type.
 - `TestTransmitter.SignSet(string)` signs the claims of a SET given as JSON text as they are, for a
   SET no JSON writer produces, and `TestTransmitter.Sign(key, algorithm, type, string)` does so
   with any key and algorithm.

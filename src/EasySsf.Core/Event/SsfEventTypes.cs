@@ -6,7 +6,8 @@ namespace EasySsf.Core.Event;
 /// <summary>
 /// Event type URIs defined by OpenID SSF, CAEP and RISC, and by SCIM Events (RFC 9967), together
 /// with short aliases (for example <c>CaepSessionRevoked</c>) that can be used wherever an event
-/// type is expected.
+/// type is expected. <see cref="SsfEventFamily"/> names the specifications; the event types of
+/// the WISE draft have a family and no constants yet.
 /// </summary>
 public static class SsfEventTypes
 {
@@ -143,6 +144,8 @@ public static class SsfEventTypes
 
     private static readonly Lock RegistrationLock = new();
 
+    private static readonly List<string> BuiltIn = [];
+
     static SsfEventTypes()
     {
         Register("SsfStreamVerification", SsfStreamVerification);
@@ -187,6 +190,7 @@ public static class SsfEventTypes
     {
         UriByAlias[alias] = uri;
         AliasByUri[uri] = alias;
+        BuiltIn.Add(uri);
     }
 
     /// <summary>
@@ -249,13 +253,49 @@ public static class SsfEventTypes
     }
 
     /// <summary>
+    /// The specification an event type is of, by its namespace.
+    /// </summary>
+    /// <param name="aliasOrUri">an event type, as alias or URI</param>
+    /// <returns>
+    /// the family, <see langword="null"/> for an event type of none of them, a vendor specific one
+    /// for example
+    /// </returns>
+    public static SsfEventFamily? FamilyOf(string? aliasOrUri)
+    {
+        return (aliasOrUri is not null) ? SsfEventFamilies.Of(Resolve(aliasOrUri)) : null;
+    }
+
+    /// <summary>
+    /// The event types of a specification that easyssf has a constant for.
+    /// </summary>
+    /// <param name="family">the specification</param>
+    /// <returns>the event type URIs, in the order of the specification</returns>
+    public static IReadOnlyList<string> EventTypes(SsfEventFamily family)
+    {
+        string prefix = family.Namespace();
+        return BuiltIn.Where(eventType => eventType.StartsWith(prefix, StringComparison.Ordinal)).ToArray();
+    }
+
+    /// <summary>
+    /// The event types a stream can deliver: those of CAEP, RISC and SCIM Events that easyssf has
+    /// a constant for. The events about a stream itself (<see cref="SsfEventFamily.Ssf"/>) are not
+    /// among them, as nobody asks for them, and neither is what <see cref="RegisterAlias"/> added:
+    /// an application that offers event types of its own names them.
+    /// </summary>
+    /// <returns>the event type URIs, family by family in the order of their specifications</returns>
+    public static IReadOnlyList<string> EventTypes()
+    {
+        return BuiltIn.Where(eventType => !eventType.StartsWith(Ssf, StringComparison.Ordinal)).ToArray();
+    }
+
+    /// <summary>
     /// Whether the event type is in the CAEP namespace
     /// (<c>https://schemas.openid.net/secevent/caep/event-type/</c>), one of the events of CAEP 1.0
     /// or a later one.
     /// </summary>
     public static bool IsCaepEvent(string? aliasOrUri)
     {
-        return aliasOrUri is not null && Resolve(aliasOrUri).StartsWith(Caep, StringComparison.Ordinal);
+        return FamilyOf(aliasOrUri) == SsfEventFamily.Caep;
     }
 
     /// <summary>
@@ -265,7 +305,67 @@ public static class SsfEventTypes
     /// </summary>
     public static bool IsRiscEvent(string? aliasOrUri)
     {
-        return aliasOrUri is not null && Resolve(aliasOrUri).StartsWith(Risc, StringComparison.Ordinal);
+        return FamilyOf(aliasOrUri) == SsfEventFamily.Risc;
+    }
+
+    /// <summary>
+    /// The event type a configuration names: its URI, its alias, or its alias in another case than
+    /// it is written in, if only one alias is written that way. A configuration does not always
+    /// keep the case of a name: the environment variable <c>..._CAEPSESSIONREVOKED</c> is the key
+    /// <c>CAEPSESSIONREVOKED</c>. Unlike <see cref="Resolve"/> this tells when a name is no event
+    /// type, so that a setting for nothing is noticed.
+    /// </summary>
+    /// <param name="name">an event type as a configuration has it</param>
+    /// <returns>
+    /// the event type URI; <see langword="null"/> for a name that is neither an absolute URI (RFC
+    /// 8417, section 2.2 has event types as URIs) nor an alias
+    /// </returns>
+    public static string? ResolveName(string? name)
+    {
+        if (name is null)
+        {
+            return null;
+        }
+        string resolved = Resolve(name);
+        if (IsAbsoluteUri(resolved))
+        {
+            return resolved;
+        }
+        string? found = null;
+        foreach ((string alias, string uri) in UriByAlias)
+        {
+            if (alias.Equals(name, StringComparison.OrdinalIgnoreCase))
+            {
+                if (found is not null && found != uri)
+                {
+                    return null;
+                }
+                found = uri;
+            }
+        }
+        return found;
+    }
+
+    /// <summary>
+    /// Whether the text is a URI with a scheme (RFC 3986, section 3.1). Not left to
+    /// <see cref="Uri"/>, which takes a path such as <c>/tmp</c> for an absolute URI on Unix.
+    /// </summary>
+    private static bool IsAbsoluteUri(string eventType)
+    {
+        int colon = eventType.IndexOf(':');
+        if (colon < 1 || !char.IsAsciiLetter(eventType[0]))
+        {
+            return false;
+        }
+        for (int i = 1; i < colon; i++)
+        {
+            char c = eventType[i];
+            if (!char.IsAsciiLetterOrDigit(c) && c != '+' && c != '-' && c != '.')
+            {
+                return false;
+            }
+        }
+        return Uri.IsWellFormedUriString(eventType, UriKind.Absolute);
     }
 
     /// <summary>
