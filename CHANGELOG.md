@@ -140,6 +140,7 @@ prereleases follow the Java development line (`0.7.0-alpha.N` alongside `0.7.0-S
 
 ### Changed
 
+- The Keycloak of the examples is 26.8.4 (was 26.8.1).
 - The examples are in `examples-receiver/` (was `examples/`), so that examples of a transmitter
   can stand next to them. The projects, their ports and the name of the compose project of the
   Keycloak, `easyssf-dotnet-examples`, are unchanged.
