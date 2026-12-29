@@ -139,15 +139,15 @@ public class SsfStreamRequestTests
             .Delivery(SsfStreamDelivery.Push(PushEndpoint).WithProperty("https://vendor.example/batch", J("10")))
             .Property("https://vendor.example/priority", J("\"high\""))
             .Property("https://vendor.example/options", new JsonObject { ["retries"] = 3, ["regions"] = new JsonArray("eu", "us") })
+            // SSF gives JSON null no meaning: a property that is null is one that is not there
             .Property("https://vendor.example/nothing", J("null"))
             .Build();
         Assert.Equal("{\"delivery\":{\"method\":\"urn:ietf:rfc:8935\",\"endpoint_url\":\"https://receiver.example/ssf/push\",\"https://vendor.example/batch\":10},"
-            + "\"https://vendor.example/priority\":\"high\",\"https://vendor.example/options\":{\"retries\":3,\"regions\":[\"eu\",\"us\"]},"
-            + "\"https://vendor.example/nothing\":null}", request.ToJsonObject().ToJsonString(
+            + "\"https://vendor.example/priority\":\"high\",\"https://vendor.example/options\":{\"retries\":3,\"regions\":[\"eu\",\"us\"]}}", request.ToJsonObject().ToJsonString(
                 new JsonSerializerOptions { Encoder = System.Text.Encodings.Web.JavaScriptEncoder.UnsafeRelaxedJsonEscaping }));
         // taken out again
-        Assert.Empty(request.WithProperty("https://vendor.example/priority", null).WithProperty("https://vendor.example/options", null)
-            .WithProperty("https://vendor.example/nothing", null).AdditionalProperties);
+        Assert.Empty(request.WithProperty("https://vendor.example/priority", null).WithProperty("https://vendor.example/options", J("null"))
+            .AdditionalProperties);
         // what a peer sent is read without them
         Assert.Empty(SsfStreamRequest.Parse(SsfJson.ToElement(request.ToJsonObject())).AdditionalProperties);
         Assert.Empty(SsfStreamRequest.From(SsfJson.ToElement(request.ToJsonObject())).Delivery!.AdditionalProperties);
@@ -242,15 +242,26 @@ public class SsfStreamRequestTests
     }
 
     [Fact]
-    public void AMissingMemberDiffersFromAnExplicitJsonNull()
+    public void APropertyThatIsNullIsOneThatIsNotThere()
     {
+        // of a stream and of a delivery alike, however it is made
+        SsfStreamDelivery delivery = new(SsfDeliveryMethods.PollUri, null, null, [KeyValuePair.Create("option", J("null")), KeyValuePair.Create("batch", J("10"))]);
+        Assert.Equal(["batch"], delivery.AdditionalProperties.Keys);
+        Assert.Empty(SsfStreamDelivery.Poll().WithProperty("option", J("null")).AdditionalProperties);
+        Assert.Empty(delivery.WithProperty("batch", J("null")).AdditionalProperties);
         SsfStreamRequest request = SsfStreamRequest.CreateBuilder()
             .Delivery(SsfStreamDelivery.Poll().WithProperty("option", J("null")))
             .Property("https://vendor.example/nothing", J("null"))
+            .Property("https://vendor.example/also-nothing", (System.Text.Json.Nodes.JsonNode?)null)
             .Build();
-        Assert.True(new SsfStreamConfiguration(SsfJson.ToElement(request.ToJsonObject())).Satisfies(request));
-        Assert.False(new SsfStreamConfiguration(J("{\"delivery\":{\"method\":\"urn:ietf:rfc:8936\"},\"https://vendor.example/nothing\":null}")).Satisfies(request));
-        Assert.False(new SsfStreamConfiguration(J("{\"delivery\":{\"method\":\"urn:ietf:rfc:8936\",\"option\":null}}")).Satisfies(request));
+        Assert.Empty(request.AdditionalProperties);
+        Assert.Equal("{\"delivery\":{\"method\":\"urn:ietf:rfc:8936\"}}", request.ToJsonObject().ToJsonString());
+        // so a stream that has no such member satisfies the request
+        Assert.True(new SsfStreamConfiguration(J("{\"delivery\":{\"method\":\"urn:ietf:rfc:8936\"}}")).Satisfies(request));
+        // and a member the transmitter returns as null is not the value that is asked for
+        SsfStreamRequest asked = SsfStreamRequest.CreateBuilder().Property("https://vendor.example/priority", J("\"high\"")).Build();
+        Assert.False(new SsfStreamConfiguration(J("{\"https://vendor.example/priority\":null}")).Satisfies(asked));
+        Assert.False(new SsfStreamConfiguration(J("{}")).Satisfies(asked));
     }
 
     [Fact]

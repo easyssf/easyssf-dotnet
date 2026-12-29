@@ -1,5 +1,7 @@
 using System.Text.RegularExpressions;
 
+using EasySsf.Core.Support;
+
 namespace EasySsf.Receiver.Data;
 
 /// <summary>
@@ -558,10 +560,10 @@ public static partial class DbSsfSchema
         string tail = "-\uD83D\uDD11-" + Guid.NewGuid();
         string probe = "easyssf-prob\u00e9" + tail;
         // the second differs in the case of letters of ASCII only, which is all some collations
-        // ignore (NOCASE of SQLite)
+        // ignore (NOCASE of SQLite), the third in the case of the accented letter only
         string[] others =
         [
-            probe.ToUpperInvariant(), "EASYSSF-PROB\u00e9" + tail, "easyssf-probe" + tail, "easyssf-probe\u0301" + tail, probe + " ",
+            probe.ToUpperInvariant(), "EASYSSF-PROB\u00e9" + tail, "easyssf-prob\u00c9" + tail, "easyssf-probe" + tail, "easyssf-probe\u0301" + tail, probe + " ",
             "easyssf-\u200Bprob\u00e9" + tail,
         ];
         await InsertProbeAsync(db, table, probe, cancellationToken).ConfigureAwait(false);
@@ -681,6 +683,33 @@ public static partial class DbSsfSchema
         {
             return false;
         }
+    }
+
+    /// <summary>
+    /// The most characters the columns <c>ISSUER</c>, <c>JTI</c> and <c>ID</c> keep.
+    /// </summary>
+    public const int MaxIdentifierLength = 255;
+
+    /// <summary>
+    /// Refuses an issuer, or what a poller is known by in its place, that the column
+    /// <c>ISSUER</c> cannot keep, and says so: the database would refuse the row with an error that
+    /// names neither the limit nor the issuer, or keep the start of it only, as MySQL does outside
+    /// of its strict mode, which would be the issuer of another row.
+    /// </summary>
+    /// <param name="issuer">the issuer of a transmitter, or the name or poll endpoint a poller keeps its acknowledgements under</param>
+    /// <param name="table">the table it is to be kept in</param>
+    /// <returns>the issuer</returns>
+    /// <exception cref="ArgumentException">if it has more than <see cref="MaxIdentifierLength"/> characters</exception>
+    public static string RequireStorableIssuer(string issuer, string table)
+    {
+        ArgumentNullException.ThrowIfNull(issuer);
+        if (issuer.Length > MaxIdentifierLength)
+        {
+            throw new ArgumentException($"The issuer {SsfUnicode.Storable(issuer[..64])}... has {issuer.Length} characters, and the table {table} keeps"
+                + $" {MaxIdentifierLength}: a transmitter with such an issuer, or a poller that is known by such a poll endpoint, cannot use the"
+                + " database stores of the receiver", nameof(issuer));
+        }
+        return issuer;
     }
 
     private static string ValidPrefix(string tablePrefix)

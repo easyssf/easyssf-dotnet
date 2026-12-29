@@ -141,6 +141,8 @@ public sealed class DbSsfJtiDedupStore : ISsfJtiDedupStore, IDbSsfExpiringStore
     public async ValueTask<SsfJtiClaim> ClaimAsync(SsfEventToken eventToken, CancellationToken cancellationToken = default)
     {
         ArgumentNullException.ThrowIfNull(eventToken);
+        // where every SET begins: said here, and not by the database
+        DbSsfSchema.RequireStorableIssuer(eventToken.Iss, Table);
         DateTimeOffset now = _timeProvider.GetUtcNow();
         await RemoveExpiredAsync(now, cancellationToken).ConfigureAwait(false);
         long token = now.ToUnixTimeMilliseconds();
@@ -178,6 +180,8 @@ public sealed class DbSsfJtiDedupStore : ISsfJtiDedupStore, IDbSsfExpiringStore
     public async ValueTask ProcessedAsync(SsfEventToken eventToken, SsfJtiClaim claim, CancellationToken cancellationToken = default)
     {
         ArgumentNullException.ThrowIfNull(eventToken);
+        // where every SET begins: said here, and not by the database
+        DbSsfSchema.RequireStorableIssuer(eventToken.Iss, Table);
         ArgumentNullException.ThrowIfNull(claim);
         long now = _timeProvider.GetUtcNow().ToUnixTimeMilliseconds();
         int updated = await _db.UpdateAsync(_markProcessed, [now, eventToken.Iss, eventToken.Jti, claim.Token], cancellationToken).ConfigureAwait(false);
@@ -200,6 +204,8 @@ public sealed class DbSsfJtiDedupStore : ISsfJtiDedupStore, IDbSsfExpiringStore
     public async ValueTask ForgetAsync(SsfEventToken eventToken, SsfJtiClaim claim, CancellationToken cancellationToken = default)
     {
         ArgumentNullException.ThrowIfNull(eventToken);
+        // where every SET begins: said here, and not by the database
+        DbSsfSchema.RequireStorableIssuer(eventToken.Iss, Table);
         ArgumentNullException.ThrowIfNull(claim);
         await _db.UpdateAsync(_delete, [eventToken.Iss, eventToken.Jti, claim.Token], cancellationToken).ConfigureAwait(false);
     }
@@ -207,6 +213,8 @@ public sealed class DbSsfJtiDedupStore : ISsfJtiDedupStore, IDbSsfExpiringStore
     public async ValueTask<SsfJtiClaim?> RenewAsync(SsfEventToken eventToken, SsfJtiClaim claim, CancellationToken cancellationToken = default)
     {
         ArgumentNullException.ThrowIfNull(eventToken);
+        // where every SET begins: said here, and not by the database
+        DbSsfSchema.RequireStorableIssuer(eventToken.Iss, Table);
         ArgumentNullException.ThrowIfNull(claim);
         // the new STATE_CHANGED_AT is the token of the renewed claim: later than the old one even
         // within the same millisecond, so that the row is seen as changed

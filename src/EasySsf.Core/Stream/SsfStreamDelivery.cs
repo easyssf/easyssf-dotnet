@@ -20,7 +20,11 @@ public sealed record SsfStreamDelivery
     /// <param name="method">the identifier of the delivery method, see <see cref="SsfDeliveryMethods"/></param>
     /// <param name="endpointUrl">the push endpoint of the receiver or the poll endpoint of the transmitter, may be <see langword="null"/></param>
     /// <param name="authorizationHeader">the <c>Authorization</c> header the transmitter sends with a push, may be <see langword="null"/></param>
-    /// <param name="additionalProperties">the members the specification does not define, none if <see langword="null"/></param>
+    /// <param name="additionalProperties">
+    /// the members the specification does not define, none if <see langword="null"/>. A member whose
+    /// value is JSON <c>null</c> is left out: the specification gives it no meaning, and
+    /// <see cref="WithProperty"/> takes a member out with it
+    /// </param>
     public SsfStreamDelivery(string method, Uri? endpointUrl, string? authorizationHeader,
             IEnumerable<KeyValuePair<string, JsonElement>>? additionalProperties = null)
     {
@@ -40,7 +44,10 @@ public sealed record SsfStreamDelivery
             {
                 throw new ArgumentException($"'{name}' is no additional property of a delivery", nameof(additionalProperties));
             }
-            members[name] = value.Clone();
+            if (value.ValueKind is not (JsonValueKind.Null or JsonValueKind.Undefined))
+            {
+                members[name] = value.Clone();
+            }
         }
         AdditionalProperties = new ReadOnlyDictionary<string, JsonElement>(members);
     }
@@ -178,14 +185,12 @@ public sealed record SsfStreamDelivery
     /// transmitter offers for itself.
     /// </summary>
     /// <param name="name">the name of the member, none of <c>method</c>, <c>endpoint_url</c> and <c>authorization_header</c></param>
-    /// <param name="value">
-    /// its value, which may be JSON <c>null</c>; <see langword="null"/> to take the member out
-    /// </param>
+    /// <param name="value">its value; <see langword="null"/> or JSON <c>null</c> to take the member out</param>
     public SsfStreamDelivery WithProperty(string name, JsonElement? value)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(name);
         OrderedDictionary<string, JsonElement> members = new(AdditionalProperties, StringComparer.Ordinal);
-        if (value is { } member)
+        if (value is { ValueKind: not (JsonValueKind.Null or JsonValueKind.Undefined) } member)
         {
             members[name] = member;
         }

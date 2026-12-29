@@ -32,9 +32,16 @@ public sealed class DbSsfKeysTests
     }
 
     [Fact]
-    public void TextThatIsNotUnicodeHasTheKeyTheJavaLibraryGivesIt()
+    public void TextsThatDifferInASurrogateWithoutItsPairHaveTwoKeys()
     {
-        // Java encodes a surrogate without its pair as '?'
-        Assert.Equal(DbSsfKeys.OfText("a?b"), DbSsfKeys.OfText("a\uD800b"));
+        // an encoder writes one replacement for each of them
+        string[] keys = [DbSsfKeys.OfText("a\uD800"), DbSsfKeys.OfText("a\uD801"), DbSsfKeys.OfText("a?"), DbSsfKeys.OfText("a\uDC00"), DbSsfKeys.OfText("a\uFFFD")];
+        Assert.Equal(keys.Length, keys.Distinct().Count());
+        Assert.NotEqual(DbSsfKeys.Of("a?"), DbSsfKeys.Of("a\uD800"));
+        // as the Java library writes it: the three bytes its number would have in UTF-8
+        Assert.Equal(Convert.ToHexStringLower(System.Security.Cryptography.SHA256.HashData([(byte)'a', 0xED, 0xA0, 0x80])), DbSsfKeys.OfText("a\uD800"));
+        // text that is Unicode has the key it had, a pair of surrogates among it
+        Assert.Equal(Convert.ToHexStringLower(System.Security.Cryptography.SHA256.HashData(System.Text.Encoding.UTF8.GetBytes("a\U0001F511"))),
+            DbSsfKeys.OfText("a\uD83D\uDD11"));
     }
 }

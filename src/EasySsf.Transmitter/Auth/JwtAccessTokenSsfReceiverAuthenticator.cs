@@ -93,6 +93,45 @@ public sealed class JwtAccessTokenSsfReceiverAuthenticator : AccessTokenSsfRecei
     }
 
     /// <summary>
+    /// Checks that an issuer is one whose metadata has a place: RFC 8414, section 2 has the issuer
+    /// of an authorization server as a URL with a host and without a query or a fragment.
+    /// <c>https:/login.example/realm</c>, with one slash, has no host, and the locations made of it
+    /// would be ones of a host that is not there. Whether the metadata may be called is another
+    /// question, which <see cref="MetadataLocations"/> answers: ask this first to say what is wrong
+    /// with an issuer.
+    /// </summary>
+    /// <param name="issuer">the issuer of the authorization server</param>
+    /// <returns>the issuer as a URI</returns>
+    /// <exception cref="ArgumentException">if the issuer is no such URL, with what it lacks</exception>
+    public static Uri CheckIssuer(string issuer)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(issuer);
+        int colon = issuer.IndexOf(':');
+        string scheme = (colon > 0) ? issuer[..colon] : "";
+        if (colon <= 0 || issuer.Any(char.IsWhiteSpace))
+        {
+            throw new ArgumentException("The issuer " + issuer + " is no URL", nameof(issuer));
+        }
+        if (!scheme.Equals("https", StringComparison.OrdinalIgnoreCase) && !scheme.Equals("http", StringComparison.OrdinalIgnoreCase))
+        {
+            throw new ArgumentException("The issuer " + issuer + " is no https URL", nameof(issuer));
+        }
+        // not left to Uri, which takes https:/host/path for https://host/path
+        if (!issuer.AsSpan(colon + 1).StartsWith("//") || !Uri.TryCreate(issuer, UriKind.Absolute, out Uri? uri) || string.IsNullOrEmpty(uri.Host)
+                || !string.IsNullOrEmpty(uri.UserInfo))
+        {
+            throw new ArgumentException("The issuer " + issuer + " is no URL of an authorization server: it needs a host, as in https://host/path",
+                nameof(issuer));
+        }
+        if (issuer.Contains('?') || issuer.Contains('#'))
+        {
+            throw new ArgumentException("The issuer " + issuer + " is no URL of an authorization server: it may have no query and no fragment",
+                nameof(issuer));
+        }
+        return uri;
+    }
+
+    /// <summary>
     /// Where the metadata of an authorization server is looked for: at the location of RFC 8414,
     /// section 3, where the well-known part comes before the path of the issuer, and at the two
     /// OpenID Connect has, before the path and after it.
@@ -107,15 +146,7 @@ public sealed class JwtAccessTokenSsfReceiverAuthenticator : AccessTokenSsfRecei
     {
         ArgumentNullException.ThrowIfNull(issuer);
         ArgumentNullException.ThrowIfNull(insecureUrlPatterns);
-        // checked before any URL is made of it: https:/login.example/realm has no host, and its
-        // locations would start with another one
-        if (!Uri.TryCreate(issuer, UriKind.Absolute, out Uri? uri) || string.IsNullOrEmpty(uri.Host) || uri.IsFile
-                || !issuer.Contains("://", StringComparison.Ordinal) || issuer.Contains('?') || issuer.Contains('#')
-                || !string.IsNullOrEmpty(uri.UserInfo))
-        {
-            throw new ArgumentException("The issuer of an authorization server is a URL with a host and without query or fragment (RFC 8414, section 2)",
-                nameof(issuer));
-        }
+        Uri uri = CheckIssuer(issuer);
         string origin = uri.GetLeftPart(UriPartial.Authority);
         string path = uri.AbsolutePath.TrimEnd('/');
         Uri[] locations =
@@ -128,7 +159,9 @@ public sealed class JwtAccessTokenSsfReceiverAuthenticator : AccessTokenSsfRecei
         {
             if (!MayBeCalled(location, insecureUrlPatterns))
             {
-                throw new ArgumentException("The metadata of the authorization server may not be read without TLS: " + location, nameof(issuer));
+                // the issuer is a URL of an authorization server; it is its metadata that may not be called
+                throw new ArgumentException("The metadata of the authorization server " + issuer + " may not be read without TLS: " + location,
+                    nameof(issuer));
             }
         }
         return locations.Distinct().ToArray();

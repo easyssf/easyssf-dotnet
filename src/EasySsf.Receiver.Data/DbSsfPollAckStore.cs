@@ -126,6 +126,7 @@ public sealed class DbSsfPollAckStore : ISsfPollAckStore, IDbSsfExpiringStore
     public async ValueTask RecordAsync(string issuer, SsfPendingAck ack, CancellationToken cancellationToken = default)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(issuer);
+        DbSsfSchema.RequireStorableIssuer(issuer, Table);
         ArgumentNullException.ThrowIfNull(ack);
         DateTimeOffset now = _timeProvider.GetUtcNow();
         await RemoveExpiredAsync(now, cancellationToken).ConfigureAwait(false);
@@ -152,6 +153,7 @@ public sealed class DbSsfPollAckStore : ISsfPollAckStore, IDbSsfExpiringStore
     public ValueTask<IReadOnlyList<SsfPendingAck>> PendingAsync(string issuer, int limit, CancellationToken cancellationToken = default)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(issuer);
+        DbSsfSchema.RequireStorableIssuer(issuer, Table);
         return _db.QueryAsync(_select, limit,
             reader => new SsfPendingAck(reader.GetString(0), reader.IsDBNull(1) ? null : reader.GetString(1), reader.IsDBNull(2) ? null : reader.GetString(2)),
             [issuer], cancellationToken);
@@ -160,6 +162,7 @@ public sealed class DbSsfPollAckStore : ISsfPollAckStore, IDbSsfExpiringStore
     public async ValueTask RemoveAsync(string issuer, IEnumerable<string> jtis, CancellationToken cancellationToken = default)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(issuer);
+        DbSsfSchema.RequireStorableIssuer(issuer, Table);
         ArgumentNullException.ThrowIfNull(jtis);
         List<string> remaining = jtis.ToList();
         for (int from = 0; from < remaining.Count; from += DeleteBatchSize)
@@ -179,6 +182,7 @@ public sealed class DbSsfPollAckStore : ISsfPollAckStore, IDbSsfExpiringStore
     public async ValueTask<int> CountAsync(string issuer, CancellationToken cancellationToken = default)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(issuer);
+        DbSsfSchema.RequireStorableIssuer(issuer, Table);
         IReadOnlyList<long> count = await _db.QueryAsync(_count, reader => DbSsfJtiDedupStore.Int64(reader, 0), [issuer], cancellationToken)
             .ConfigureAwait(false);
         return (int)count[0];

@@ -141,8 +141,8 @@ dotnet format --verify-no-changes               # formatting per .editorconfig
   person that goes to a store or a log goes through `SsfUnicode.Storable`.
 - **What a receiver asks of a stream is an `SsfStreamRequest`**, what a transmitter answers an
   `SsfStreamConfiguration`. Members a transmitter defines for itself are additional properties of
-  the request and of its delivery, held as `JsonElement`s, where JSON `null` is a value and C#
-  `null` takes a member out. `Satisfies` decides whether an existing stream will do.
+  the request and of its delivery, held as `JsonElement`s; a property that is `null`, in C# or
+  in JSON, is one that is not there, as SSF gives JSON `null` no meaning. `Satisfies` decides whether an existing stream will do.
 - **What a receiver demands of a SET beyond its validity is an `ISsfSetPolicy`.** The hosting
   package applies the policies to the verifier a transmitter ends up with, after the customizers
   (`SsfSetPolicies.Apply`); a verifier never loses a policy by that.

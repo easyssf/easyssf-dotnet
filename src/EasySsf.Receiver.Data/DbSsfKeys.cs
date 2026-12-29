@@ -2,6 +2,8 @@ using System.Globalization;
 using System.Security.Cryptography;
 using System.Text;
 
+using EasySsf.Core.Support;
+
 namespace EasySsf.Receiver.Data;
 
 /// <summary>
@@ -12,11 +14,6 @@ namespace EasySsf.Receiver.Data;
 /// </summary>
 public static class DbSsfKeys
 {
-    /// <summary>
-    /// UTF-8 as Java encodes it: a surrogate without its pair becomes <c>?</c>, not U+FFFD.
-    /// </summary>
-    private static readonly Encoding Utf8 = Encoding.GetEncoding("utf-8", new EncoderReplacementFallback("?"), DecoderFallback.ReplacementFallback);
-
     /// <summary>
     /// The key of a list of parts.
     /// </summary>
@@ -46,6 +43,40 @@ public static class DbSsfKeys
     public static string OfText(string text)
     {
         ArgumentNullException.ThrowIfNull(text);
-        return Convert.ToHexStringLower(SHA256.HashData(Utf8.GetBytes(text)));
+        return Convert.ToHexStringLower(SHA256.HashData(Bytes(text)));
+    }
+
+    /// <summary>
+    /// The text in UTF-8. A surrogate without its pair, which is no Unicode and which UTF-8 has no
+    /// bytes for, is written as the three bytes its number would have, which no text that is
+    /// Unicode has: two texts that differ in such a character have two keys, where an encoder
+    /// writes the same replacement for each of them. As the Java library writes them.
+    /// </summary>
+    private static byte[] Bytes(string text)
+    {
+        if (SsfUnicode.IsWellFormed(text))
+        {
+            return Encoding.UTF8.GetBytes(text);
+        }
+        using MemoryStream bytes = new(text.Length * 3);
+        for (int i = 0; i < text.Length; i++)
+        {
+            char c = text[i];
+            if (char.IsHighSurrogate(c) && i + 1 < text.Length && char.IsLowSurrogate(text[i + 1]))
+            {
+                bytes.Write(Encoding.UTF8.GetBytes(text.Substring(i++, 2)));
+            }
+            else if (char.IsSurrogate(c))
+            {
+                bytes.WriteByte((byte)(0xE0 | (c >> 12)));
+                bytes.WriteByte((byte)(0x80 | ((c >> 6) & 0x3F)));
+                bytes.WriteByte((byte)(0x80 | (c & 0x3F)));
+            }
+            else
+            {
+                bytes.Write(Encoding.UTF8.GetBytes(c.ToString()));
+            }
+        }
+        return bytes.ToArray();
     }
 }

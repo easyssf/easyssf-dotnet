@@ -5,7 +5,10 @@ with this repository, has no NuGet package, and may change or go without notice.
 use the types of `EasySsf.Core` from the producing side before 1.0 fixes them, and to be something
 the receiver can be tested against without Keycloak. It follows the transmitter of
 [easyssf for Java](https://github.com/easyssf/easyssf/tree/main/easyssf-transmitter), which is a
-proof of concept on the same terms, in a first version: everything is in memory.
+proof of concept on the same terms. By default everything is in memory;
+[`EasySsf.Transmitter.Data`](../EasySsf.Transmitter.Data) keeps it in a database and
+[`EasySsf.Transmitter.AspNetCore`](../EasySsf.Transmitter.AspNetCore) serves it from an ASP.NET Core
+application.
 
 What it does:
 

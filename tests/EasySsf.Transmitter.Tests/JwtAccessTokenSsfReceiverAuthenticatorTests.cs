@@ -251,6 +251,18 @@ public sealed class JwtAccessTokenSsfReceiverAuthenticatorTests : IDisposable
             Assert.Throws<ArgumentException>(() => JwtAccessTokenSsfReceiverAuthenticator.MetadataLocations(issuer, []));
             Assert.Throws<ArgumentException>(() => new JwtAccessTokenSsfReceiverAuthenticator(issuer, Audience, _http));
         }
+        // and what is wrong with it is said, not that its metadata is not at https
+        Assert.Contains("it needs a host, as in https://host/path",
+            Assert.Throws<ArgumentException>(() => JwtAccessTokenSsfReceiverAuthenticator.CheckIssuer("https:/login.example/realm")).Message);
+        Assert.Contains("no query and no fragment",
+            Assert.Throws<ArgumentException>(() => JwtAccessTokenSsfReceiverAuthenticator.CheckIssuer("https://login.example/realm?tenant=a")).Message);
+        Assert.Contains("is no https URL", Assert.Throws<ArgumentException>(() => JwtAccessTokenSsfReceiverAuthenticator.CheckIssuer("ftp://login.example")).Message);
+        Assert.Contains("is no URL", Assert.Throws<ArgumentException>(() => JwtAccessTokenSsfReceiverAuthenticator.CheckIssuer("login.example")).Message);
+        // an issuer that is such a URL and whose metadata may not be called is another matter
+        ArgumentException http = Assert.Throws<ArgumentException>(() => JwtAccessTokenSsfReceiverAuthenticator.MetadataLocations("http://keycloak:8080/realm", []));
+        Assert.Contains("may not be read without TLS", http.Message);
+        Assert.Contains("http://keycloak:8080/realm", http.Message);
+        Assert.Equal(new Uri("http://keycloak:8080/realm"), JwtAccessTokenSsfReceiverAuthenticator.CheckIssuer("http://keycloak:8080/realm"));
         Assert.Equal(
         [
             new Uri("https://login.example/.well-known/oauth-authorization-server/realm"),

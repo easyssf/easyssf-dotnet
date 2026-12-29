@@ -53,7 +53,8 @@ prereleases follow the Java development line (`0.7.0-alpha.N` alongside `0.7.0-S
   they are with a create, an update and a replace; what a peer sent is read without them.
   `SsfStreamConfiguration.Satisfies` compares them, as JSON, so the registrar updates a stream whose
   transmitter has another value, or returns none, for one that is asked for; `10` and `10.0` are one
-  number, and a property that is asked for as JSON `null` is not one the transmitter leaves out.
+  number. A property whose value is `null` is one that is not there, of a stream and of a delivery
+  alike: SSF gives JSON `null` no meaning, and `Property(name, null)` takes a member out.
 
 - **Existing MySQL and MariaDB installations** need a migration that rebuilds the tables of the
   receiver so that identifiers are compared exactly. With `Data:InitializeSchema=Always` the
@@ -257,6 +258,14 @@ prereleases follow the Java development line (`0.7.0-alpha.N` alongside `0.7.0-S
   a value is now kept as its SHA-256 and revoked like any other. The column `KIND` says what a row
   keeps that way (`SESSION/ID`, `SESSION/ISS`, `SESSION/ISS+ID`, the same for `SUBJECT`), so a
   literal id can never match the encoded value of another id. See Breaking changes.
+- The database stores for processed SETs and for poll acknowledgements keep the issuer, or the
+  poll endpoint a poller is known by, in a column of 255 characters. A longer one was refused by
+  the database with an error that names neither the limit nor the issuer, or cut where a database
+  is not strict. The stores say it themselves now (`DbSsfSchema.RequireStorableIssuer`).
+- `DbSsfKeys.OfText` gave two texts that differ only in a surrogate without its pair, and the text
+  with a question mark in that place, one key. Such a surrogate is now written as the three bytes
+  its number would have, which no text that is Unicode has, as easyssf for Java writes it. Keys of
+  text that is Unicode are what they were.
 - `DbSsfPollAckStore` could not keep an error description with U+0000 on PostgreSQL, and could cut
   one of more than 1024 characters in the middle of a surrogate pair. Both become U+FFFD.
 - `InMemorySsfJtiDedupStore` kept a SET under `SsfEventToken.IdempotencyKey`, the issuer and the

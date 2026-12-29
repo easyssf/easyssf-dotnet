@@ -223,7 +223,6 @@ public sealed class DbSsfTransmitterStoresTests
             .EventsRequested("CaepSessionRevoked")
             .Description("Tëst \U0001F600")
             .Property("https://vendor.example/priority", SsfJson.Parse("\"high\""))
-            .Property("https://vendor.example/nothing", SsfJson.Parse("null"))
             .Build();
         SsfEventStream stream = new("stream-1", "receiver", request, [SsfEventTypes.CaepSessionRevoked], SsfStreamState.Paused, "maintenance", 2,
             DateTimeOffset.FromUnixTimeSeconds(1_800_000_000), DateTimeOffset.FromUnixTimeSeconds(1_800_000_060), "client-1");
@@ -233,10 +232,10 @@ public sealed class DbSsfTransmitterStoresTests
         SsfEventStream read = (await streams.FindAsync("stream-1"))!;
         Assert.Equal(stream, read with { EventsDelivered = stream.EventsDelivered });
         Assert.Equal(stream.EventsDelivered, read.EventsDelivered);
-        // with the header of the push, the additional properties, and null as null
+        // with the header of the push and the additional properties
         Assert.Equal("Bearer push-secret", read.Delivery.AuthorizationHeader);
         Assert.Equal(request, read.Request);
-        Assert.Equal(System.Text.Json.JsonValueKind.Null, read.Request.AdditionalProperties["https://vendor.example/nothing"].ValueKind);
+        Assert.Equal("high", read.Request.AdditionalProperties["https://vendor.example/priority"].GetString());
         Assert.Equal(10, read.Delivery.AdditionalProperties["https://vendor.example/batch"].GetInt32());
 
         Assert.Null(await streams.FindAsync("stream-3"));

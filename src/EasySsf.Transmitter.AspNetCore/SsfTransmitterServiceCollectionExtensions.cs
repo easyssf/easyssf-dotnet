@@ -262,8 +262,13 @@ internal sealed class SsfTransmitterOptionsValidator : IValidateOptions<SsfTrans
         }
         if (server)
         {
+            bool isIssuer = false;
             try
             {
+                // what an issuer lacks is said first: one without a host is not one whose metadata
+                // is not at https
+                JwtAccessTokenSsfReceiverAuthenticator.CheckIssuer(oauth2.Issuer!);
+                isIssuer = true;
                 if (oauth2.IntrospectionEndpoint is null && oauth2.JwkSetUri is null)
                 {
                     JwtAccessTokenSsfReceiverAuthenticator.MetadataLocations(oauth2.Issuer!, oauth2.InsecureUrls);
@@ -271,7 +276,9 @@ internal sealed class SsfTransmitterOptionsValidator : IValidateOptions<SsfTrans
             }
             catch (ArgumentException ex)
             {
-                failures.Add($"{section}:OAuth2:Issuer: {ex.Message}");
+                string message = ex.Message.Replace(" (Parameter 'issuer')", "", StringComparison.Ordinal);
+                failures.Add($"{section}:OAuth2:Issuer: {message}"
+                    + (isIssuer ? $"; set {section}:OAuth2:JwkSetUri, or allow the URL for development with {section}:OAuth2:InsecureUrls" : ""));
             }
             if (oauth2.IntrospectionEndpoint is not null && (string.IsNullOrWhiteSpace(oauth2.ClientId) || string.IsNullOrWhiteSpace(oauth2.ClientSecret)))
             {

@@ -166,7 +166,7 @@ public sealed record SsfStreamRequest
     /// This request with a member the specification does not define.
     /// </summary>
     /// <param name="name">the name of the member, none of the ones of a stream configuration</param>
-    /// <param name="value">its value, which may be JSON <c>null</c>; <see langword="null"/> to take the member out</param>
+    /// <param name="value">its value; <see langword="null"/> or JSON <c>null</c> to take the member out</param>
     /// <seealso cref="Builder.Property(string, JsonElement?)"/>
     public SsfStreamRequest WithProperty(string name, JsonElement? value)
     {
@@ -250,7 +250,7 @@ public sealed record SsfStreamRequest
     }
 
     /// <summary>
-    /// A value as a node of a document that is written; JSON <c>null</c> stays a member.
+    /// A value as a node of a document that is written.
     /// </summary>
     internal static JsonNode? Node(JsonElement value)
     {
@@ -329,8 +329,8 @@ public sealed record SsfStreamRequest
         /// 8.1.1); a URI the transmitter owns is a name nobody else uses
         /// </param>
         /// <param name="value">
-        /// its value, which may be JSON <c>null</c>: a member that is <c>null</c> is not one that
-        /// is not there; <see langword="null"/> to take the member out
+        /// its value; <see langword="null"/> or JSON <c>null</c> to take the member out: SSF gives
+        /// JSON <c>null</c> no meaning, so a member that is <c>null</c> is one that is not there
         /// </param>
         /// <exception cref="ArgumentException">if the name is one the specification defines</exception>
         public Builder Property(string name, JsonElement? value)
@@ -340,7 +340,7 @@ public sealed record SsfStreamRequest
             {
                 throw new ArgumentException($"'{name}' is a property of a stream configuration, no additional one", nameof(name));
             }
-            if (value is { } member)
+            if (value is { ValueKind: not (JsonValueKind.Null or JsonValueKind.Undefined) } member)
             {
                 _additionalProperties[name] = member.Clone();
             }
@@ -355,10 +355,10 @@ public sealed record SsfStreamRequest
         /// Adds a member the specification does not define, from a node built in code.
         /// </summary>
         /// <param name="name">the name of the member</param>
-        /// <param name="value">its value, JSON <c>null</c> for <see langword="null"/></param>
+        /// <param name="value">its value, <see langword="null"/> to take the member out</param>
         public Builder Property(string name, JsonNode? value)
         {
-            return Property(name, (JsonElement?)SsfJson.ToElement(value));
+            return Property(name, (value is null) ? null : SsfJson.ToElement(value));
         }
 
         /// <summary>

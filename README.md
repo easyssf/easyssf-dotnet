@@ -430,7 +430,10 @@ builder.AddSsfReceiver().AddDatabaseStores(() => new SqliteConnection(connection
   ignores trailing spaces in every collation, so the stores do not start on it. A session id, a
   subject or an issuer of a revocation that a column cannot keep (longer than 255 characters, with
   U+0000, or not Unicode) is kept as its SHA-256, and `KIND` says so (`SESSION/ID`, `SESSION/ISS`,
-  `SESSION/ISS+ID`, the same for `SUBJECT`).
+  `SESSION/ISS+ID`, the same for `SUBJECT`). The issuer of a transmitter, and the name or poll
+  endpoint a poller keeps its acknowledgements under, has 255 characters at most: the stores for
+  processed SETs and for acknowledgements keep it as it is and refuse a longer one with a message
+  that says so.
 - **Several instances**: a SET is claimed before its handlers run and marked processed afterwards.
   An instance that receives a SET another one is handling leaves it for the transmitter's redelivery,
   neither handling nor acknowledging it, so a handler failure on the first instance is not masked by

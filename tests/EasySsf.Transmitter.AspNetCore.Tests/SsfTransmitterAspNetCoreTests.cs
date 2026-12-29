@@ -132,6 +132,14 @@ public sealed class SsfTransmitterAspNetCoreTests : IAsyncDisposable
             OptionsValidationException ex = await Assert.ThrowsAsync<OptionsValidationException>(() => StartAsync(settings));
             Assert.Contains(named, ex.Message);
         }
+        // what an issuer lacks is said with the issuer, and not that its metadata is not at https
+        OptionsValidationException noHost = await Assert.ThrowsAsync<OptionsValidationException>(
+            () => StartAsync(("EasySsf:Transmitter:OAuth2:Issuer", "https:/as.example/realm")));
+        Assert.Contains("https:/as.example/realm is no URL of an authorization server: it needs a host", noHost.Message);
+        OptionsValidationException noTls = await Assert.ThrowsAsync<OptionsValidationException>(
+            () => StartAsync(("EasySsf:Transmitter:OAuth2:Issuer", "http://as.example/realm")));
+        Assert.Contains("http://as.example/realm may not be read without TLS", noTls.Message);
+        Assert.Contains("EasySsf:Transmitter:OAuth2:InsecureUrls", noTls.Message);
         // a signing key that is none, without the key in the message
         InvalidOperationException key = await Assert.ThrowsAsync<InvalidOperationException>(
             () => StartAsync(("EasySsf:Transmitter:Signing:Key", "-----BEGIN PRIVATE KEY-----\nc2VjcmV0\n-----END PRIVATE KEY-----")));

@@ -157,6 +157,33 @@ public sealed class DbSsfStoresTests
 
     [Theory]
     [MemberData(nameof(TestDatabase.All), MemberType = typeof(TestDatabase))]
+    public async Task IssuerThatTheColumnCannotKeepIsRefusedWithAMessageThatSaysSo(string database)
+    {
+        await using Stores stores = await Stores.CreateAsync(database);
+        string longIssuer = "https://idp.example/" + new string('t', 240);
+        Assert.True(longIssuer.Length > 255);
+        ArgumentException ex = await Assert.ThrowsAsync<ArgumentException>(() => stores.DedupStore().ClaimAsync(Set(longIssuer, "jti-1")).AsTask());
+        Assert.Contains("255", ex.Message);
+        Assert.Contains(DbSsfSchema.ProcessedSetTable(Prefix), ex.Message);
+        DbSsfPollAckStore acks = stores.AckStore();
+        ex = await Assert.ThrowsAsync<ArgumentException>(() => acks.RecordAsync(longIssuer, SsfPendingAck.Ack("jti-1")).AsTask());
+        Assert.Contains("255", ex.Message);
+        Assert.Contains(DbSsfSchema.PollAckTable(Prefix), ex.Message);
+        // not the whole of it, which may be anything
+        Assert.DoesNotContain(new string('t', 100), ex.Message);
+        await Assert.ThrowsAsync<ArgumentException>(() => acks.PendingAsync(longIssuer, 10).AsTask());
+        await Assert.ThrowsAsync<ArgumentException>(() => acks.CountAsync(longIssuer).AsTask());
+        await Assert.ThrowsAsync<ArgumentException>(() => acks.RemoveAsync(longIssuer, ["jti-1"]).AsTask());
+        // one of 255 characters is kept
+        string longest = "https://idp.example/" + new string('t', 235);
+        Assert.Equal(255, longest.Length);
+        Assert.True((await stores.DedupStore().ClaimAsync(Set(longest, "jti-1"))).IsNew);
+        await acks.RecordAsync(longest, SsfPendingAck.Ack("jti-1"));
+        Assert.Equal(1, await acks.CountAsync(longest));
+    }
+
+    [Theory]
+    [MemberData(nameof(TestDatabase.All), MemberType = typeof(TestDatabase))]
     public async Task SetIsSeenBeforeOnceItWasRecorded(string database)
     {
         await using Stores stores = await Stores.CreateAsync(database);

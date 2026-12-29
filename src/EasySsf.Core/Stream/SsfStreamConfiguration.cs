@@ -167,8 +167,8 @@ public sealed record SsfStreamConfiguration
     /// place, with the <c>Authorization</c> header that is asked for, if one is; the events
     /// requested are the same, in any order; and every additional property of the request, of the
     /// stream and of its delivery, is there with the same value. Values are compared as JSON:
-    /// <c>10</c> and <c>10.0</c> are one number, and a member that is <c>null</c> is not one that
-    /// is not there. A transmitter that does not return the <c>Authorization</c> header, as it is
+    /// <c>10</c> and <c>10.0</c> are one number. What is asked for is never <c>null</c>, so a
+    /// member the transmitter leaves out or returns as <c>null</c> is another value. A transmitter that does not return the <c>Authorization</c> header, as it is
     /// a secret, does not satisfy a request that names one: the receiver sends it again, as a
     /// header that was changed would otherwise never reach the transmitter.
     /// </summary>
@@ -246,7 +246,8 @@ public sealed record SsfStreamConfiguration
     {
         foreach ((string name, JsonElement value) in expected)
         {
-            // a member that is not there is not one that is null: JSON tells the two apart
+            // what is asked for is never null, see SsfStreamDelivery and SsfStreamRequest, so a
+            // member the transmitter leaves out or returns as null is another value
             if (members is not { ValueKind: JsonValueKind.Object } there || !there.TryGetProperty(name, out JsonElement actual)
                     || !JsonElement.DeepEquals(value, actual))
             {
