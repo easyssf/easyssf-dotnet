@@ -243,7 +243,7 @@ puts right what waits against the streams as they are.
 ## On a database
 
 [`EasySsf.Transmitter.Data`](../EasySsf.Transmitter.Data), not published either, has the stores on
-ADO.NET, in plain SQL over the `ISsfDbOperations` of `EasySsf.Receiver.Data`: with them a
+ADO.NET, in plain SQL over the `ISsfDbOperations` of `EasySsf.Core`: with them a
 transmitter survives a restart, several nodes share its streams and deliver from one outbox, and an
 event is queued in the transaction of what caused it.
 

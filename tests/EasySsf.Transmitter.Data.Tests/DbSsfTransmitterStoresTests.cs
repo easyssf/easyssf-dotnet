@@ -2,6 +2,7 @@ using System.Text.Json.Nodes;
 using System.Transactions;
 
 using EasySsf.Core.Caep;
+using EasySsf.Core.Data;
 using EasySsf.Core.Event;
 using EasySsf.Core.Stream;
 using EasySsf.Core.Support;

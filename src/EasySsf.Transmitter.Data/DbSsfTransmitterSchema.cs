@@ -1,4 +1,4 @@
-using EasySsf.Receiver.Data;
+using EasySsf.Core.Data;
 
 namespace EasySsf.Transmitter.Data;
 
@@ -51,7 +51,7 @@ public static class DbSsfTransmitterSchema
     public static IReadOnlyList<DbSsfVersionedMigration> Migrations(string tablePrefix, string? databaseProductName)
     {
         // refuses a prefix that is no part of a name
-        _ = DbSsfSchema.SchemaVersionTable(tablePrefix);
+        _ = DbSsfScripts.SchemaVersionTable(tablePrefix);
         return DbSsfScripts.Migrations(MigrationNames, databaseProductName, name => Resource("migration/" + name),
             statement => DbSsfScripts.Prefixed(statement, DefaultTablePrefix, tablePrefix));
     }
@@ -67,7 +67,7 @@ public static class DbSsfTransmitterSchema
             CancellationToken cancellationToken = default)
     {
         ArgumentNullException.ThrowIfNull(db);
-        DbSsfMigrator migrator = new(db, DbSsfSchema.SchemaVersionTable(tablePrefix), DbSsfMigrator.Transmitter);
+        DbSsfMigrator migrator = new(db, DbSsfScripts.SchemaVersionTable(tablePrefix), DbSsfMigrator.Transmitter);
         return await migrator.MigrateAsync(Migrations(tablePrefix, await db.DatabaseProductNameAsync(cancellationToken).ConfigureAwait(false)), cancellationToken)
             .ConfigureAwait(false);
     }
@@ -80,13 +80,13 @@ public static class DbSsfTransmitterSchema
     public static ValueTask<string?> MismatchAsync(ISsfDbOperations db, string tablePrefix = DefaultTablePrefix, CancellationToken cancellationToken = default)
     {
         ArgumentNullException.ThrowIfNull(db);
-        return new DbSsfMigrator(db, DbSsfSchema.SchemaVersionTable(tablePrefix), DbSsfMigrator.Transmitter).MismatchAsync(Migrations(tablePrefix, null), cancellationToken);
+        return new DbSsfMigrator(db, DbSsfScripts.SchemaVersionTable(tablePrefix), DbSsfMigrator.Transmitter).MismatchAsync(Migrations(tablePrefix, null), cancellationToken);
     }
 
     internal static string Table(string tablePrefix, string name)
     {
         // the version table's name is checked there, and with it the prefix
-        string versionTable = DbSsfSchema.SchemaVersionTable(tablePrefix);
+        string versionTable = DbSsfScripts.SchemaVersionTable(tablePrefix);
         return versionTable[..^"SCHEMA_VERSION".Length] + name;
     }
 }

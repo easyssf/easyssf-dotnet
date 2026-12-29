@@ -1,6 +1,7 @@
 using System.Data.Common;
 using System.Security.Cryptography;
 
+using EasySsf.Core.Data;
 using EasySsf.Core.Event;
 using EasySsf.Core.Support;
 using EasySsf.Receiver.Poll;

@@ -1,5 +1,7 @@
 using System.Data.Common;
 
+using EasySsf.Core.Data;
+
 using Microsoft.Data.Sqlite;
 
 using MySqlConnector;

@@ -1,6 +1,6 @@
 using System.Data.Common;
 
-namespace EasySsf.Receiver.Data;
+namespace EasySsf.Core.Data;
 
 /// <summary>
 /// Runs the SQL of the stores. Implement it over whatever the application uses to access its
@@ -10,7 +10,7 @@ namespace EasySsf.Receiver.Data;
 /// The statements of the stores use <c>?</c> as placeholder, in the order of the arguments, and
 /// standard SQL that runs unchanged on SQLite, PostgreSQL, MySQL and MariaDB. The stores do not
 /// start on Microsoft SQL Server, which ignores trailing spaces when it compares in every
-/// collation, see <see cref="DbSsfSchema.RequireExactIdentifiersAsync"/>.
+/// collation.
 /// </para>
 /// </summary>
 public interface ISsfDbOperations
@@ -71,7 +71,7 @@ public interface ISsfDbOperations
     /// The name of the database product, as the Java library reads it from its JDBC driver:
     /// <c>PostgreSQL</c>, <c>MySQL</c>, <c>MariaDB</c>, <c>SQLite</c>, <c>Microsoft SQL Server</c>,
     /// <c>Oracle</c>. The schema takes it to choose the statements and the migration script that
-    /// differ between databases, see <see cref="DbSsfSchema.VersionedMigrations"/>.
+    /// differ between databases, see <see cref="DbSsfScripts.Migrations"/>.
     /// </summary>
     /// <returns>the name, or <see langword="null"/> if it is not known, which this default returns</returns>
     ValueTask<string?> DatabaseProductNameAsync(CancellationToken cancellationToken = default)

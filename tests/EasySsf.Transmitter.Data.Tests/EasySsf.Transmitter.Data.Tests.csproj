@@ -31,6 +31,8 @@
 
   <ItemGroup>
     <ProjectReference Include="..\..\src\EasySsf.Transmitter.Data\EasySsf.Transmitter.Data.csproj" />
+    <!-- for the test of a receiver and a transmitter in one database -->
+    <ProjectReference Include="..\..\src\EasySsf.Receiver.Data\EasySsf.Receiver.Data.csproj" />
   </ItemGroup>
 
 </Project>

@@ -1,7 +1,7 @@
 using System.Diagnostics;
 using System.Text.RegularExpressions;
 
-namespace EasySsf.Receiver.Data;
+namespace EasySsf.Core.Data;
 
 /// <summary>
 /// A step from one version of a schema to the next.
@@ -396,7 +396,7 @@ public sealed partial class DbSsfMigrator
     private async ValueTask<SortedDictionary<int, long?>> RowsAsync(CancellationToken cancellationToken)
     {
         IReadOnlyList<KeyValuePair<int, long?>> read = await _db.QueryAsync("SELECT VERSION, FINISHED_AT FROM " + _versionTable + " WHERE COMPONENT = ?",
-            reader => new KeyValuePair<int, long?>((int)DbSsfJtiDedupStore.Int64(reader, 0), reader.IsDBNull(1) ? null : DbSsfJtiDedupStore.Int64(reader, 1)),
+            reader => new KeyValuePair<int, long?>((int)Convert.ToInt64(reader.GetValue(0), System.Globalization.CultureInfo.InvariantCulture), reader.IsDBNull(1) ? null : Convert.ToInt64(reader.GetValue(1), System.Globalization.CultureInfo.InvariantCulture)),
             [_component], cancellationToken).ConfigureAwait(false);
         SortedDictionary<int, long?> rows = [];
         foreach ((int version, long? finishedAt) in read)

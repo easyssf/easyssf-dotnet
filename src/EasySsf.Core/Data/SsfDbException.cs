@@ -1,4 +1,4 @@
-namespace EasySsf.Receiver.Data;
+namespace EasySsf.Core.Data;
 
 /// <summary>
 /// A statement of a store failed.

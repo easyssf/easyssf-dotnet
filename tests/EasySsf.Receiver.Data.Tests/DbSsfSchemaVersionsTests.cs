@@ -1,5 +1,6 @@
 using System.Data.Common;
 
+using EasySsf.Core.Data;
 using EasySsf.Core.Event;
 using EasySsf.Core.Support;
 using EasySsf.Receiver.Poll;

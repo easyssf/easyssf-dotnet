@@ -1,3 +1,4 @@
+using EasySsf.Core.Data;
 using EasySsf.Core.Support;
 using EasySsf.Receiver.Revocation;
 

@@ -1,3 +1,4 @@
+using EasySsf.Core.Data;
 using EasySsf.Receiver.Hosting;
 
 using Microsoft.Extensions.Hosting;

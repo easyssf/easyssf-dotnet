@@ -2,7 +2,7 @@ using System.Data;
 using System.Data.Common;
 using System.Text;
 
-namespace EasySsf.Receiver.Data;
+namespace EasySsf.Core.Data;
 
 /// <summary>
 /// <see cref="ISsfDbOperations"/> on plain ADO.NET over a <see cref="DbDataSource"/> or a

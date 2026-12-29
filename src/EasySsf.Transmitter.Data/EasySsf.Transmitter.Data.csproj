@@ -8,9 +8,6 @@
 
   <ItemGroup>
     <ProjectReference Include="..\EasySsf.Transmitter\EasySsf.Transmitter.csproj" />
-    <!-- for ISsfDbOperations, the migrator and the keys of rows, which the Java library has in its
-         core for both sides; here they are where they were released -->
-    <ProjectReference Include="..\EasySsf.Receiver.Data\EasySsf.Receiver.Data.csproj" />
   </ItemGroup>
 
   <ItemGroup>

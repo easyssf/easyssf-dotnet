@@ -4,7 +4,7 @@ using System.Text;
 
 using EasySsf.Core.Support;
 
-namespace EasySsf.Receiver.Data;
+namespace EasySsf.Core.Data;
 
 /// <summary>
 /// The keys of tables: the SHA-256 of what a row is looked up by, in lower-case hex. An issuer is a

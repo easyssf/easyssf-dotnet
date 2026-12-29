@@ -1,7 +1,7 @@
 using System.Globalization;
 using System.Text.RegularExpressions;
 
-namespace EasySsf.Receiver.Data;
+namespace EasySsf.Core.Data;
 
 /// <summary>
 /// Reads the migrations of a schema from SQL scripts that are named as Flyway names them:
@@ -60,7 +60,7 @@ public static partial class DbSsfScripts
                 ?? throw new ArgumentException("the script is missing: " + name + ".sql", nameof(names));
             Match patience = PatienceLine().Match(script);
             migrations.Add(new DbSsfVersionedMigration(int.Parse(parts.Groups[1].Value, CultureInfo.InvariantCulture),
-                parts.Groups[2].Value.Replace('_', ' '), DbSsfSchema.Statements(script).Select(statement),
+                parts.Groups[2].Value.Replace('_', ' '), Statements(script).Select(statement),
                 patience.Success ? Duration(patience.Groups[1].Value) : null));
         }
         return migrations;
@@ -133,6 +133,52 @@ public static partial class DbSsfScripts
     {
         return group.Success ? int.Parse(group.Value, CultureInfo.InvariantCulture) : 0;
     }
+
+    /// <summary>
+    /// Splits a script into its statements: comments removed, separated at <c>;</c>, whitespace
+    /// normalised.
+    /// </summary>
+    public static IReadOnlyList<string> Statements(string script)
+    {
+        ArgumentNullException.ThrowIfNull(script);
+        return CommentLine().Replace(script, "")
+            .Split(';')
+            .Select(statement => Whitespace().Replace(statement, " ").Trim())
+            .Where(statement => statement.Length > 0)
+            .ToArray();
+    }
+
+    /// <summary>
+    /// The prefix of the table names of an installation, if it is one: letters, digits, <c>_</c>
+    /// and <c>.</c>, as it becomes part of every statement.
+    /// </summary>
+    /// <exception cref="ArgumentException">if the prefix is anything else</exception>
+    public static string ValidTablePrefix(string tablePrefix)
+    {
+        if (tablePrefix is null || !TablePrefix().IsMatch(tablePrefix))
+        {
+            throw new ArgumentException("The table prefix may only consist of letters, digits, '_' and '.'", nameof(tablePrefix));
+        }
+        return tablePrefix;
+    }
+
+    /// <summary>
+    /// The name of the table the versions of the schema are noted in, by component, which a
+    /// receiver and a transmitter in one database share.
+    /// </summary>
+    public static string SchemaVersionTable(string tablePrefix)
+    {
+        return ValidTablePrefix(tablePrefix) + "SCHEMA_VERSION";
+    }
+
+    [GeneratedRegex("^[A-Za-z0-9_.]*$")]
+    private static partial Regex TablePrefix();
+
+    [GeneratedRegex("^--.*$", RegexOptions.Multiline)]
+    private static partial Regex CommentLine();
+
+    [GeneratedRegex(@"\s+")]
+    private static partial Regex Whitespace();
 
     [GeneratedRegex(@"^P(?:(\d+)D)?(?:T(?:(\d+)H)?(?:(\d+)M)?(?:(\d+)S)?)?$")]
     private static partial Regex IsoDuration();

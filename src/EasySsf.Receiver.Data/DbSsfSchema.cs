@@ -1,5 +1,6 @@
 using System.Text.RegularExpressions;
 
+using EasySsf.Core.Data;
 using EasySsf.Core.Support;
 
 namespace EasySsf.Receiver.Data;
@@ -153,7 +154,7 @@ public static partial class DbSsfSchema
     /// </summary>
     public static string SchemaVersionTable(string tablePrefix)
     {
-        return ValidPrefix(tablePrefix) + "SCHEMA_VERSION";
+        return DbSsfScripts.SchemaVersionTable(tablePrefix);
     }
 
     /// <summary>
@@ -664,11 +665,7 @@ public static partial class DbSsfSchema
     public static IReadOnlyList<string> Statements(string script)
     {
         ArgumentNullException.ThrowIfNull(script);
-        return CommentLine().Replace(script, "")
-            .Split(';')
-            .Select(statement => Whitespace().Replace(statement, " ").Trim())
-            .Where(statement => statement.Length > 0)
-            .ToArray();
+        return DbSsfScripts.Statements(script);
     }
 
     private static async ValueTask<bool> ColumnExistsAsync(ISsfDbOperations db, string table, string column, CancellationToken cancellationToken)
@@ -732,11 +729,6 @@ public static partial class DbSsfSchema
     [GeneratedRegex("^[A-Za-z0-9_.]*$")]
     private static partial Regex TablePrefix();
 
-    [GeneratedRegex("^--.*$", RegexOptions.Multiline)]
-    private static partial Regex CommentLine();
-
-    [GeneratedRegex(@"\s+")]
-    private static partial Regex Whitespace();
 }
 
 /// <summary>

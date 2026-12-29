@@ -1,6 +1,7 @@
 using System.Data.Common;
 using System.Globalization;
 
+using EasySsf.Core.Data;
 using EasySsf.Core.Event;
 using EasySsf.Receiver.Set;
 

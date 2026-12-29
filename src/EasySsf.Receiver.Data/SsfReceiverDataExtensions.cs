@@ -1,5 +1,6 @@
 using System.Data.Common;
 
+using EasySsf.Core.Data;
 using EasySsf.Receiver.Hosting;
 using EasySsf.Receiver.Poll;
 using EasySsf.Receiver.Revocation;

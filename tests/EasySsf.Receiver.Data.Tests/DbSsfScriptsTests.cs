@@ -1,3 +1,5 @@
+using EasySsf.Core.Data;
+
 namespace EasySsf.Receiver.Data.Tests;
 
 /// <summary>

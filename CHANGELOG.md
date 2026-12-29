@@ -29,6 +29,16 @@ prereleases follow the Java development line (`0.7.0-alpha.N` alongside `0.7.0-S
 
 ### Breaking changes
 
+- **The access of the database stores to a database is in `EasySsf.Core`.** `ISsfDbOperations`,
+  `SsfDbException`, `SsfDbDuplicateKeyException` and `DataSourceSsfDbOperations` moved from the
+  package `EasySsf.Receiver.Data` and its namespace to `EasySsf.Core`, namespace
+  `EasySsf.Core.Data`, where the stores of a transmitter use them without depending on the
+  receiver, as in easyssf for Java. Code that implements `ISsfDbOperations` or creates a
+  `DataSourceSsfDbOperations` adds `using EasySsf.Core.Data;`; nothing else about them changed.
+  `DbSsfMigrator`, `DbSsfVersionedMigration`, `DbSsfScripts` and `DbSsfKeys`, which are new in
+  this release, are there as well. `EasySsf.Core` still references no package: `System.Data.Common`
+  is part of .NET.
+
 - **What a receiver asks of a stream is a type of its own, `SsfStreamRequest`.** Until now
   `SsfStreamConfiguration` was both the request of a receiver and the answer of a transmitter. For
   code that manages streams:
@@ -83,9 +93,9 @@ prereleases follow the Java development line (`0.7.0-alpha.N` alongside `0.7.0-S
 
 - `DbSsfSchema.ComparesIdentifiersExactlyAsync` and `RequireExactIdentifiersAsync` check a store's
   table, `ExactIdentifierStatements` supplies the MySQL and MariaDB statements for a table prefix.
-  `DbSsfKeys` makes the key of a row from what it is looked up by, as a SHA-256 in hex that
+  `DbSsfKeys` in `EasySsf.Core` makes the key of a row from what it is looked up by, as a SHA-256 in hex that
   compares the same under every collation, as `SsfJdbcKeys` of the Java library.
-- `DbSsfMigrator`, `DbSsfVersionedMigration` and `DbSsfScripts` in `EasySsf.Receiver.Data` apply
+- `DbSsfMigrator`, `DbSsfVersionedMigration` and `DbSsfScripts` in `EasySsf.Core` (`EasySsf.Core.Data`) apply
   numbered schema migrations through `ISsfDbOperations` and note them in the version table: each
   once, in order, with one of several nodes that start together doing the work. On `DbSsfSchema`:
   `MigrateAsync`, `MismatchAsync`, `VersionedMigrations`, `VersionedMigrationScripts`,
