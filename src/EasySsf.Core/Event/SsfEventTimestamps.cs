@@ -34,4 +34,13 @@ public static class SsfEventTimestamps
         return (number > MillisecondsThreshold) ? DateTimeOffset.FromUnixTimeMilliseconds(number)
             : DateTimeOffset.FromUnixTimeSeconds(number);
     }
+
+    /// <summary>
+    /// The value of an <c>event_timestamp</c> for a time: seconds since the epoch (CAEP 1.0,
+    /// section 2), for code that writes an event.
+    /// </summary>
+    public static long ToSeconds(DateTimeOffset timestamp)
+    {
+        return timestamp.ToUnixTimeSeconds();
+    }
 }

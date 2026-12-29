@@ -172,6 +172,20 @@ prereleases follow the Java development line (`0.7.0-alpha.N` alongside `0.7.0-S
   `SsfStreamStatus` `State`, `IsEnabled`, `IsPaused`, `IsDisabled`, `From(JsonElement)` and
   `ToJsonObject()`. `Status` stays text, so that a status that is none of the three can still be
   read; `State` is `null` for it.
+- **For code that produces what a receiver reads**, in `EasySsf.Core`:
+  `SsfTransmitterMetadata.CreateBuilder(issuer)` writes the metadata of a transmitter, a method for
+  each member of SSF 1.0, section 7.1 and `Claim(name, value)` for any other, and `Parse` and the
+  lenient `From` read it back; `SsfSubject.ForIssSub`, `ForEmail`, `ForOpaque` and
+  `ForUserAndSession` name a subject; `SsfEventTimestamps.ToSeconds` writes an `event_timestamp`.
+- `SsfEventToken.Parse(JsonElement)` reads a SET from its claims: `iat` from the NumericDate, `aud`
+  from a string or an array. It refuses claims without `iss`, `jti`, `iat` or an event and verifies
+  nothing. `JwtSsfSetVerifier` builds its tokens with it, so the components of a token cannot
+  differ from its claims.
+- `SsfVersion` names the versions of the specification, `Ssf10` and the implementer's drafts, and
+  `SsfTransmitterMetadata.Version` reads the `spec_version` of a transmitter as one of them: the
+  first draft if it names none (SSF 1.0, section 7.1), `null` for a version easyssf does not know.
+- `SsfUris.IsLoopback` in `EasySsf.Core`: the loopback check of `SsfTransmitterUriPolicy`, which
+  still has it, for a transmitter as well.
 - `SsfUnicode` in `EasySsf.Core` (`EasySsf.Core.Support`) tells whether text is Unicode, without a
   surrogate that has no pair, writes text as a JSON string with such surrogates as the escapes they
   came as, reads a string a `Utf8JsonReader` refuses for them, and makes text for a person fit for

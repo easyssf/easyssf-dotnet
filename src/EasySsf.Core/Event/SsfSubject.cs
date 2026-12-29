@@ -129,6 +129,40 @@ public sealed record SsfSubject
     }
 
     /// <summary>
+    /// The subject an issuer knows by a <c>sub</c>, the <c>iss_sub</c> identifier of RFC 9493,
+    /// section 3.2.3: for code that names a subject, a transmitter that publishes an event.
+    /// </summary>
+    public static SsfSubject ForIssSub(string issuer, string subject)
+    {
+        return From(SsfSubjectIdentifiers.IssSub(issuer, subject));
+    }
+
+    /// <summary>
+    /// The subject with an email address (RFC 9493, section 3.2.2).
+    /// </summary>
+    public static SsfSubject ForEmail(string email)
+    {
+        return From(SsfSubjectIdentifiers.Email(email));
+    }
+
+    /// <summary>
+    /// The subject with an identifier only the two sides understand (RFC 9493, section 3.2.4).
+    /// </summary>
+    public static SsfSubject ForOpaque(string id)
+    {
+        return From(SsfSubjectIdentifiers.Opaque(id));
+    }
+
+    /// <summary>
+    /// A complex subject of a user and a session (SSF 1.0, section 3.3), either of which may be
+    /// left out.
+    /// </summary>
+    public static SsfSubject ForUserAndSession(JsonObject? user, JsonObject? session)
+    {
+        return From(SsfSubjectIdentifiers.Complex(user, session));
+    }
+
+    /// <summary>
     /// Resolves the given subject identifier.
     /// </summary>
     /// <param name="subjectId">the <c>sub_id</c> claim, may be <see langword="null"/></param>

@@ -97,11 +97,6 @@ public sealed partial record SsfTransmitterUriPolicy(bool AllowInsecureHttp)
     /// </summary>
     public static bool IsLoopback(Uri uri)
     {
-        ArgumentNullException.ThrowIfNull(uri);
-        if (!uri.IsAbsoluteUri || string.IsNullOrEmpty(uri.Host))
-        {
-            return false;
-        }
-        return uri.IsLoopback || uri.Host.EndsWith(".localhost", StringComparison.OrdinalIgnoreCase);
+        return EasySsf.Core.Support.SsfUris.IsLoopback(uri);
     }
 }

@@ -420,14 +420,16 @@ public sealed class JwtSsfSetVerifier : ISsfSetVerifier, IDisposable
 
     private static SsfEventToken ToEventToken(JsonElement claims)
     {
-        List<KeyValuePair<string, JsonElement>> events = [];
-        foreach (JsonProperty property in claims.GetProperty("events").EnumerateObject())
+        try
         {
-            events.Add(new KeyValuePair<string, JsonElement>(property.Name, property.Value));
+            // the one place a SET is read from its claims, so that the components of a token
+            // cannot differ from them
+            return SsfEventToken.Parse(claims);
         }
-        JsonElement? subjectId = (claims.Member("sub_id") is { ValueKind: JsonValueKind.Object } subject) ? subject : null;
-        return new SsfEventToken(claims.StringMember("jti")!, claims.StringMember("iss")!, IssuedAt(claims)!.Value,
-            Audiences(claims), events, subjectId, claims.StringMember("txn"), claims);
+        catch (ArgumentException ex)
+        {
+            throw Invalid(SsfSetVerificationException.InvalidRequest, "The claims of the SET are malformed: " + ex.Message, ex);
+        }
     }
 
     private static SsfSetVerificationException Invalid(string errorCode, string message, Exception? cause = null)
