@@ -33,7 +33,9 @@ has to survive a restart, in `examples-transmitter/data/example-transmitter`, wh
   (`DbSsfStreamStore`, `DbSsfOutboxStore`, `DbSsfTransmitterLock` of
   [`EasySsf.Transmitter.Data`](../src/EasySsf.Transmitter.Data)), with the tables created by
   `DbSsfTransmitterSchema.MigrateAsync`;
-- the key the SETs are signed with, made on the first start. A real application is given its key;
+- the key the SETs are signed with, made on the first start, on the curve P-384: a receiver of
+  this library rejects `ES256`, the algorithm of a P-256 key, unless it is
+  [told to accept it](../README.md#accepting-es256). A real application is given its key;
 - the key ring of ASP.NET Core Data Protection, with which the `Authorization` header a receiver
   wants on its pushes is encrypted in the database (`AddSsfTransmitterSecretProtection()`).
 

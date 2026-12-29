@@ -573,7 +573,7 @@ it.
 | `Poll:RateLimit:FallbackBackoff` | | Pause after a `429` without `Retry-After`; unset, the next poll comes at the regular interval. |
 | `Poll:RateLimit:MaxBackoff` | `00:05:00` | Longest pause a `Retry-After` header or the fallback can cause. |
 | `Metrics:Enabled` | `true` | Record `easyssf.receiver.*` meters with `System.Diagnostics.Metrics`. |
-| `SetValidation:AcceptedAlgorithms` | `RS256, RS384, RS512, PS256, PS384, PS512, ES384, ES512` | JWS algorithms accepted for SETs. Neither SSF 1.0 nor the CAEP Interoperability Profile prescribes one. `ES256`, on a 256-bit elliptic curve, has to be listed and is logged with a warning, as draft-jones-jose-update-alg-recommendations deprecates such algorithms. List `RS256` alone for the behaviour before 0.9.0. |
+| `SetValidation:AcceptedAlgorithms` | `RS256, RS384, RS512, PS256, PS384, PS512, ES384, ES512` | JWS algorithms accepted for SETs. Neither SSF 1.0 nor the CAEP Interoperability Profile prescribes one. `ES256`, on a 256-bit elliptic curve, has to be listed and is logged with a warning, as draft-jones-jose-update-alg-recommendations deprecates such algorithms, see [Accepting ES256](#accepting-es256). List `RS256` alone for the behaviour before 0.9.0. |
 | `SetValidation:MinRsaKeySize` | `2048` | `0` disables the check. Set `3072` where the transmitter signs with such a key. |
 | `SetValidation:RequireTypeHeader` | `true` | Requires `typ: secevent+jwt`. |
 | `SetValidation:SubjectCompatibility` | `Strict` | Requires the top-level `sub_id` claim of SSF 1.0. `Legacy` accepts SETs of transmitters following earlier drafts, which put the subject into the event. |
@@ -684,6 +684,43 @@ transmitter. For several transmitters, `IssuerRoutingSsfSetVerifier` picks the v
 `iss` claim. A verifier of your own that wraps one of the two should pass `KnowsIssuer` on: the
 `SsfSetProcessor` asks it before the issuer of a rejected SET becomes a metric tag, and counts the
 SET as `unknown` otherwise.
+
+### Accepting ES256
+
+A SET that is signed with `ES256`, the algorithm of a key on the curve P-256, is rejected unless
+the receiver is told to accept it, as in the Java library: `ES256` is not among the default
+algorithms, because draft-jones-jose-update-alg-recommendations deprecates the algorithms on
+256-bit elliptic curves. The rejection reads `The SET is signed with the algorithm ES256, which is
+not accepted`: a transmitter that pushes gets it as the description of the error, a receiver that
+polls logs it with a warning and reports it with its next poll. If the transmitter can sign with another key, RSA with 3072 bits or more or a key on P-384
+or P-521, that is the better way. If it cannot, list the algorithms the receiver accepts. The list
+replaces the default, so it names everything that is accepted and not only `ES256`:
+
+```json
+{
+  "EasySsf": {
+    "Receiver": {
+      "SetValidation": {
+        "AcceptedAlgorithms": [ "RS256", "PS256", "ES256", "ES384", "ES512" ]
+      }
+    }
+  }
+}
+```
+
+As environment variables that is `EasySsf__Receiver__SetValidation__AcceptedAlgorithms__0=RS256`,
+`...__1=PS256` and so on, and for one of several transmitters the setting goes under
+`EasySsf:Receiver:Transmitters:<name>:SetValidation`. Without the hosting package:
+
+```csharp
+SsfSetVerifierOptions options = new();
+options.AcceptedAlgorithms.Add("ES256");   // in addition to the default algorithms
+```
+
+The receiver logs a warning for the transmitter when it starts, as a reminder that the algorithm
+is on its way out; the SETs are verified as any other, with a key on the curve of the algorithm.
+The same holds on the other side: a client assertion the receiver signs with a P-256 key
+(`OAuth2:PrivateKeyJwt`) is signed with `ES256` and warned about.
 
 ## Receiving pushed SETs
 

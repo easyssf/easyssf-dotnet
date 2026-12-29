@@ -218,6 +218,8 @@ prereleases follow the Java development line (`0.7.0-alpha.N` alongside `0.7.0-S
   nothing else, with its streams and SETs in a SQLite file, a signing key that is kept and the
   header of a push encrypted, and `EasySsf.Examples.Relay`, a receiver and a transmitter in one
   application that passes on what it hears as SETs of its own. No Docker and no Keycloak.
+- The README says how a receiver accepts SETs signed with `ES256`, which stays off by default as
+  in the Java library ("Accepting ES256").
 - **For code that produces what a receiver reads**, in `EasySsf.Core`:
   `SsfTransmitterMetadata.CreateBuilder(issuer)` writes the metadata of a transmitter, a method for
   each member of SSF 1.0, section 7.1 and `Claim(name, value)` for any other, and `Parse` and the

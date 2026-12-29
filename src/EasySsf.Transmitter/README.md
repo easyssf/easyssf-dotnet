@@ -97,7 +97,7 @@ await transmitter.PublishAsync(SsfCaepEvent.Of("CaepSessionRevoked", null)!, Ssf
 | `Outbox:PushTimeout` | `00:00:10` | How long one push may take. |
 | `Outbox:DeliveredRetention` | `01:00:00` | How long a delivered SET is kept. |
 | `Outbox:DeadLetterRetention` | `7.00:00:00` | How long a SET that was given up is kept. |
-| `Signing:Key` | | The private key in PEM format, RSA or elliptic curve: a file, or the text. Without one a key is made at startup and lost at shutdown, with a warning. |
+| `Signing:Key` | | The private key in PEM format, RSA or elliptic curve: a file, or the text. Without one a key is made at startup and lost at shutdown, with a warning. A key on the curve P-256 signs with `ES256`, which a receiver of this library and of easyssf for Java rejects unless it is [told to accept it](../../README.md#accepting-es256): prefer RSA, P-384 or P-521. |
 | `Signing:KeyPassword` | | The password of an encrypted key. |
 | `Signing:KeyId` | `ssf-1` | The `kid` of the key. |
 | `Receivers:<name>:AccessToken` | | The fixed bearer token of a receiver. |
