@@ -27,6 +27,7 @@ public sealed class DbSsfStoresHostedService(IServiceProvider services, IOptions
         DbSsfStores stores = services.GetService(typeof(DbSsfStores)) as DbSsfStores
             ?? throw new InvalidOperationException("DbSsfStores is not registered, call AddDatabaseStores()");
         bool create = SsfReceiverDataExtensions.CreateTables(receiver.Data, stores.Db);
+        await PrepareSchemaAsync(stores.Db, receiver.Data.TablePrefix, create, cancellationToken).ConfigureAwait(false);
         List<IDbSsfExpiringStore> expiring = [];
         if (receiver.Dedup.Enabled)
         {
@@ -45,6 +46,34 @@ public sealed class DbSsfStoresHostedService(IServiceProvider services, IOptions
         expiring.Add(stores.AckStore);
         _cleanup = new DbSsfStoreCleanup(expiring, receiver.Data.CleanupInterval,
             services.GetService(typeof(ILogger<DbSsfStoreCleanup>)) as ILogger<DbSsfStoreCleanup>);
+    }
+
+    /// <summary>
+    /// Where the tables may be created and changed, brings them to the schema of this release: all
+    /// three, also the one of a store that is disabled, as the migrations are those of the schema
+    /// and not of a store. Where they may not, checks that an installation that left the migrations
+    /// to the receiver before is at the version of the release; an installation with a migration
+    /// tool has no rows of the receiver in the version table and is taken at its word.
+    /// </summary>
+    private async ValueTask PrepareSchemaAsync(ISsfDbOperations db, string tablePrefix, bool create, CancellationToken cancellationToken)
+    {
+        if (create)
+        {
+            IReadOnlyList<DbSsfVersionedMigration> applied = await DbSsfSchema.MigrateAsync(db, tablePrefix, cancellationToken).ConfigureAwait(false);
+            if (applied.Count > 0)
+            {
+                logger.LogInformation("Brought the tables of the easyssf receiver to schema version {Version}: {Migrations}", applied[^1].Version,
+                    string.Join(", ", applied.Select(migration => migration.Version + " " + migration.Description)));
+            }
+            return;
+        }
+        string? mismatch = await DbSsfSchema.MismatchAsync(db, tablePrefix, cancellationToken).ConfigureAwait(false);
+        if (mismatch is not null)
+        {
+            throw new InvalidOperationException("The tables of the easyssf receiver are not at the schema of this release: " + mismatch
+                + ". Apply the scripts in " + DbSsfSchema.MigrationLocation + ", or set " + SsfReceiverDefaults.ConfigurationSection
+                + ":Data:InitializeSchema=Always to have them applied on startup");
+        }
     }
 
     public Task StartAsync(CancellationToken cancellationToken)

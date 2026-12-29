@@ -1,8 +1,8 @@
 -- Tables of the database stores of the easyssf receiver (EasySsf.Receiver.Data), as this release expects them (a fresh installation).
 -- Timestamps are milliseconds since the epoch. On Oracle use NUMBER(19) instead of BIGINT.
--- Installations that migrate from release to release use the scripts in migration/ instead, one per release
--- that changed the schema, named for Flyway and plain SQL for any other migration tool. The same tables are
--- used by the Java library easyssf, so an application of either can share them.
+-- Installations that migrate from release to release use the numbered scripts in migration/ instead, named for
+-- Flyway: V1 is the schema of 0.9.0 and each later number one change. DbSsfSchema.MigrateAsync applies them.
+-- The same tables are used by the Java library easyssf, so an application of either can share them.
 
 -- SETs that were processed or are being processed (STATE 'PROCESSED' / 'IN_PROGRESS', STATE_CHANGED_AT the time
 -- of the last state change, which also fences the claim), see DbSsfJtiDedupStore.

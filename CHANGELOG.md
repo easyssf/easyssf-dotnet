@@ -17,7 +17,27 @@ prereleases follow the Java development line (`0.7.0-alpha.N` alongside `0.7.0-S
 
 ## [Unreleased]
 
+### Breaking changes
+
+- **The schema of the database stores has versions.** Where the receiver may change the tables
+  (`Data:InitializeSchema` `Embedded` on SQLite, or `Always`) it creates a table
+  `EASYSSF_SCHEMA_VERSION` (with your table prefix), creates all three tables of the stores, also
+  the one of a store the application does not use, and applies numbered migrations:
+  `V1__baseline.sql` is the schema of 0.9.0. Tables of an earlier release are brought to the
+  baseline first. With `Never` nothing changes, unless the version table says the tables are
+  behind: then the host does not start. An installation with its own migration tool runs the
+  numbered scripts from `V2` on; `V1` creates what it has. The version table is the one of easyssf
+  for Java, component `receiver`, so an application of either can share it.
+
 ### Added
+
+- `DbSsfMigrator`, `DbSsfVersionedMigration` and `DbSsfScripts` in `EasySsf.Receiver.Data` apply
+  numbered schema migrations through `ISsfDbOperations` and note them in the version table: each
+  once, in order, with one of several nodes that start together doing the work. On `DbSsfSchema`:
+  `MigrateAsync`, `MismatchAsync`, `VersionedMigrations`, `VersionedMigrationScripts`,
+  `MigrationScript` and `SchemaVersionTable`. `ISsfDbOperations.DatabaseProductNameAsync()` is a
+  new default interface method that returns `null`; `DataSourceSsfDbOperations` implements it and
+  has `DatabaseProductName` to set it for an unknown provider.
 
 - `SsfDeliveryProtocol` in `EasySsf.Core` holds the names of the delivery methods as constants: the
   media type and the `typ` of a SET, the members of a poll request and response (RFC 8936), the

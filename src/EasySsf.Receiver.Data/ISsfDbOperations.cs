@@ -64,4 +64,16 @@ public interface ISsfDbOperations
     /// Whether the table exists.
     /// </summary>
     ValueTask<bool> TableExistsAsync(string table, CancellationToken cancellationToken = default);
+
+    /// <summary>
+    /// The name of the database product, as the Java library reads it from its JDBC driver:
+    /// <c>PostgreSQL</c>, <c>MySQL</c>, <c>MariaDB</c>, <c>SQLite</c>, <c>Microsoft SQL Server</c>,
+    /// <c>Oracle</c>. The schema takes it to choose the statements and the migration script that
+    /// differ between databases, see <see cref="DbSsfSchema.VersionedMigrations"/>.
+    /// </summary>
+    /// <returns>the name, or <see langword="null"/> if it is not known, which this default returns</returns>
+    ValueTask<string?> DatabaseProductNameAsync(CancellationToken cancellationToken = default)
+    {
+        return ValueTask.FromResult<string?>(null);
+    }
 }

@@ -22,10 +22,25 @@ public static partial class DbSsfSchema
     public const string SchemaLocation = "schema.sql of EasySsf.Receiver.Data (DbSsfSchema.SchemaSql)";
 
     /// <summary>
-    /// Where the versioned migration scripts are, one per release that changed the schema, named for
-    /// Flyway (<c>V0_1_0__...sql</c>) and plain SQL for any other tool, see <see cref="Migrations"/>.
+    /// Where the migration scripts are, named for Flyway and plain SQL for any other tool.
+    /// <c>V1__baseline.sql</c> is the schema of release 0.9.0, where the schema got its versions,
+    /// and every change since is a numbered script, with a variant for a database where its SQL
+    /// differs; <see cref="MigrateAsync"/> applies them and <see cref="MigrationScript"/> returns
+    /// their text. The scripts named by a release (<c>V0_1_0__...sql</c> to <c>V0_4_0__...sql</c>,
+    /// <see cref="Migrations"/>) are the way from the first release to that baseline.
     /// </summary>
-    public const string MigrationLocation = "migration/ of EasySsf.Receiver.Data (DbSsfSchema.Migrations)";
+    public const string MigrationLocation = "migration/ of EasySsf.Receiver.Data (DbSsfSchema.MigrationScript)";
+
+    /// <summary>
+    /// What the rows of the receiver are marked with in the version table.
+    /// </summary>
+    public const string Component = DbSsfMigrator.Receiver;
+
+    /// <summary>
+    /// The migrations in their order, by the name of their script without the suffix. A new one is
+    /// added at the end and never changed after its release.
+    /// </summary>
+    private static readonly string[] VersionedMigrationNames = ["V1__baseline"];
 
     private static readonly string[] MigrationNames =
     [
@@ -46,10 +61,142 @@ public static partial class DbSsfSchema
     public static string SchemaSql => Schema.Value;
 
     /// <summary>
-    /// The migration scripts, oldest first: a fresh installation runs all of them, or
-    /// <see cref="SchemaSql"/>; an installation of an older release runs those it has not run yet.
+    /// The migration scripts of the releases before the schema had versions, oldest first: they
+    /// lead from the first release to the baseline, version 1 of <see cref="VersionedMigrations"/>.
+    /// An installation of such a release runs those it has not run yet, or leaves it to
+    /// <see cref="MigrateAsync"/>.
     /// </summary>
     public static IReadOnlyList<DbSsfMigration> Migrations => MigrationScripts.Value;
+
+    /// <summary>
+    /// The names of the numbered migration scripts in their order, without the suffix:
+    /// <c>V1__baseline</c>. <see cref="MigrationScript"/> returns the text of
+    /// <c>&lt;name&gt;.sql</c> and, where a database has a variant, of
+    /// <c>&lt;name&gt;.&lt;database&gt;.sql</c>, see <see cref="DbSsfScripts.Database"/>.
+    /// </summary>
+    public static IReadOnlyList<string> VersionedMigrationScripts { get; } = Array.AsReadOnly(VersionedMigrationNames);
+
+    /// <summary>
+    /// The text of a migration script, with the default table prefix, for an installation that
+    /// applies the scripts with a migration tool.
+    /// </summary>
+    /// <param name="fileName">the name of the file, <c>V1__baseline.sql</c></param>
+    /// <returns>the script, <see langword="null"/> if there is none of that name</returns>
+    public static string? MigrationScript(string fileName)
+    {
+        ArgumentNullException.ThrowIfNull(fileName);
+        using System.IO.Stream? stream = typeof(DbSsfSchema).Assembly.GetManifestResourceStream("migration/" + fileName);
+        if (stream is null)
+        {
+            return null;
+        }
+        using StreamReader reader = new(stream);
+        return reader.ReadToEnd();
+    }
+
+    /// <summary>
+    /// The name of the table that says which migrations a database has seen. The rows of the
+    /// receiver in it are the ones of the component <see cref="Component"/>: a transmitter in the
+    /// same database, under the same prefix, has its own rows there, and neither applies a migration
+    /// of the other. The Java library easyssf keeps the same table.
+    /// </summary>
+    public static string SchemaVersionTable(string tablePrefix)
+    {
+        return ValidPrefix(tablePrefix) + "SCHEMA_VERSION";
+    }
+
+    /// <summary>
+    /// The migrations of this release in their order, read from the numbered scripts.
+    /// <list type="number">
+    /// <item><description>The tables as release 0.9.0 has them.</description></item>
+    /// </list>
+    /// A migration is never changed once it is released: what changes later is one more.
+    /// </summary>
+    /// <param name="tablePrefix">the prefix of the table names</param>
+    /// <param name="databaseProductName">
+    /// the name of the database, see <see cref="ISsfDbOperations.DatabaseProductNameAsync"/>, which
+    /// chooses the statements where they differ; may be <see langword="null"/>
+    /// </param>
+    public static IReadOnlyList<DbSsfVersionedMigration> VersionedMigrations(string tablePrefix, string? databaseProductName)
+    {
+        // refuses a prefix that is no part of a name
+        ValidPrefix(tablePrefix);
+        return DbSsfScripts.Migrations(VersionedMigrationNames, databaseProductName, MigrationScript,
+            statement => DbSsfScripts.Prefixed(statement, DefaultTablePrefix, tablePrefix));
+    }
+
+    /// <summary>
+    /// Brings the tables of the stores to the schema of this release: creates them in a database
+    /// that is new, and applies the migrations a database has not seen. Safe to call from every node
+    /// on every start; of several that call it at once, one does the work, see
+    /// <see cref="DbSsfMigrator"/>.
+    /// <para>
+    /// Tables that are there without rows of the receiver in the version table are from a release
+    /// before the schema had versions. They are brought to where release 0.9.0 left them, which is
+    /// version 1: a table that is missing is created and a column an older release lacks is added,
+    /// as <see cref="PrepareTableAsync(ISsfDbOperations, string, IReadOnlyList{string}, IReadOnlyList{DbSsfSchemaUpgrade}, bool, string?, CancellationToken)"/>
+    /// does. What came after that is applied as for any other database.
+    /// </para>
+    /// </summary>
+    /// <param name="db">runs the statements</param>
+    /// <param name="tablePrefix">the prefix of the table names</param>
+    /// <param name="cancellationToken">cancels the call</param>
+    /// <returns>the migrations that were applied by this call</returns>
+    /// <exception cref="SsfDbException">if a migration fails or one that was started has not finished</exception>
+    public static async ValueTask<IReadOnlyList<DbSsfVersionedMigration>> MigrateAsync(ISsfDbOperations db, string tablePrefix,
+            CancellationToken cancellationToken = default)
+    {
+        ArgumentNullException.ThrowIfNull(db);
+        IReadOnlyList<DbSsfVersionedMigration> migrations = VersionedMigrations(tablePrefix,
+            await db.DatabaseProductNameAsync(cancellationToken).ConfigureAwait(false));
+        DbSsfMigrator migrator = new(db, SchemaVersionTable(tablePrefix), Component);
+        // decided by the node that applies version 1 and by no other: one that looked before would
+        // take the tables another node is just creating for old ones
+        return await migrator.MigrateAsync(migrations, async (migration, cancellation) =>
+        {
+            if (migration.Version != 1)
+            {
+                return false;
+            }
+            bool any = false;
+            foreach (string table in new[] { ProcessedSetTable(tablePrefix), RevocationTable(tablePrefix), PollAckTable(tablePrefix) })
+            {
+                any |= await db.TableExistsAsync(table, cancellation).ConfigureAwait(false);
+            }
+            if (!any)
+            {
+                return false;
+            }
+            await PrepareTableAsync(db, ProcessedSetTable(tablePrefix), CreateProcessedSetTable(tablePrefix), ProcessedSetUpgrades(tablePrefix), true,
+                null, cancellation).ConfigureAwait(false);
+            await PrepareTableAsync(db, RevocationTable(tablePrefix), CreateRevocationTable(tablePrefix), true, null, cancellation).ConfigureAwait(false);
+            await PrepareTableAsync(db, PollAckTable(tablePrefix), CreatePollAckTable(tablePrefix), true, null, cancellation).ConfigureAwait(false);
+            return true;
+        }, cancellationToken).ConfigureAwait(false);
+    }
+
+    /// <summary>
+    /// Says whether the tables are at the schema of this release, without changing anything: for an
+    /// installation that applies the scripts by other means.
+    /// </summary>
+    /// <param name="db">runs the queries</param>
+    /// <param name="tablePrefix">the prefix of the table names</param>
+    /// <param name="cancellationToken">cancels the call</param>
+    /// <returns>
+    /// what is wrong, in a sentence; <see langword="null"/> if nothing is, and also if the version
+    /// table has no row of the receiver, as a migration tool keeps the versions in a table of its own
+    /// </returns>
+    public static async ValueTask<string?> MismatchAsync(ISsfDbOperations db, string tablePrefix, CancellationToken cancellationToken = default)
+    {
+        ArgumentNullException.ThrowIfNull(db);
+        DbSsfMigrator migrator = new(db, SchemaVersionTable(tablePrefix), Component);
+        if (!await migrator.StartedAsync(cancellationToken).ConfigureAwait(false))
+        {
+            return null;
+        }
+        return await migrator.MismatchAsync(VersionedMigrations(tablePrefix, await db.DatabaseProductNameAsync(cancellationToken).ConfigureAwait(false)),
+            cancellationToken).ConfigureAwait(false);
+    }
 
     /// <summary>
     /// The name of the table of the <see cref="DbSsfJtiDedupStore"/>.

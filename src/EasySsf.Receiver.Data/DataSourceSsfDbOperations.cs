@@ -47,6 +47,8 @@ public class DataSourceSsfDbOperations : ISsfDbOperations
 
     private readonly Func<DbConnection> _connections;
 
+    private string? _databaseProductName;
+
     /// <param name="dataSource">the data source of the application, used for a connection per statement</param>
     public DataSourceSsfDbOperations(DbDataSource dataSource)
         : this(Connections(dataSource))
@@ -79,6 +81,14 @@ public class DataSourceSsfDbOperations : ISsfDbOperations
     /// class 42 (and the classes some databases use instead) or a known message by default.
     /// </summary>
     public Func<DbException, bool> IsMissingTable { get; set; } = DefaultIsMissingTable;
+
+    /// <summary>
+    /// The name of the database product, for a provider <see cref="DatabaseProductNameAsync"/> does
+    /// not recognise: <c>PostgreSQL</c>, <c>MySQL</c>, <c>MariaDB</c>, <c>SQLite</c>,
+    /// <c>Microsoft SQL Server</c>, <c>Oracle</c>. <see langword="null"/> by default, which leaves
+    /// it to the connection.
+    /// </summary>
+    public string? DatabaseProductName { get; set; }
 
     /// <summary>
     /// Whether the connections are to an embedded database (SQLite), which an application creates
@@ -173,6 +183,59 @@ public class DataSourceSsfDbOperations : ISsfDbOperations
                 return false;
             }
             throw new SsfDbException($"Could not run {sql}: {ex.Message}", ex.SqlState, ex);
+        }
+    }
+
+    /// <summary>
+    /// The name of the database product: <see cref="DatabaseProductName"/> if it is set, otherwise
+    /// what the type of the connection says (Npgsql, MySqlConnector and MySql.Data,
+    /// Microsoft.Data.Sqlite and System.Data.SQLite, Microsoft.Data.SqlClient, Oracle). ADO.NET has
+    /// no name of the product as JDBC has. A MariaDB server is told from MySQL by the version it
+    /// reports, which names it, so that it gets the collation it knows.
+    /// </summary>
+    /// <returns>the name, <see langword="null"/> for a provider that is not known</returns>
+    public async ValueTask<string?> DatabaseProductNameAsync(CancellationToken cancellationToken = default)
+    {
+        if (DatabaseProductName is { } configured)
+        {
+            return configured;
+        }
+        if (_databaseProductName is { } known)
+        {
+            return (known.Length == 0) ? null : known;
+        }
+        try
+        {
+            await using DbConnection connection = _connections();
+            string type = connection.GetType().FullName ?? connection.GetType().Name;
+            string? name = null;
+            if (type.Contains("Npgsql", StringComparison.OrdinalIgnoreCase))
+            {
+                name = "PostgreSQL";
+            }
+            else if (type.Contains("Sqlite", StringComparison.OrdinalIgnoreCase))
+            {
+                name = "SQLite";
+            }
+            else if (type.Contains("Oracle", StringComparison.OrdinalIgnoreCase))
+            {
+                name = "Oracle";
+            }
+            else if (type.Contains("MySql", StringComparison.OrdinalIgnoreCase) || type.Contains("MariaDb", StringComparison.OrdinalIgnoreCase))
+            {
+                await connection.OpenAsync(cancellationToken).ConfigureAwait(false);
+                name = connection.ServerVersion.Contains("MariaDB", StringComparison.OrdinalIgnoreCase) ? "MariaDB" : "MySQL";
+            }
+            else if (type.Contains("SqlClient", StringComparison.OrdinalIgnoreCase))
+            {
+                name = "Microsoft SQL Server";
+            }
+            _databaseProductName = name ?? "";
+            return name;
+        }
+        catch (DbException ex)
+        {
+            throw new SsfDbException("Could not read the name of the database: " + ex.Message, ex.SqlState, ex);
         }
     }
 

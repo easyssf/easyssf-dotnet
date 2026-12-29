@@ -74,6 +74,58 @@ public sealed class SsfReceiverDataExtensionsTests : IClassFixture<TestTransmitt
     }
 
     [Fact]
+    public async Task TablesThatAreBehindTheirVersionsFailTheStartWhereTheyMayNotBeChanged()
+    {
+        await using TestDatabase db = await TestDatabase.OpenAsync(TestDatabase.Sqlite);
+        // an installation that left the migrations to the receiver, at a version before this release
+        foreach (string statement in DbSsfSchema.Statements(DbSsfSchema.SchemaSql))
+        {
+            await db.ExecuteAsync(statement);
+        }
+        DbSsfMigrator versions = new(db.Db, DbSsfSchema.SchemaVersionTable("EASYSSF_"), DbSsfSchema.Component);
+        await versions.BaselineAsync([]);
+        await db.UpdateAsync("INSERT INTO EASYSSF_SCHEMA_VERSION (COMPONENT, VERSION, DESCRIPTION, STARTED_AT) VALUES (?, ?, ?, ?)",
+            DbSsfSchema.Component, 1, "baseline", 0L);
+        ServiceCollection services = new();
+        services.AddReceiver(ReceiverServices.Settings(_transmitter, ("EasySsf:Receiver:Data:InitializeSchema", "Never")), _transmitter)
+            .AddDatabaseStores(_ => db.Db);
+        await using ServiceProvider provider = services.BuildServiceProvider();
+
+        InvalidOperationException ex = await Assert.ThrowsAsync<InvalidOperationException>(() => StartAsync(provider));
+        Assert.Contains("migration 1 of 'receiver' (baseline) was started and did not finish", ex.Message);
+        Assert.Contains("migration/", ex.Message);
+        Assert.Contains("Data:InitializeSchema=Always", ex.Message);
+
+        // finished by whoever looked at it: the receiver starts
+        await db.UpdateAsync("UPDATE EASYSSF_SCHEMA_VERSION SET FINISHED_AT = ? WHERE COMPONENT = ?", 1L, DbSsfSchema.Component);
+        await versions.BaselineAsync(DbSsfSchema.VersionedMigrations("EASYSSF_", "SQLite"));
+        await StartAsync(provider);
+        await StopAsync(provider);
+    }
+
+    [Fact]
+    public async Task TablesAreBroughtToTheSchemaOfTheReleaseAndTheVersionIsNotedWhereTheyMayBeCreated()
+    {
+        await using TestDatabase db = await TestDatabase.OpenAsync(TestDatabase.Sqlite);
+        ServiceCollection services = new();
+        // also the table of a store that is disabled: the migrations are those of the schema
+        services.AddReceiver(ReceiverServices.Settings(_transmitter, ("EasySsf:Receiver:Revocation:Enabled", "false")), _transmitter)
+            .AddDatabaseStores(_ => db.Db);
+        await using ServiceProvider provider = services.BuildServiceProvider();
+        await StartAsync(provider);
+        await StopAsync(provider);
+
+        Assert.True(await db.Db.TableExistsAsync("EASYSSF_REVOCATION"));
+        Assert.Null(await DbSsfSchema.MismatchAsync(db.Db, "EASYSSF_"));
+        int expected = DbSsfSchema.VersionedMigrations("EASYSSF_", null).Count;
+        Assert.Equal(expected, await new DbSsfMigrator(db.Db, "EASYSSF_SCHEMA_VERSION", DbSsfSchema.Component).VersionAsync());
+        // a second start finds nothing to do
+        await StartAsync(provider);
+        await StopAsync(provider);
+        Assert.Equal(expected, await db.CountAsync("EASYSSF_SCHEMA_VERSION"));
+    }
+
+    [Fact]
     public async Task DisabledStoresLeaveTheStateInMemory()
     {
         await using TestDatabase db = await TestDatabase.OpenAsync(TestDatabase.Sqlite);
