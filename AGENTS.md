@@ -289,7 +289,9 @@ NuGet.org alone.
 - CI (`.github/workflows/ci.yml`) runs the cheap checks first: sign-off, then a link and spell
   check of the Markdown files for documentation changes, then formatting, build and tests on
   Ubuntu; Windows and macOS follow only when that passes. A change that touches only `.md` files
-  runs no build at all. `status` is the required check. `conformance.yml` runs the four conformance
+  runs no build at all. `etc/check-links.sh` and `etc/check-spelling.sh` run the two checks of the
+  docs job locally, with the same configuration (`.lychee.toml`, `_typos.toml`), for all Markdown
+  files or the ones named; run them when a `.md` file changes. `status` is the required check. `conformance.yml` runs the four conformance
   plans on demand (`workflow_dispatch`), one job per plan. `release.yml` publishes a release, see
   "Releasing".
 - When a change touches verification, push handling or de-duplication, add the negative test

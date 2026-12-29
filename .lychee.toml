@@ -1,5 +1,6 @@
 # Link checker configuration for the Markdown files, run by the docs job of ci.yml:
 #   lychee --config .lychee.toml '**/*.md'
+# and locally by etc/check-links.sh.
 
 no_progress = true
 # GitHub anchors such as README.md#build are checked as well
@@ -8,7 +9,7 @@ include_fragments = "anchor-only"
 accept = ["200..=206", "429"]
 max_retries = 2
 timeout = 20
-exclude_path = ["bin", "obj", "scratch", "node_modules"]
+exclude_path = ["bin", "obj", "scratch", "node_modules", ".claude"]
 exclude = [
   # placeholders and local services used in examples and tests
   "^https?://localhost",
