@@ -94,20 +94,44 @@ public sealed class SsfStreamClient
     }
 
     /// <summary>
-    /// Creates a stream.
+    /// Creates a stream (SSF 1.0, section 8.1.1.1). The members the request names are sent, its
+    /// additional properties as they are.
     /// </summary>
     /// <exception cref="SsfStreamIssuerMismatchException">
     /// if the transmitter created the stream with another issuer than its own, the stream must not
     /// be used then
     /// </exception>
-    /// <seealso cref="SsfStreamConfiguration.Push"/>
-    /// <seealso cref="SsfStreamConfiguration.Poll"/>
-    public async Task<SsfStreamConfiguration> CreateStreamAsync(SsfStreamConfiguration stream, CancellationToken cancellationToken = default)
+    /// <seealso cref="SsfStreamRequest.Push"/>
+    /// <seealso cref="SsfStreamRequest.Poll"/>
+    public Task<SsfStreamConfiguration> CreateStreamAsync(SsfStreamRequest stream, CancellationToken cancellationToken = default)
     {
         ArgumentNullException.ThrowIfNull(stream);
-        Uri endpoint = await ConfigurationEndpointAsync(cancellationToken).ConfigureAwait(false);
-        SsfStreamConfiguration created = new(await ExchangeObjectAsync(HttpMethod.Post, endpoint, stream.ToJsonObject(), cancellationToken).ConfigureAwait(false));
-        return await CheckIssuerAsync(created, cancellationToken).ConfigureAwait(false);
+        return SendStreamAsync(HttpMethod.Post, null, stream.ToJsonObject(), cancellationToken);
+    }
+
+    /// <summary>
+    /// Creates a stream from a configuration, all its members sent as they are.
+    /// </summary>
+    /// <exception cref="SsfStreamIssuerMismatchException">if the stream has another issuer than the transmitter</exception>
+    [Obsolete("What a receiver asks of a stream is a SsfStreamRequest: use CreateStreamAsync(SsfStreamRequest). Removed in a release after 0.10.0.")]
+    public Task<SsfStreamConfiguration> CreateStreamAsync(SsfStreamConfiguration stream, CancellationToken cancellationToken = default)
+    {
+        ArgumentNullException.ThrowIfNull(stream);
+        return SendStreamAsync(HttpMethod.Post, null, stream.ToJsonObject(), cancellationToken);
+    }
+
+    /// <summary>
+    /// Updates the members of a stream the request names, the others are left as they are (SSF
+    /// 1.0, section 8.1.1.3).
+    /// </summary>
+    /// <param name="streamId">the stream</param>
+    /// <param name="changes">the members to change: <c>SsfStreamRequest.CreateBuilder().Description("...").Build()</c></param>
+    /// <param name="cancellationToken">cancels the call</param>
+    /// <exception cref="SsfStreamIssuerMismatchException">if the stream has another issuer than the transmitter</exception>
+    public Task<SsfStreamConfiguration> UpdateStreamAsync(string streamId, SsfStreamRequest changes, CancellationToken cancellationToken = default)
+    {
+        ArgumentNullException.ThrowIfNull(changes);
+        return SendStreamAsync(HttpMethod.Patch, streamId, changes.ToJsonObject(), cancellationToken);
     }
 
     /// <summary>
@@ -117,24 +141,44 @@ public sealed class SsfStreamClient
     /// <param name="changes">the members to change</param>
     /// <param name="cancellationToken">cancels the call</param>
     /// <exception cref="SsfStreamIssuerMismatchException">if the stream has another issuer than the transmitter</exception>
-    public async Task<SsfStreamConfiguration> UpdateStreamAsync(string streamId, JsonObject changes, CancellationToken cancellationToken = default)
+    [Obsolete("What a receiver asks of a stream is a SsfStreamRequest: use UpdateStreamAsync(string, SsfStreamRequest). Removed in a release after 0.10.0.")]
+    public Task<SsfStreamConfiguration> UpdateStreamAsync(string streamId, JsonObject changes, CancellationToken cancellationToken = default)
     {
         ArgumentNullException.ThrowIfNull(changes);
-        Uri endpoint = await ConfigurationEndpointAsync(cancellationToken).ConfigureAwait(false);
-        SsfStreamConfiguration updated = new(await ExchangeObjectAsync(HttpMethod.Patch, endpoint, WithStreamId(changes, streamId), cancellationToken).ConfigureAwait(false));
-        return await CheckIssuerAsync(updated, cancellationToken).ConfigureAwait(false);
+        return SendStreamAsync(HttpMethod.Patch, streamId, changes, cancellationToken);
     }
 
     /// <summary>
-    /// Replaces the configuration of a stream.
+    /// Replaces the configuration of a stream with what the request names (SSF 1.0, section
+    /// 8.1.1.4).
     /// </summary>
     /// <exception cref="SsfStreamIssuerMismatchException">if the stream has another issuer than the transmitter</exception>
-    public async Task<SsfStreamConfiguration> ReplaceStreamAsync(string streamId, SsfStreamConfiguration stream, CancellationToken cancellationToken = default)
+    public Task<SsfStreamConfiguration> ReplaceStreamAsync(string streamId, SsfStreamRequest stream, CancellationToken cancellationToken = default)
     {
         ArgumentNullException.ThrowIfNull(stream);
+        return SendStreamAsync(HttpMethod.Put, streamId, stream.ToJsonObject(), cancellationToken);
+    }
+
+    /// <summary>
+    /// Replaces the configuration of a stream, all members of the given one sent as they are.
+    /// </summary>
+    /// <exception cref="SsfStreamIssuerMismatchException">if the stream has another issuer than the transmitter</exception>
+    [Obsolete("What a receiver asks of a stream is a SsfStreamRequest: use ReplaceStreamAsync(string, SsfStreamRequest). Removed in a release after 0.10.0.")]
+    public Task<SsfStreamConfiguration> ReplaceStreamAsync(string streamId, SsfStreamConfiguration stream, CancellationToken cancellationToken = default)
+    {
+        ArgumentNullException.ThrowIfNull(stream);
+        return SendStreamAsync(HttpMethod.Put, streamId, stream.ToJsonObject(), cancellationToken);
+    }
+
+    /// <summary>
+    /// Sends a body to the configuration endpoint, for a stream that exists with its identifier.
+    /// </summary>
+    internal async Task<SsfStreamConfiguration> SendStreamAsync(HttpMethod method, string? streamId, JsonObject body, CancellationToken cancellationToken)
+    {
         Uri endpoint = await ConfigurationEndpointAsync(cancellationToken).ConfigureAwait(false);
-        SsfStreamConfiguration replaced = new(await ExchangeObjectAsync(HttpMethod.Put, endpoint, WithStreamId(stream.ToJsonObject(), streamId), cancellationToken).ConfigureAwait(false));
-        return await CheckIssuerAsync(replaced, cancellationToken).ConfigureAwait(false);
+        JsonObject sent = (streamId is null) ? body : WithStreamId(body, streamId);
+        SsfStreamConfiguration stream = new(await ExchangeObjectAsync(method, endpoint, sent, cancellationToken).ConfigureAwait(false));
+        return await CheckIssuerAsync(stream, cancellationToken).ConfigureAwait(false);
     }
 
     /// <summary>
@@ -376,7 +420,7 @@ public sealed class SsfStreamClient
 
     private static SsfStreamStatus ToStatus(JsonElement claims)
     {
-        return new SsfStreamStatus(claims.StringMember("stream_id"), claims.StringMember("status"), claims.StringMember("reason"));
+        return SsfStreamStatus.From(claims) ?? new SsfStreamStatus(null, null, null);
     }
 
     private static Uri WithStreamId(Uri endpoint, string streamId)

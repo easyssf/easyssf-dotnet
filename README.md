@@ -754,7 +754,7 @@ ClientCredentialsSsfTransmitterTokenProvider tokens = new(http,
 SsfReceiverStream receiverStream = new();
 SsfStreamClient streamClient = new(http, tokens, metadata);
 SsfStreamRegistrar registrar = SsfStreamRegistrar.ForManagedStream(streamClient, receiverStream,
-    SsfStreamConfiguration.Poll(["CaepSessionRevoked", "CaepCredentialChange"], "my-app"));
+    SsfStreamRequest.Poll(["CaepSessionRevoked", "CaepCredentialChange"], "my-app"));
 
 SsfSetVerifierOptions verifierOptions = new() { ExpectedAudiencesProvider = () => receiverStream.Audience };
 JwtSsfSetVerifier verifier = new(issuer, async ct => (await metadata.ResolveAsync(ct)).JwksUri!, http, verifierOptions);
@@ -820,7 +820,7 @@ The poller sends the access token only to a poll endpoint that passes `SsfPoller
 `https` or `http` on loopback addresses, whether the endpoint was configured or taken from the
 stream; set it to `SsfTransmitterUriPolicy.Insecure` for a transmitter without TLS in a test setup.
 
-For push delivery, register with `SsfStreamConfiguration.Push(endpointUrl, authorizationHeader,
+For push delivery, register with `SsfStreamRequest.Push(endpointUrl, authorizationHeader,
 events, description)` and leave the poller out; `transmitter.PushAuthorizationHeader` is what
 the `SsfPushHandler` then expects. Several transmitters go into an `SsfTransmitters`, whose
 `Verifier` routes SETs by issuer and whose `PushAuthorizationHeader` looks the header up per

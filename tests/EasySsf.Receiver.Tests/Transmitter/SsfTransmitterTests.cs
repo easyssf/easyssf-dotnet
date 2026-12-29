@@ -30,7 +30,7 @@ public sealed class SsfTransmitterTests(TestTransmitter transmitter) : IClassFix
         ISsfTransmitterTokenProvider tokenProvider = SsfTransmitterTokenProviders.Fixed(TestTransmitter.DefaultAccessToken);
         SsfStreamClient streamClient = new(http, tokenProvider, metadataResolver);
         using SsfStreamRegistrar registrar = SsfStreamRegistrar.ForManagedStream(streamClient, receiverStream,
-            SsfStreamConfiguration.Poll(["CaepSessionRevoked"], null));
+            SsfStreamRequest.Poll(["CaepSessionRevoked"], null));
         using JwtSsfSetVerifier verifier = new(transmitter.Issuer, new Uri(transmitter.JwksUri), http);
         ISsfEventHandler handler = SsfEventHandler.Of((context, _) =>
         {

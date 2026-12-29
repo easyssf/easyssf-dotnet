@@ -4,6 +4,7 @@ using System.Text.Json.Nodes;
 using EasySsf.Core;
 using EasySsf.Core.Event;
 using EasySsf.Core.Stream;
+using EasySsf.Core.Support;
 using EasySsf.Receiver.Stream;
 using EasySsf.Receiver.Transmitter;
 using EasySsf.Testing;
@@ -91,7 +92,7 @@ public sealed class SsfStreamManagementTests : IClassFixture<TestTransmitter>, I
         Assert.Empty(await _streamClient.GetStreamsAsync());
 
         SsfStreamConfiguration created = await _streamClient.CreateStreamAsync(
-            SsfStreamConfiguration.Push(PushEndpoint, "Bearer secret", ["CaepSessionRevoked"], "test"));
+            SsfStreamRequest.Push(PushEndpoint, "Bearer secret", ["CaepSessionRevoked"], "test"));
         Assert.False(string.IsNullOrWhiteSpace(created.StreamId));
         Assert.Equal(_transmitter.Issuer, created.Issuer);
         Assert.Equal([TestTransmitter.ClientId + "/" + created.StreamId], created.Audience);
@@ -104,12 +105,12 @@ public sealed class SsfStreamManagementTests : IClassFixture<TestTransmitter>, I
         Assert.Equal(PushEndpoint, (await _streamClient.GetStreamAsync(created.StreamId!)).DeliveryEndpointUrl);
 
         SsfStreamConfiguration updated = await _streamClient.UpdateStreamAsync(created.StreamId!,
-            new JsonObject { ["events_requested"] = new JsonArray(SsfEventTypes.CaepCredentialChange) });
+            SsfStreamRequest.CreateBuilder().EventsRequested("CaepCredentialChange").Build());
         Assert.Equal([SsfEventTypes.CaepCredentialChange], updated.EventsRequested);
         Assert.Equal(PushEndpoint, updated.DeliveryEndpointUrl);
 
         SsfStreamConfiguration replaced = await _streamClient.ReplaceStreamAsync(created.StreamId!,
-            SsfStreamConfiguration.Push(PushEndpoint, null, ["CaepSessionRevoked"], "replaced"));
+            SsfStreamRequest.Push(PushEndpoint, null, ["CaepSessionRevoked"], "replaced"));
         Assert.Equal("replaced", replaced.Description);
         Assert.Equal(created.StreamId, replaced.StreamId);
 
@@ -144,7 +145,7 @@ public sealed class SsfStreamManagementTests : IClassFixture<TestTransmitter>, I
         using HttpClient scriptedHttp = new(scripted);
         using SsfTransmitterMetadataResolver metadataResolver = new(_transmitter.Issuer, null, _http);
         SsfStreamClient client = new(scriptedHttp, SsfTransmitterTokenProviders.Fixed("token"), metadataResolver);
-        SsfStreamConfiguration stream = SsfStreamConfiguration.Push(PushEndpoint, "Bearer top-secret", ["CaepSessionRevoked"], null);
+        SsfStreamRequest stream = SsfStreamRequest.Push(PushEndpoint, "Bearer top-secret", ["CaepSessionRevoked"], null);
 
         SsfStreamException ex = await Assert.ThrowsAsync<SsfStreamException>(() => client.CreateStreamAsync(stream));
         Assert.Equal(400, ex.StatusCode);
@@ -166,11 +167,11 @@ public sealed class SsfStreamManagementTests : IClassFixture<TestTransmitter>, I
     {
         // the transmitter does not return the header, so the receiver cannot tell whether the one it
         // expects now is the one the transmitter sends
-        string streamId = (await Registrar(SsfStreamConfiguration.Push(PushEndpoint, "Bearer old", ["CaepSessionRevoked"], null))
+        string streamId = (await Registrar(SsfStreamRequest.Push(PushEndpoint, "Bearer old", ["CaepSessionRevoked"], null))
             .RegisterAsync()).StreamId!;
         Assert.Equal("Bearer old", _transmitter.PushAuthorizationHeader(streamId));
 
-        SsfStreamConfiguration stream = await Registrar(SsfStreamConfiguration.Push(PushEndpoint, "Bearer new", ["CaepSessionRevoked"], null))
+        SsfStreamConfiguration stream = await Registrar(SsfStreamRequest.Push(PushEndpoint, "Bearer new", ["CaepSessionRevoked"], null))
             .RegisterAsync();
 
         Assert.Equal(streamId, stream.StreamId);
@@ -182,7 +183,7 @@ public sealed class SsfStreamManagementTests : IClassFixture<TestTransmitter>, I
     public async Task RegistrarLeavesAStreamWithoutAuthorizationHeaderAlone()
     {
         // nothing to keep in line: the stream is only looked up, as before
-        SsfStreamConfiguration desired = SsfStreamConfiguration.Push(PushEndpoint, null, ["CaepSessionRevoked"], null);
+        SsfStreamRequest desired = SsfStreamRequest.Push(PushEndpoint, null, ["CaepSessionRevoked"], null);
         string streamId = (await Registrar(desired).RegisterAsync()).StreamId!;
         int requests = _transmitter.Requests;
         Assert.Equal(streamId, (await Registrar(desired).RegisterAsync()).StreamId);
@@ -234,7 +235,7 @@ public sealed class SsfStreamManagementTests : IClassFixture<TestTransmitter>, I
     {
         _transmitter.StreamIssuer = "https://other.example";
         SsfStreamIssuerMismatchException ex = await Assert.ThrowsAsync<SsfStreamIssuerMismatchException>(
-            () => _streamClient.CreateStreamAsync(SsfStreamConfiguration.Poll(["CaepSessionRevoked"], null)));
+            () => _streamClient.CreateStreamAsync(SsfStreamRequest.Poll(["CaepSessionRevoked"], null)));
         Assert.Equal(_transmitter.Streams[0]["stream_id"]!.GetValue<string>(), ex.Stream.StreamId);
         Assert.Contains("https://other.example", ex.Message);
     }
@@ -243,7 +244,7 @@ public sealed class SsfStreamManagementTests : IClassFixture<TestTransmitter>, I
     public async Task RegistrarDeletesStreamCreatedWithAnotherIssuerAndGivesUp()
     {
         _transmitter.StreamIssuer = "https://other.example";
-        using SsfStreamRegistrar registrar = Registrar(SsfStreamConfiguration.Poll(["CaepSessionRevoked"], null));
+        using SsfStreamRegistrar registrar = Registrar(SsfStreamRequest.Poll(["CaepSessionRevoked"], null));
         registrar.InitialRetryDelay = TimeSpan.FromMilliseconds(50);
         registrar.Start();
         try
@@ -263,21 +264,21 @@ public sealed class SsfStreamManagementTests : IClassFixture<TestTransmitter>, I
     public async Task RefusesExistingStreamsWithAnotherIssuer()
     {
         _transmitter.StreamIssuer = "https://other.example";
-        JsonObject existing = _transmitter.AddStream(SsfStreamConfiguration.Poll(["CaepSessionRevoked"], null).ToJsonObject());
+        JsonObject existing = _transmitter.AddStream(SsfStreamRequest.Poll(["CaepSessionRevoked"], null).ToJsonObject());
         string streamId = existing["stream_id"]!.GetValue<string>();
         await Assert.ThrowsAsync<SsfStreamIssuerMismatchException>(() => _streamClient.GetStreamAsync(streamId));
         await Assert.ThrowsAsync<SsfStreamIssuerMismatchException>(() => _streamClient.GetStreamsAsync());
         await Assert.ThrowsAsync<SsfStreamIssuerMismatchException>(
-            () => _streamClient.UpdateStreamAsync(streamId, new JsonObject { ["description"] = "x" }));
+            () => _streamClient.UpdateStreamAsync(streamId, SsfStreamRequest.CreateBuilder().Description("x").Build()));
         await Assert.ThrowsAsync<SsfStreamIssuerMismatchException>(
-            () => _streamClient.ReplaceStreamAsync(streamId, SsfStreamConfiguration.Poll(["CaepSessionRevoked"], null)));
+            () => _streamClient.ReplaceStreamAsync(streamId, SsfStreamRequest.Poll(["CaepSessionRevoked"], null)));
     }
 
     [Fact]
     public async Task RegistrarGivesUpOnExistingStreamWithAnotherIssuerWithoutDeletingIt()
     {
         _transmitter.StreamIssuer = "https://other.example";
-        JsonObject existing = _transmitter.AddStream(SsfStreamConfiguration.Poll(["CaepSessionRevoked"], null).ToJsonObject());
+        JsonObject existing = _transmitter.AddStream(SsfStreamRequest.Poll(["CaepSessionRevoked"], null).ToJsonObject());
         using SsfStreamRegistrar registrar = SsfStreamRegistrar.ForExistingStream(_streamClient, _receiverStream,
             existing["stream_id"]!.GetValue<string>());
         registrar.InitialRetryDelay = TimeSpan.FromMilliseconds(50);
@@ -320,7 +321,7 @@ public sealed class SsfStreamManagementTests : IClassFixture<TestTransmitter>, I
             }
         });
         using SsfStreamRegistrar registrar = SsfStreamRegistrar.ForManagedStream(client, _receiverStream,
-            SsfStreamConfiguration.Poll(["CaepSessionRevoked"], null));
+            SsfStreamRequest.Poll(["CaepSessionRevoked"], null));
         registrar.InitialRetryDelay = TimeSpan.FromMilliseconds(20);
         registrar.Start();
         registrar.Start();
@@ -350,7 +351,7 @@ public sealed class SsfStreamManagementTests : IClassFixture<TestTransmitter>, I
             return send();
         });
         using SsfStreamRegistrar registrar = SsfStreamRegistrar.ForManagedStream(client, _receiverStream,
-            SsfStreamConfiguration.Poll(["CaepSessionRevoked"], null));
+            SsfStreamRequest.Poll(["CaepSessionRevoked"], null));
         registrar.DeleteOnShutdown = true;
         registrar.InitialRetryDelay = TimeSpan.FromMilliseconds(20);
         registrar.Start();
@@ -386,7 +387,7 @@ public sealed class SsfStreamManagementTests : IClassFixture<TestTransmitter>, I
         });
         List<SsfStreamConfiguration> registered = [];
         using SsfStreamRegistrar registrar = SsfStreamRegistrar.ForManagedStream(client, _receiverStream,
-            SsfStreamConfiguration.Poll(["CaepSessionRevoked"], null));
+            SsfStreamRequest.Poll(["CaepSessionRevoked"], null));
         registrar.DeleteOnShutdown = true;
         registrar.AddListener(registered.Add);
         registrar.Start();
@@ -411,7 +412,7 @@ public sealed class SsfStreamManagementTests : IClassFixture<TestTransmitter>, I
         TaskCompletionSource publishing = NewSignal();
         ManualResetEventSlim release = new();
         List<SsfStreamConfiguration> registered = [];
-        using SsfStreamRegistrar registrar = Registrar(SsfStreamConfiguration.Poll(["CaepSessionRevoked"], null));
+        using SsfStreamRegistrar registrar = Registrar(SsfStreamRequest.Poll(["CaepSessionRevoked"], null));
         registrar.DeleteOnShutdown = true;
         registrar.AddListener(stream =>
         {
@@ -455,7 +456,7 @@ public sealed class SsfStreamManagementTests : IClassFixture<TestTransmitter>, I
         });
         List<SsfStreamConfiguration> registered = [];
         using SsfStreamRegistrar registrar = SsfStreamRegistrar.ForManagedStream(client, _receiverStream,
-            SsfStreamConfiguration.Poll(["CaepSessionRevoked"], null));
+            SsfStreamRequest.Poll(["CaepSessionRevoked"], null));
         registrar.DeleteOnShutdown = true;
         registrar.StopTimeout = StopTimeout;
         registrar.AddListener(registered.Add);
@@ -510,7 +511,7 @@ public sealed class SsfStreamManagementTests : IClassFixture<TestTransmitter>, I
             return response;
         });
         using SsfStreamRegistrar registrar = SsfStreamRegistrar.ForManagedStream(client, _receiverStream,
-            SsfStreamConfiguration.Poll(["CaepSessionRevoked"], null));
+            SsfStreamRequest.Poll(["CaepSessionRevoked"], null));
         registrar.DeleteOnShutdown = true;
         registrar.StopTimeout = StopTimeout;
         registrar.Start();
@@ -561,7 +562,7 @@ public sealed class SsfStreamManagementTests : IClassFixture<TestTransmitter>, I
             return response;
         });
         using SsfStreamRegistrar registrar = SsfStreamRegistrar.ForManagedStream(client, _receiverStream,
-            SsfStreamConfiguration.Poll(["CaepSessionRevoked"], null));
+            SsfStreamRequest.Poll(["CaepSessionRevoked"], null));
         registrar.DeleteOnShutdown = true;
         registrar.StopTimeout = StopTimeout;
         registrar.Start();
@@ -622,7 +623,7 @@ public sealed class SsfStreamManagementTests : IClassFixture<TestTransmitter>, I
             return response;
         });
         using SsfStreamRegistrar registrar = SsfStreamRegistrar.ForManagedStream(client, _receiverStream,
-            SsfStreamConfiguration.Poll(["CaepSessionRevoked"], null));
+            SsfStreamRequest.Poll(["CaepSessionRevoked"], null));
         registrar.DeleteOnShutdown = true;
         registrar.StopTimeout = StopTimeout;
         registrar.Start();
@@ -683,7 +684,7 @@ public sealed class SsfStreamManagementTests : IClassFixture<TestTransmitter>, I
         });
         List<SsfStreamConfiguration> registered = [];
         using SsfStreamRegistrar registrar = SsfStreamRegistrar.ForManagedStream(client, _receiverStream,
-            SsfStreamConfiguration.Poll(["CaepSessionRevoked"], null));
+            SsfStreamRequest.Poll(["CaepSessionRevoked"], null));
         registrar.DeleteOnShutdown = true;
         registrar.StopTimeout = StopTimeout;
         registrar.InitialRetryDelay = TimeSpan.FromMilliseconds(50);
@@ -745,7 +746,7 @@ public sealed class SsfStreamManagementTests : IClassFixture<TestTransmitter>, I
     [Fact]
     public async Task RegistrarCreatesStream()
     {
-        SsfStreamConfiguration stream = await Registrar(SsfStreamConfiguration.Poll(["CaepSessionRevoked"], null)).RegisterAsync();
+        SsfStreamConfiguration stream = await Registrar(SsfStreamRequest.Poll(["CaepSessionRevoked"], null)).RegisterAsync();
         Assert.Single(_transmitter.Streams);
         Assert.Equal(_transmitter.PollUri, stream.DeliveryEndpointUrl!.ToString());
         Assert.Equal(stream.StreamId, _receiverStream.StreamId);
@@ -756,7 +757,7 @@ public sealed class SsfStreamManagementTests : IClassFixture<TestTransmitter>, I
     public async Task RegistrarTellsItsListenersOnceTheStreamIsRegistered()
     {
         List<SsfStreamConfiguration> registered = [];
-        using SsfStreamRegistrar registrar = Registrar(SsfStreamConfiguration.Poll(["CaepSessionRevoked"], null));
+        using SsfStreamRegistrar registrar = Registrar(SsfStreamRequest.Poll(["CaepSessionRevoked"], null));
         registrar.AddListener(_ => throw new InvalidOperationException("a failing listener does not keep the others from being told"));
         registrar.AddListener(registered.Add);
         SsfStreamConfiguration stream = await registrar.RegisterAsync();
@@ -768,7 +769,7 @@ public sealed class SsfStreamManagementTests : IClassFixture<TestTransmitter>, I
     [Fact]
     public async Task RegistrarReusesExistingStream()
     {
-        SsfStreamConfiguration desired = SsfStreamConfiguration.Push(PushEndpoint, null, ["CaepSessionRevoked", "CaepCredentialChange"], null);
+        SsfStreamRequest desired = SsfStreamRequest.Push(PushEndpoint, null, ["CaepSessionRevoked", "CaepCredentialChange"], null);
         string? streamId = (await Registrar(desired).RegisterAsync()).StreamId;
         Assert.Equal(streamId, (await Registrar(desired).RegisterAsync()).StreamId);
         Assert.Single(_transmitter.Streams);
@@ -777,9 +778,9 @@ public sealed class SsfStreamManagementTests : IClassFixture<TestTransmitter>, I
     [Fact]
     public async Task RegistrarUpdatesRequestedEventsOfExistingStream()
     {
-        string? streamId = (await Registrar(SsfStreamConfiguration.Push(PushEndpoint, null, ["CaepSessionRevoked"], null)).RegisterAsync()).StreamId;
+        string? streamId = (await Registrar(SsfStreamRequest.Push(PushEndpoint, null, ["CaepSessionRevoked"], null)).RegisterAsync()).StreamId;
         SsfStreamConfiguration stream = await Registrar(
-            SsfStreamConfiguration.Push(PushEndpoint, null, ["CaepSessionRevoked", "CaepCredentialChange"], null)).RegisterAsync();
+            SsfStreamRequest.Push(PushEndpoint, null, ["CaepSessionRevoked", "CaepCredentialChange"], null)).RegisterAsync();
         Assert.Equal(streamId, stream.StreamId);
         Assert.Equal(new[] { SsfEventTypes.CaepSessionRevoked, SsfEventTypes.CaepCredentialChange }.Order(), stream.EventsRequested.Order());
     }
@@ -787,8 +788,8 @@ public sealed class SsfStreamManagementTests : IClassFixture<TestTransmitter>, I
     [Fact]
     public async Task RegistrarChangesDeliveryOfTheOnlyStreamTheTransmitterAllows()
     {
-        string? streamId = (await Registrar(SsfStreamConfiguration.Push(PushEndpoint, null, ["CaepSessionRevoked"], null)).RegisterAsync()).StreamId;
-        SsfStreamConfiguration stream = await Registrar(SsfStreamConfiguration.Poll(["CaepSessionRevoked"], null)).RegisterAsync();
+        string? streamId = (await Registrar(SsfStreamRequest.Push(PushEndpoint, null, ["CaepSessionRevoked"], null)).RegisterAsync()).StreamId;
+        SsfStreamConfiguration stream = await Registrar(SsfStreamRequest.Poll(["CaepSessionRevoked"], null)).RegisterAsync();
         Assert.Equal(streamId, stream.StreamId);
         Assert.Equal(SsfDeliveryMethod.Poll.Uri(), stream.DeliveryMethod);
         Assert.Equal(_transmitter.PollUri, stream.DeliveryEndpointUrl!.ToString());
@@ -798,7 +799,7 @@ public sealed class SsfStreamManagementTests : IClassFixture<TestTransmitter>, I
     [Fact]
     public async Task RegistrarLooksUpStreamCreatedAtTheTransmitter()
     {
-        JsonObject existing = _transmitter.AddStream(SsfStreamConfiguration.Poll(["CaepSessionRevoked"], null).ToJsonObject());
+        JsonObject existing = _transmitter.AddStream(SsfStreamRequest.Poll(["CaepSessionRevoked"], null).ToJsonObject());
         string streamId = existing["stream_id"]!.GetValue<string>();
         using SsfStreamRegistrar registrar = SsfStreamRegistrar.ForExistingStream(_streamClient, _receiverStream, streamId);
         Assert.Equal(_transmitter.PollUri, (await registrar.RegisterAsync()).DeliveryEndpointUrl!.ToString());
@@ -809,7 +810,7 @@ public sealed class SsfStreamManagementTests : IClassFixture<TestTransmitter>, I
     public async Task RegistrarRetriesInTheBackgroundUntilTheTransmitterAnswers()
     {
         _transmitter.Available = false;
-        using SsfStreamRegistrar registrar = Registrar(SsfStreamConfiguration.Poll(["CaepSessionRevoked"], null));
+        using SsfStreamRegistrar registrar = Registrar(SsfStreamRequest.Poll(["CaepSessionRevoked"], null));
         registrar.InitialRetryDelay = TimeSpan.FromMilliseconds(50);
         registrar.Start();
         try
@@ -839,7 +840,7 @@ public sealed class SsfStreamManagementTests : IClassFixture<TestTransmitter>, I
         _transmitter.Available = false;
         for (int i = 0; i < 25; i++)
         {
-            using SsfStreamRegistrar registrar = Registrar(SsfStreamConfiguration.Poll(["CaepSessionRevoked"], null));
+            using SsfStreamRegistrar registrar = Registrar(SsfStreamRequest.Poll(["CaepSessionRevoked"], null));
             registrar.Start();
             await registrar.StopAsync();
         }
@@ -849,7 +850,7 @@ public sealed class SsfStreamManagementTests : IClassFixture<TestTransmitter>, I
     [Fact]
     public async Task RegistrarDeletesManagedStreamOnShutdownIfAsked()
     {
-        using SsfStreamRegistrar registrar = Registrar(SsfStreamConfiguration.Poll(["CaepSessionRevoked"], null));
+        using SsfStreamRegistrar registrar = Registrar(SsfStreamRequest.Poll(["CaepSessionRevoked"], null));
         registrar.DeleteOnShutdown = true;
         registrar.Start();
         await Eventually.UntilAsync(() => _receiverStream.StreamId is not null);
@@ -857,7 +858,58 @@ public sealed class SsfStreamManagementTests : IClassFixture<TestTransmitter>, I
         Assert.Empty(_transmitter.Streams);
     }
 
-    private SsfStreamRegistrar Registrar(SsfStreamConfiguration desired)
+    [Fact]
+    public async Task RegistrarSendsAChangedAdditionalPropertyToTheExistingStream()
+    {
+        SsfStreamRequest desired = SsfStreamRequest.Push(PushEndpoint, null, ["CaepSessionRevoked"], null);
+        string? streamId = (await Registrar(desired.WithProperty("https://vendor.example/priority", SsfJson.Parse("\"low\""))).RegisterAsync()).StreamId;
+        int requests = _transmitter.Requests;
+        // the same again: the stream is used as it is
+        await Registrar(desired.WithProperty("https://vendor.example/priority", SsfJson.Parse("\"low\""))).RegisterAsync();
+        Assert.Equal(requests + 1, _transmitter.Requests);
+
+        SsfStreamConfiguration stream = await Registrar(desired.WithProperty("https://vendor.example/priority", SsfJson.Parse("\"high\""))).RegisterAsync();
+
+        Assert.Equal(streamId, stream.StreamId);
+        Assert.Equal("high", Assert.Single(_transmitter.Streams)["https://vendor.example/priority"]!.GetValue<string>());
+    }
+
+    [Fact]
+    public async Task RegistrarRecognisesAStreamWhoseDeliveryMethodIsNamedAsTheDraftsDid()
+    {
+        JsonObject existing = _transmitter.AddStream(new JsonObject
+        {
+            ["delivery"] = new JsonObject { ["method"] = SsfDeliveryMethods.PollLegacyUri },
+            ["events_requested"] = new JsonArray(SsfEventTypes.CaepSessionRevoked),
+        });
+        SsfStreamConfiguration read = await _streamClient.GetStreamAsync(existing["stream_id"]!.GetValue<string>());
+        Assert.True(read.StreamDelivery!.IsPoll);
+        Assert.True(read.StreamDelivery.HasLegacyMethod);
+    }
+
+#pragma warning disable CS0618 // kept for one release, and tested as long
+    [Fact]
+    public async Task DesiredStreamGivenAsAConfigurationIsStillCreatedAndUpdated()
+    {
+        SsfStreamConfiguration first = SsfStreamConfiguration.Push(PushEndpoint, "Bearer old", ["CaepSessionRevoked"], "as before");
+        using SsfStreamRegistrar registrar = SsfStreamRegistrar.ForManagedStream(_streamClient, _receiverStream, first);
+        SsfStreamConfiguration created = await registrar.RegisterAsync();
+        Assert.Equal("as before", created.Description);
+        Assert.Equal("Bearer old", _transmitter.PushAuthorizationHeader(created.StreamId!));
+
+        SsfStreamConfiguration changed = SsfStreamConfiguration.Push(PushEndpoint, "Bearer new", ["CaepSessionRevoked", "CaepCredentialChange"], null);
+        using SsfStreamRegistrar again = SsfStreamRegistrar.ForManagedStream(_streamClient, _receiverStream, changed);
+        SsfStreamConfiguration updated = await again.RegisterAsync();
+        Assert.Equal(created.StreamId, updated.StreamId);
+        Assert.Equal("Bearer new", _transmitter.PushAuthorizationHeader(created.StreamId!));
+        Assert.Equal(2, updated.EventsRequested.Count);
+
+        SsfStreamConfiguration direct = await _streamClient.UpdateStreamAsync(created.StreamId!, new JsonObject { ["description"] = "by hand" });
+        Assert.Equal("by hand", direct.Description);
+    }
+#pragma warning restore CS0618
+
+    private SsfStreamRegistrar Registrar(SsfStreamRequest desired)
     {
         return SsfStreamRegistrar.ForManagedStream(_streamClient, _receiverStream, desired);
     }

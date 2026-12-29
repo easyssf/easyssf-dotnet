@@ -29,6 +29,32 @@ prereleases follow the Java development line (`0.7.0-alpha.N` alongside `0.7.0-S
 
 ### Breaking changes
 
+- **What a receiver asks of a stream is a type of its own, `SsfStreamRequest`.** Until now
+  `SsfStreamConfiguration` was both the request of a receiver and the answer of a transmitter. For
+  code that manages streams:
+  - `SsfStreamConfiguration.Push(...)` and `Poll(...)` are now `SsfStreamRequest.Push(...)` and
+    `Poll(...)`, with the same arguments. `SsfStreamRegistrar.ForManagedStream`,
+    `SsfStreamClient.CreateStreamAsync` and `ReplaceStreamAsync` take an `SsfStreamRequest`.
+  - `SsfStreamClient.UpdateStreamAsync(streamId, JsonObject)` takes an `SsfStreamRequest` as well:
+    `SsfStreamRequest.CreateBuilder().Description("...").Build()` in place of
+    `new JsonObject { ["description"] = "..." }`.
+  - `SsfStreamConfiguration.DeliveryEndpointUrl` is `null` for an `endpoint_url` that is not a URI,
+    where it threw before, and `ToString()` of a stream configuration no longer prints its claims,
+    which held the `Authorization` header of a push delivery.
+
+  Code written for 0.9.0 keeps compiling for one release, with a warning: the methods above that
+  take an `SsfStreamConfiguration` or a `JsonObject` are there, marked `[Obsolete]`, and send what
+  they sent; the registrar sends the `delivery` member of such a configuration as it is given when
+  it updates a stream.
+
+  A member a transmitter defines for itself is said with
+  `SsfStreamRequest.CreateBuilder().Property(name, value)` or `request.WithProperty(name, value)`,
+  and an option of the delivery with `SsfStreamDelivery.WithProperty(name, value)`. They are sent as
+  they are with a create, an update and a replace; what a peer sent is read without them.
+  `SsfStreamConfiguration.Satisfies` compares them, as JSON, so the registrar updates a stream whose
+  transmitter has another value, or returns none, for one that is asked for; `10` and `10.0` are one
+  number, and a property that is asked for as JSON `null` is not one the transmitter leaves out.
+
 - **Existing MySQL and MariaDB installations** need a migration that rebuilds the tables of the
   receiver so that identifiers are compared exactly. With `Data:InitializeSchema=Always` the
   receiver applies it on startup as migration 2 of its schema (`V2__exact_identifiers`), which takes
@@ -130,6 +156,22 @@ prereleases follow the Java development line (`0.7.0-alpha.N` alongside `0.7.0-S
   the event types that ask for a new login and those that are only logged. Not as in easyssf for
   Java: the lists are not marked `[Obsolete]`, an empty list cannot be told from one that is not
   set, and the token revocation store keeps its own lists (`Revocation:*EventTypes`).
+- `SsfStreamRequest`, `SsfStreamDelivery` and a builder for `SsfStreamConfiguration` in
+  `EasySsf.Core`, for both sides of the stream management API (SSF 1.0, section 8.1.1): a receiver
+  builds a request, a transmitter reads one strictly with `SsfStreamRequest.Parse`, which throws an
+  `SsfStreamRequestException` that names the member it refuses, and completes it to a configuration
+  with `SsfStreamConfiguration.CreateBuilder`. `SsfStreamConfiguration` gained `StreamDelivery`,
+  `Request`, `MinVerificationInterval`, `InactivityTimeout`, `Satisfies(request)` and
+  `MismatchOfTransmitterSupplied`; `Delivery` stays the JSON of the member. The `Authorization`
+  header of a push delivery is left out of every `ToString()`.
+- `SsfDeliveryMethods.PushLegacyUri`, `PollLegacyUri` and `LegacyUri()`: the names the drafts before
+  SSF 1.0 had for push and poll, which Apple Business Manager still uses. `FromUri` knows them,
+  and `SsfStreamDelivery.IsPush`, `IsPoll` and `DeliveryMethod` recognise them: a stream
+  configuration with a legacy name was neither push nor poll before.
+- `SsfStreamState`, the three values of a stream status in SSF 1.0, section 8.1.2, and on
+  `SsfStreamStatus` `State`, `IsEnabled`, `IsPaused`, `IsDisabled`, `From(JsonElement)` and
+  `ToJsonObject()`. `Status` stays text, so that a status that is none of the three can still be
+  read; `State` is `null` for it.
 - `SsfUnicode` in `EasySsf.Core` (`EasySsf.Core.Support`) tells whether text is Unicode, without a
   surrogate that has no pair, writes text as a JSON string with such surrogates as the escapes they
   came as, reads a string a `Utf8JsonReader` refuses for them, and makes text for a person fit for

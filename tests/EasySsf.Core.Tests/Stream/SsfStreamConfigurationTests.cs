@@ -4,6 +4,9 @@ using EasySsf.Core.Event;
 using EasySsf.Core.Stream;
 using EasySsf.Core.Support;
 
+// the factories of the configuration are kept for one release, and tested as long
+#pragma warning disable CS0618
+
 namespace EasySsf.Core.Tests.Stream;
 
 public class SsfStreamConfigurationTests

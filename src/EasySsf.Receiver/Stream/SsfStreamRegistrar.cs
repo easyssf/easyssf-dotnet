@@ -35,7 +35,13 @@ public sealed class SsfStreamRegistrar : IDisposable
 
     private readonly string? _streamId;
 
-    private readonly SsfStreamConfiguration? _desiredStream;
+    private readonly SsfStreamRequest? _desiredStream;
+
+    /// <summary>
+    /// The desired stream as it was given before there was a request type: sent with all its
+    /// members when the stream is created, and with its delivery as it is when it is updated.
+    /// </summary>
+    private readonly SsfStreamConfiguration? _legacyStream;
 
     private readonly TimeProvider _timeProvider;
 
@@ -91,14 +97,19 @@ public sealed class SsfStreamRegistrar : IDisposable
     private volatile string? _lastError;
 
     private SsfStreamRegistrar(SsfStreamClient streamClient, SsfReceiverStream receiverStream, string? streamId,
-            SsfStreamConfiguration? desiredStream, TimeProvider? timeProvider, ILogger<SsfStreamRegistrar>? logger)
+            SsfStreamRequest? desiredStream, SsfStreamConfiguration? legacyStream, TimeProvider? timeProvider, ILogger<SsfStreamRegistrar>? logger)
     {
         ArgumentNullException.ThrowIfNull(streamClient);
         ArgumentNullException.ThrowIfNull(receiverStream);
         _streamClient = streamClient;
         _receiverStream = receiverStream;
         _streamId = streamId;
+        if (desiredStream is not null && desiredStream.Delivery is null)
+        {
+            throw new ArgumentException("The desired stream has to say how its SETs are delivered", nameof(desiredStream));
+        }
         _desiredStream = desiredStream;
+        _legacyStream = legacyStream;
         _timeProvider = timeProvider ?? TimeProvider.System;
         _logger = logger ?? NullLogger<SsfStreamRegistrar>.Instance;
     }
@@ -110,7 +121,7 @@ public sealed class SsfStreamRegistrar : IDisposable
             TimeProvider? timeProvider = null, ILogger<SsfStreamRegistrar>? logger = null)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(streamId);
-        return new SsfStreamRegistrar(streamClient, receiverStream, streamId, null, timeProvider, logger);
+        return new SsfStreamRegistrar(streamClient, receiverStream, streamId, null, null, timeProvider, logger);
     }
 
     /// <summary>
@@ -118,16 +129,33 @@ public sealed class SsfStreamRegistrar : IDisposable
     /// </summary>
     /// <param name="streamClient">calls the transmitter</param>
     /// <param name="receiverStream">told about the stream once it is known</param>
-    /// <param name="desiredStream">the stream the receiver wants to have</param>
+    /// <param name="desiredStream">
+    /// the stream the receiver wants to have, with its delivery. An existing stream is used as it
+    /// is if it <see cref="SsfStreamConfiguration.Satisfies">satisfies</see> the request, its
+    /// additional properties included, and updated otherwise.
+    /// </param>
     /// <param name="timeProvider">paces the retries, the system clock if <see langword="null"/></param>
     /// <param name="logger">logs the registration, nothing if <see langword="null"/></param>
-    /// <seealso cref="SsfStreamConfiguration.Push"/>
-    /// <seealso cref="SsfStreamConfiguration.Poll"/>
+    /// <seealso cref="SsfStreamRequest.Push"/>
+    /// <seealso cref="SsfStreamRequest.Poll"/>
+    public static SsfStreamRegistrar ForManagedStream(SsfStreamClient streamClient, SsfReceiverStream receiverStream,
+            SsfStreamRequest desiredStream, TimeProvider? timeProvider = null, ILogger<SsfStreamRegistrar>? logger = null)
+    {
+        ArgumentNullException.ThrowIfNull(desiredStream);
+        return new SsfStreamRegistrar(streamClient, receiverStream, null, desiredStream, null, timeProvider, logger);
+    }
+
+    /// <summary>
+    /// Discovers, updates or creates the stream of the receiver, from a configuration: all its
+    /// members are sent as they are when the stream is created, its delivery as it is when the
+    /// stream is updated.
+    /// </summary>
+    [Obsolete("What a receiver asks of a stream is a SsfStreamRequest: use ForManagedStream(..., SsfStreamRequest, ...). Removed in a release after 0.10.0.")]
     public static SsfStreamRegistrar ForManagedStream(SsfStreamClient streamClient, SsfReceiverStream receiverStream,
             SsfStreamConfiguration desiredStream, TimeProvider? timeProvider = null, ILogger<SsfStreamRegistrar>? logger = null)
     {
         ArgumentNullException.ThrowIfNull(desiredStream);
-        return new SsfStreamRegistrar(streamClient, receiverStream, null, desiredStream, timeProvider, logger);
+        return new SsfStreamRegistrar(streamClient, receiverStream, null, desiredStream.Request, desiredStream, timeProvider, logger);
     }
 
     /// <summary>
@@ -407,21 +435,26 @@ public sealed class SsfStreamRegistrar : IDisposable
         }
         IReadOnlyList<SsfStreamConfiguration> streams = await _streamClient.GetStreamsAsync(cancellationToken).ConfigureAwait(false);
         HashSet<string> deleting = DeletingStreams();
+        SsfStreamDelivery desiredDelivery = _desiredStream.Delivery!;
         SsfStreamConfiguration? existing = streams
             .Where(stream => stream.StreamId is null || !deleting.Contains(stream.StreamId))
-            .FirstOrDefault(HasDesiredDelivery);
-        if (existing is not null && HasDesiredEvents(existing) && HasDesiredAuthorizationHeader(existing))
+            .FirstOrDefault(stream => desiredDelivery.HasSameTargetAs(stream.StreamDelivery));
+        // a transmitter that does not return the Authorization header of a push, as it is a secret,
+        // does not satisfy a request that names one: the delivery is sent again then, a header that
+        // was changed since the stream was created would otherwise never reach the transmitter and
+        // every push would be answered with 401
+        if (existing is not null && existing.Satisfies(_desiredStream))
         {
             return new Registration(existing, "Using existing", false);
         }
         if (existing is not null)
         {
-            return new Registration(await _streamClient.UpdateStreamAsync(existing.StreamId!, Changes(), cancellationToken).ConfigureAwait(false),
-                "Updated", false);
+            return new Registration(await UpdateAsync(existing.StreamId!, cancellationToken).ConfigureAwait(false), "Updated", false);
         }
         try
         {
-            return new Registration(await _streamClient.CreateStreamAsync(_desiredStream, cancellationToken).ConfigureAwait(false), "Created", true);
+            return new Registration(await _streamClient.SendStreamAsync(HttpMethod.Post, null,
+                _legacyStream?.ToJsonObject() ?? _desiredStream.ToJsonObject(), cancellationToken).ConfigureAwait(false), "Created", true);
         }
         catch (SsfStreamIssuerMismatchException ex)
         {
@@ -433,8 +466,7 @@ public sealed class SsfStreamRegistrar : IDisposable
         catch (SsfStreamException ex) when (ex.StatusCode == 409 && streams.Count == 1 && !deleting.Contains(streams[0].StreamId ?? ""))
         {
             // the transmitter allows a single stream per receiver and it is configured differently
-            return new Registration(await _streamClient.UpdateStreamAsync(streams[0].StreamId!, Changes(), cancellationToken).ConfigureAwait(false),
-                "Updated", false);
+            return new Registration(await UpdateAsync(streams[0].StreamId!, cancellationToken).ConfigureAwait(false), "Updated", false);
         }
     }
 
@@ -533,61 +565,33 @@ public sealed class SsfStreamRegistrar : IDisposable
         }
     }
 
-    private bool HasDesiredEvents(SsfStreamConfiguration stream)
-    {
-        return EventTypes(stream.EventsRequested).SetEquals(EventTypes(_desiredStream!.EventsRequested));
-    }
-
-    private bool HasDesiredDelivery(SsfStreamConfiguration stream)
-    {
-        if (stream.DeliveryMethod != _desiredStream!.DeliveryMethod)
-        {
-            return false;
-        }
-        return stream.DeliveryMethod == SsfDeliveryMethod.Poll.Uri() || stream.DeliveryEndpointUrl == _desiredStream.DeliveryEndpointUrl;
-    }
-
     /// <summary>
-    /// Whether the transmitter is known to send the <c>Authorization</c> header the receiver expects
-    /// with a push (SSF 1.0, section 8.1.1, <c>authorization_header</c> of the delivery). A
-    /// transmitter that does not return the header, as it is a secret, leaves that open: the
-    /// delivery is sent again then, a header that was changed since the stream was created would
-    /// otherwise never reach the transmitter and every push would be answered with 401.
+    /// Sends what the receiver asks of the stream: the request with its additional properties, or,
+    /// for a desired stream that was given as a configuration, its delivery as it is, the events
+    /// requested and the description.
     /// </summary>
-    private bool HasDesiredAuthorizationHeader(SsfStreamConfiguration stream)
+    private Task<SsfStreamConfiguration> UpdateAsync(string streamId, CancellationToken cancellationToken)
     {
-        string? desired = AuthorizationHeader(_desiredStream!);
-        return desired is null || desired == AuthorizationHeader(stream);
-    }
-
-    private static string? AuthorizationHeader(SsfStreamConfiguration stream)
-    {
-        return stream.Delivery?.StringMember("authorization_header");
-    }
-
-    private JsonObject Changes()
-    {
+        if (_legacyStream is null)
+        {
+            return _streamClient.UpdateStreamAsync(streamId, _desiredStream!, cancellationToken);
+        }
         JsonObject changes = new();
-        if (_desiredStream!.Delivery is { } delivery)
+        if (_legacyStream.Delivery is { } delivery)
         {
             changes["delivery"] = JsonObject.Create(delivery);
         }
         JsonArray events = [];
-        foreach (string eventType in _desiredStream.EventsRequested)
+        foreach (string eventType in _legacyStream.EventsRequested)
         {
             events.Add((JsonNode)eventType);
         }
         changes["events_requested"] = events;
-        if (_desiredStream.Description is not null)
+        if (_legacyStream.Description is not null)
         {
-            changes["description"] = _desiredStream.Description;
+            changes["description"] = _legacyStream.Description;
         }
-        return changes;
-    }
-
-    private static HashSet<string> EventTypes(IEnumerable<string> eventTypes)
-    {
-        return new HashSet<string>(eventTypes.Select(SsfEventTypes.Resolve), StringComparer.Ordinal);
+        return _streamClient.SendStreamAsync(HttpMethod.Patch, streamId, changes, cancellationToken);
     }
 
     public void Dispose()

@@ -32,6 +32,30 @@ public static class SsfDeliveryMethods
     public const string PollUri = "urn:ietf:rfc:8936";
 
     /// <summary>
+    /// The name the drafts before SSF 1.0 had for push delivery, which the SSE profile of Apple
+    /// Business Manager still uses.
+    /// </summary>
+    public const string PushLegacyUri = "https://schemas.openid.net/secevent/risc/delivery-method/push";
+
+    /// <summary>
+    /// The name the drafts before SSF 1.0 had for poll delivery.
+    /// </summary>
+    public const string PollLegacyUri = "https://schemas.openid.net/secevent/risc/delivery-method/poll";
+
+    /// <summary>
+    /// The name the drafts before SSF 1.0 had for the delivery method.
+    /// </summary>
+    public static string LegacyUri(this SsfDeliveryMethod method)
+    {
+        return method switch
+        {
+            SsfDeliveryMethod.Push => PushLegacyUri,
+            SsfDeliveryMethod.Poll => PollLegacyUri,
+            _ => throw new ArgumentOutOfRangeException(nameof(method), method, "Unknown delivery method"),
+        };
+    }
+
+    /// <summary>
     /// The identifier of the delivery method in a stream configuration.
     /// </summary>
     public static string Uri(this SsfDeliveryMethod method)
@@ -45,15 +69,15 @@ public static class SsfDeliveryMethods
     }
 
     /// <summary>
-    /// Resolves the identifier of a delivery method.
+    /// Resolves the identifier of a delivery method, also the name the drafts had for it.
     /// </summary>
     /// <returns>the method, <see langword="null"/> if the identifier is not one of the known methods</returns>
     public static SsfDeliveryMethod? FromUri(string? uri)
     {
         return uri switch
         {
-            PushUri => SsfDeliveryMethod.Push,
-            PollUri => SsfDeliveryMethod.Poll,
+            PushUri or PushLegacyUri => SsfDeliveryMethod.Push,
+            PollUri or PollLegacyUri => SsfDeliveryMethod.Poll,
             _ => null,
         };
     }

@@ -164,7 +164,7 @@ public sealed class SsfTransmittersTests : IDisposable
         ISsfTransmitterTokenProvider noToken = SsfTransmitterTokenProviders.Fixed("no-token");
         SsfStreamClient streamClient = new(http, noToken, metadataResolver);
         SsfStreamRegistrar registrar = SsfStreamRegistrar.ForManagedStream(streamClient, receiverStream,
-            SsfStreamConfiguration.Poll(["CaepSessionRevoked"], null));
+            SsfStreamRequest.Poll(["CaepSessionRevoked"], null));
         SsfPoller poller = new(http, noToken, () => null, new SsfSetProcessor(verifier, null, []));
         return new SsfTransmitterBuilder(name, transmitter.Issuer)
         {

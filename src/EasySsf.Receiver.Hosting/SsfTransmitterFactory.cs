@@ -717,12 +717,12 @@ public static class SsfTransmitterFactory
         }
     }
 
-    private static SsfStreamConfiguration DesiredStream(string name, SsfTransmitterOptions options)
+    private static SsfStreamRequest DesiredStream(string name, SsfTransmitterOptions options)
     {
         SsfStreamOptions stream = options.Stream;
         if (options.DeliveryMethod == SsfDeliveryMethod.Poll)
         {
-            return SsfStreamConfiguration.Poll(stream.EffectiveEventsRequested, stream.Description);
+            return SsfStreamRequest.Poll(stream.EffectiveEventsRequested, stream.Description);
         }
         Uri? deliveryEndpointUrl = options.Push.DeliveryEndpointUrl;
         if (deliveryEndpointUrl is null)
@@ -731,7 +731,7 @@ public static class SsfTransmitterFactory
                 "A stream managed by the receiver needs the URL under which the transmitter reaches the push endpoint of this application");
         }
         string? authorizationHeader = options.Push.ExpectedAuthHeader;
-        return SsfStreamConfiguration.Push(deliveryEndpointUrl, string.IsNullOrWhiteSpace(authorizationHeader) ? null : authorizationHeader,
+        return SsfStreamRequest.Push(deliveryEndpointUrl, string.IsNullOrWhiteSpace(authorizationHeader) ? null : authorizationHeader,
             stream.EffectiveEventsRequested, stream.Description);
     }
 

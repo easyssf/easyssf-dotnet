@@ -272,7 +272,7 @@ public sealed class ConformanceRun
         Record($"Transmitter metadata: jwks_uri {metadata.JwksUri}, configuration_endpoint {metadata.ConfigurationEndpoint}");
 
         string description = "easyssf conformance run " + Id;
-        SsfStreamConfiguration desired = DesiredStream(description);
+        SsfStreamRequest desired = DesiredStream(description);
         try
         {
             _stream = await _streamClient.CreateStreamAsync(desired, stopping).ConfigureAwait(false);
@@ -302,7 +302,7 @@ public sealed class ConformanceRun
         if (Scenario == ConformanceScenario.StreamManagement)
         {
             SsfStreamConfiguration updated = await _streamClient.UpdateStreamAsync(StreamId!,
-                new JsonObject { ["description"] = description + " (updated)" }, stopping).ConfigureAwait(false);
+                SsfStreamRequest.CreateBuilder().Description(description + " (updated)").Build(), stopping).ConfigureAwait(false);
             Record($"Updated stream: description '{updated.Description}'");
             SsfStreamConfiguration replaced = await _streamClient.ReplaceStreamAsync(StreamId!, DesiredStream(description + " (replaced)"), stopping)
                 .ConfigureAwait(false);
@@ -383,12 +383,12 @@ public sealed class ConformanceRun
         }
     }
 
-    private SsfStreamConfiguration DesiredStream(string description)
+    private SsfStreamRequest DesiredStream(string description)
     {
         IReadOnlyList<string> events = _settings.Stream.EffectiveEventsRequested;
         return (DeliveryMethod == SsfDeliveryMethod.Poll)
-            ? SsfStreamConfiguration.Poll(events, description)
-            : SsfStreamConfiguration.Push(_settings.Delivery.PushUrl, _pushAuthorizationHeader, events, description);
+            ? SsfStreamRequest.Poll(events, description)
+            : SsfStreamRequest.Push(_settings.Delivery.PushUrl, _pushAuthorizationHeader, events, description);
     }
 
     private async Task DeleteStreamAsync()

@@ -150,7 +150,7 @@ public sealed class SsfReceiverHostedServiceTests : IDisposable
         {
             ["EasySsf:Receiver:TransmitterIssuer"] = _transmitter.Issuer,
             ["EasySsf:Receiver:DeliveryMethod"] = "Poll",
-            ["EasySsf:Receiver:Stream:Id"] = _transmitter.AddStream(Core.Stream.SsfStreamConfiguration.Poll(["CaepSessionRevoked"], null).ToJsonObject())["stream_id"]!.GetValue<string>(),
+            ["EasySsf:Receiver:Stream:Id"] = _transmitter.AddStream(Core.Stream.SsfStreamRequest.Poll(["CaepSessionRevoked"], null).ToJsonObject())["stream_id"]!.GetValue<string>(),
             ["EasySsf:Receiver:Poll:InitialDelay"] = "00:00:00",
             ["EasySsf:Receiver:Poll:Interval"] = "00:00:00.100",
             ["EasySsf:Receiver:TransmitterAccessToken"] = TestTransmitter.DefaultAccessToken,
