@@ -32,11 +32,11 @@ order:
 | `src/EasySsf.Receiver` | The receiver without a framework: verification, de-duplication, push and poll, stream management, transmitter assembly, handlers (generic and per event family), the revocation store and session termination, metrics | Core, `Microsoft.IdentityModel.JsonWebTokens`, `Microsoft.Extensions.Logging.Abstractions` |
 | `src/EasySsf.Receiver.Hosting` | Options bound from `EasySsf:Receiver`, `AddSsfReceiver()`, `SsfTransmitterFactory`, options validation, the hosted service and the health check | Receiver, `Microsoft.Extensions.Hosting.Abstractions`, `.Http`, `.Options.ConfigurationExtensions`, `.Diagnostics.HealthChecks` |
 | `src/EasySsf.Receiver.AspNetCore` | `MapSsfPush()`, the push endpoints, shared and per transmitter; `AddSsfTokenRevocation()` and `AddSsfSessionRevocation()`, the JwtBearer and cookie hooks | Hosting, `Microsoft.AspNetCore.App`, `Microsoft.AspNetCore.Authentication.JwtBearer` |
-| `src/EasySsf.Receiver.Data` | The database stores (processed SETs, revocations, poll acknowledgements) in plain SQL over `ISsfDbOperations`, `DbSsfSchema` with the SQL and migrations, `AddDatabaseStores()`, the cleanup hosted service | Hosting, `System.Data.Common` |
+| `src/EasySsf.Receiver.Data` | The database stores (processed SETs, revocations, poll acknowledgements) in plain SQL over `ISsfDbOperations`, `DbSsfSchema` with the SQL and the numbered migrations, `DbSsfMigrator` and the version table, `AddDatabaseStores()`, the cleanup hosted service | Hosting, `System.Data.Common` |
 | `src/EasySsf.Testing.Conformance` | The conformance harness: the suite in Testcontainers, its API client, the receiver plans, the scenarios a receiver plays (`ConformanceRun`), the expected outcome per module and `ConformancePlanRunner` | Receiver, Testcontainers |
 | `tests/EasySsf.Conformance.Receiver` | The receiver under test for the suite, an ASP.NET Core application (`CtsApplication`) with the `/cts/*` control endpoints and `/ssf/push`; also runs by hand against a local suite | Testing.Conformance, ASP.NET Core |
 | `examples-receiver/` | A resource server and an OIDC client against Keycloak (`keycloak/compose.yaml`, realm `ssf-demo`) and a SCIM provisioning example with the in-process `TestTransmitter`; not published, built with the solution | AspNetCore, Hosting, Testing |
-| `tests/EasySsf.*.Tests` | xUnit tests, ported from the Java modules; the AspNetCore tests start Kestrel on a random port, the Data tests run on SQLite files and, opted in, PostgreSQL in Docker | the project under test, Testing |
+| `tests/EasySsf.*.Tests` | xUnit tests, ported from the Java modules; the AspNetCore tests start Kestrel on a random port, the Data tests run on SQLite files and, opted in, PostgreSQL, MySQL and MariaDB in Docker | the project under test, Testing |
 
 New protocol behaviour goes into `EasySsf.Receiver`, new vocabulary into `EasySsf.Core`, framework
 code only into the Hosting, AspNetCore and Data projects.
@@ -70,9 +70,9 @@ dotnet format --verify-no-changes               # formatting per .editorconfig
   dynamic-code path crept in; fix the code, do not suppress the warning.
 - The tests need no network and no Docker: `TestTransmitter` answers in-process and the Data
   tests use SQLite files. `EASYSSF_DATABASE_TESTS=true dotnet test tests/EasySsf.Receiver.Data.Tests`
-  runs them on PostgreSQL as well, in a Testcontainers container (Docker required; CI does this in
-  the `database` job). The database tests are `[Theory]`s over `TestDatabase.All`, which lists the
-  PostgreSQL case only when the variable is set, so nothing is skipped or filtered. Run them when the
+  runs them on PostgreSQL, MySQL and MariaDB as well, in Testcontainers containers (Docker required;
+  CI does this in the `database` job). The database tests are `[Theory]`s over `TestDatabase.All`,
+  which lists these cases only when the variable is set, so nothing is skipped or filtered. Run them when the
   SQL or the schema changes, and say so.
 - The conformance plans (`tests/EasySsf.Conformance.Tests`, the four `...ReceiverConformanceTests`
   classes) are `[ConformanceTheory]`s, skipped unless `EASYSSF_CONFORMANCE_TESTS` is set; with it,
@@ -101,11 +101,27 @@ dotnet format --verify-no-changes               # formatting per .editorconfig
   the arguments, `VARCHAR`/`BIGINT`, timestamps as milliseconds since the epoch, no vendor syntax;
   a result limit goes through `QueryAsync(sql, maxRows, ...)` (the reader stops), never `LIMIT`,
   `TOP` or `FETCH FIRST`. `schema.sql` is the current schema and has to run unchanged on SQLite,
-  PostgreSQL and MySQL (the Java library shares the tables, keep them identical). Every schema
-  change also ships `migration/V<release>__<topic>.sql`, an entry in `DbSsfSchema.Migrations`
-  and, for a new or renamed column, an entry in the table's `*Upgrades` list so that
-  `PrepareTableAsync` adds it where it may create tables; `MigrationScriptsLeadToTheCurrentSchema`
-  checks that the scripts end at the current schema. `DbSharedReceiversTests` is the place for
+  PostgreSQL, MySQL and MariaDB (the Java library shares the tables and the version table, keep
+  them and the scripts identical). The schema has numbered versions since 0.10.0: a schema change
+  ships `migration/V<n>__<topic>.sql`, with a variant `V<n>__<topic>.<database>.sql` where the SQL
+  of a database differs (`mysql`, `mariadb`, see `DbSsfScripts.Database`), and its name at the end
+  of `DbSsfSchema.VersionedMigrationScripts`; a script is never changed once it is released, what
+  changes later is one more. `DbSsfSchema.MigrateAsync` applies them and notes them in
+  `EASYSSF_SCHEMA_VERSION` under the component `receiver`; what depends on the tables a node finds
+  belongs into the applier of `DbSsfMigrator.MigrateAsync`, never before the call, or two nodes
+  that start together take each other's new tables for old ones. `V0_1_0` to `V0_4_0`
+  (`DbSsfSchema.Migrations`) and the `*Upgrades` lists are the way from the first release to
+  version 1 and get no new entries. `MigrationsAreReadFromTheNumberedScriptsAndAreWhatTheStoresCreate`
+  and `MigrationScriptsLeadToTheCurrentSchema` check that the scripts end at the current schema.
+- **Identifiers in a table are compared exactly**: case, accents, trailing spaces, code point for
+  code point (RFC 7519, section 4.1.7). MySQL and MariaDB do not by default, so a table of the
+  stores gets `DbSsfSchema.ExactIdentifierStatements` when it is created, a store checks its table
+  in `PrepareTableAsync` (`RequireExactIdentifiersAsync`) and refuses one that does not, and a
+  table that exists is reported, never rebuilt on the side. A new table with an identifier column
+  joins `ExactIdentifierStatements`, `schema-mysql.sql`, `schema-mariadb.sql` and the probe, and a
+  test of it runs on MySQL and MariaDB (`EASYSSF_DATABASE_TESTS`). An identifier a column cannot
+  keep is kept as a SHA-256 under a `KIND` of its own (`DbSsfTokenRevocationStore`), text for a
+  person goes through `SsfUnicode.Storable`. `DbSharedReceiversTests` is the place for
   multi-instance scenarios (two pollers, one database).
 - **A transmitter speaks for its own issuer only**, and for the `SubjectIssuers` it is given: a
   handler that acts on users, sessions or tokens checks `SsfEventContext.SubjectIssuers` and ignores

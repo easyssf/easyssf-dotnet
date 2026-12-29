@@ -389,6 +389,7 @@ application instead, in three tables that are the same as those of the Java libr
 | `EASYSSF_PROCESSED_SET` | `DbSsfJtiDedupStore` | the SETs that were processed or are being processed (`STATE`), forgotten after `Dedup:Retention` (7 days) |
 | `EASYSSF_REVOCATION` | `DbSsfTokenRevocationStore` | revoked sessions and subjects, per issuer, removed after `Revocation:Ttl` |
 | `EASYSSF_POLL_ACK` | `DbSsfPollAckStore` | acknowledgements and error reports a polling receiver owes its transmitter until a poll request carried them, forgotten after `Data:AckRetention` (7 days) |
+| `EASYSSF_SCHEMA_VERSION` | `DbSsfMigrator` | which numbered migrations of the schema ran, where the receiver applies them itself; the rows of the receiver are those of the component `receiver` |
 
 ```csharp
 builder.Services.AddNpgsqlDataSource(connectionString);   // registers a DbDataSource
@@ -397,17 +398,38 @@ builder.AddSsfReceiver().AddDatabaseStores();
 builder.AddSsfReceiver().AddDatabaseStores(() => new SqliteConnection(connectionString));
 ```
 
-- **Tables**: in SQLite the tables are created on startup, and columns a newer release added to an
-  existing table as well. For any other database create them with your migration tool:
-  [`migration/`](src/EasySsf.Receiver.Data/migration) (one script per release that changed the
-  schema, named for Flyway, plain SQL for anything else; also `DbSsfSchema.Migrations`) keeps an
-  installation current from release to release, [`schema.sql`](src/EasySsf.Receiver.Data/schema.sql)
-  (`DbSsfSchema.SchemaSql`) is the current schema for a fresh one. Or set
-  `Data:InitializeSchema=Always` to have the receiver create and upgrade the tables itself. If a
-  table or a column is missing the host fails to start with the statements to run, rather than on
-  the first event. The stores use plain SQL (`VARCHAR`, `BIGINT`, timestamps as milliseconds since
-  the epoch, no vendor syntax; a result limit is applied by reading no further) and are tested on
-  SQLite and PostgreSQL.
+- **Tables**: the schema has numbered versions. In SQLite the receiver creates the tables on
+  startup and applies the migrations a database has not seen, each once, and notes them in
+  `EASYSSF_SCHEMA_VERSION`; of several instances that start together one does the work and the
+  others wait. `Data:InitializeSchema=Always` does the same on any other database. Otherwise
+  create the tables with your migration tool:
+  [`migration/`](src/EasySsf.Receiver.Data/migration) has the numbered scripts, named for Flyway
+  and plain SQL for anything else (`V1__baseline.sql` is the schema of 0.9.0, every later number
+  one change, with a variant such as `V2__exact_identifiers.mysql.sql` where the SQL of a database
+  differs; also `DbSsfSchema.MigrationScript`), and
+  [`schema.sql`](src/EasySsf.Receiver.Data/schema.sql) (`DbSsfSchema.SchemaSql`) is the current
+  schema for a fresh installation. The scripts named by a release (`V0_1_0__...` to `V0_4_0__...`)
+  lead from the first release to the baseline. If a table or a column is missing, or the version
+  table says the tables are behind this release, the host fails to start with what to run, rather
+  than on the first event. A migration that failed stays noted as started: look at what it left,
+  then remove its row from the version table. The stores use plain SQL (`VARCHAR`, `BIGINT`,
+  timestamps as milliseconds since the epoch; a result limit is applied by reading no further) and
+  are tested on SQLite, PostgreSQL, MySQL and MariaDB.
+- **Identifiers are compared exactly**: the issuer and `jti` of a SET, the id of a session and a
+  subject are case-sensitive (RFC 7519, section 4.1.7). The default collations of MySQL and MariaDB
+  take `order-A` and `order-a` for the same, so that the second SET would be acknowledged without
+  its handlers, and a revocation would apply to another session. On them run
+  [`schema-mysql.sql`](src/EasySsf.Receiver.Data/schema-mysql.sql) or
+  [`schema-mariadb.sql`](src/EasySsf.Receiver.Data/schema-mariadb.sql) after `schema.sql`
+  (`DbSsfSchema.MySqlSchemaSql`, `MariaDbSchemaSql`, and `ExactIdentifierStatements` for another
+  table prefix); migration 2 is the same statements, which rebuild the tables. Every store checks
+  its table when the host starts, with a row it inserts and removes again, and the host does not
+  start on a table that takes two identifiers for one or does not keep all of Unicode; a table
+  that exists is never rebuilt on the side, the message names the statements. Microsoft SQL Server
+  ignores trailing spaces in every collation, so the stores do not start on it. A session id, a
+  subject or an issuer of a revocation that a column cannot keep (longer than 255 characters, with
+  U+0000, or not Unicode) is kept as its SHA-256, and `KIND` says so (`SESSION/ID`, `SESSION/ISS`,
+  `SESSION/ISS+ID`, the same for `SUBJECT`).
 - **Several instances**: a SET is claimed before its handlers run and marked processed afterwards.
   An instance that receives a SET another one is handling leaves it for the transmitter's redelivery,
   neither handling nor acknowledging it, so a handler failure on the first instance is not masked by
@@ -563,7 +585,7 @@ it.
 | `Dedup:Lease` | `00:01:00` | How long a SET counts as being handled by the instance that claimed it without renewing the claim, which it does every third of this time while its handlers run. |
 | `Dedup:Retention` | `7.00:00:00` | How long the database store remembers a processed SET. |
 | `Data:Enabled` | `true` | Keep the state in the database once `AddDatabaseStores()` was called. |
-| `Data:InitializeSchema` | `Embedded` | When to create missing tables: `Embedded` (SQLite), `Always` or `Never`. |
+| `Data:InitializeSchema` | `Embedded` | When to create the tables and apply the numbered migrations of their schema: `Embedded` (SQLite), `Always` or `Never`. With `Never` a version table that says the tables are behind this release fails the start. |
 | `Data:TablePrefix` | `EASYSSF_` | Prefix of the table names. |
 | `Data:CleanupInterval` | `00:15:00` | How often expired rows are purged; `00:00:00` turns it off. |
 | `Data:AckRetention` | `7.00:00:00` | How long the database store keeps a poll acknowledgement no request managed to deliver. |
@@ -952,7 +974,7 @@ your own.
 dotnet build
 dotnet test
 dotnet format        # formatting per .editorconfig; CI fails on unformatted sources
-EASYSSF_DATABASE_TESTS=true dotnet test tests/EasySsf.Receiver.Data.Tests   # also on PostgreSQL, needs Docker
+EASYSSF_DATABASE_TESTS=true dotnet test tests/EasySsf.Receiver.Data.Tests   # also on PostgreSQL, MySQL and MariaDB, needs Docker
 EASYSSF_CONFORMANCE_TESTS=true dotnet test tests/EasySsf.Conformance.Tests   # the conformance plans, needs Docker
 ```
 

@@ -4,7 +4,7 @@
 #            ├─ docs       link and spell check of the Markdown files, when any changed
 #            └─ build      formatting, then every project and its tests on Ubuntu
 #                 ├─ platforms  the same on Windows and macOS
-#                 └─ database   the Data tests on PostgreSQL in Docker (EASYSSF_DATABASE_TESTS)
+#                 └─ database   the Data tests on PostgreSQL, MySQL and MariaDB in Docker (EASYSSF_DATABASE_TESTS)
 #   status     the one check to require in branch protection
 #
 # A change that touches only documentation runs sign-off and docs; a failure in build stops
