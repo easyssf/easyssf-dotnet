@@ -274,8 +274,8 @@ public sealed class SsfDataOptions
     public bool Enabled { get; set; } = true;
 
     /// <summary>
-    /// When to create the tables if they do not exist: for embedded databases (SQLite) only, which
-    /// is the default, always, or never.
+    /// When to create the tables and apply the numbered migrations of their schema: for embedded
+    /// databases (SQLite) only, which is the default, always, or never.
     /// </summary>
     public SsfSchemaInitialization InitializeSchema { get; set; } = SsfSchemaInitialization.Embedded;
 
@@ -317,13 +317,16 @@ public enum SsfSchemaInitialization
     Embedded,
 
     /// <summary>
-    /// Whenever a table is missing, and add the columns of this release to a table of an older one.
+    /// On every start: the tables are created where they are missing and the migrations a database
+    /// has not seen are applied and noted in the version table (<c>EASYSSF_SCHEMA_VERSION</c>). On
+    /// MySQL and MariaDB one of them rebuilds the tables, so that identifiers are compared exactly.
     /// </summary>
     Always,
 
     /// <summary>
     /// Never: the application creates the tables, with the SQL that ships with the stores. A missing
-    /// or outdated table fails the start with the statements to run.
+    /// or outdated table fails the start with the statements to run, and so does a version table
+    /// that says the tables are behind this release.
     /// </summary>
     Never,
 }

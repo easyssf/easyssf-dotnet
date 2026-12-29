@@ -1,3 +1,4 @@
+using EasySsf.Core.Support;
 using EasySsf.Receiver.Revocation;
 
 namespace EasySsf.Receiver.Data;
@@ -6,7 +7,9 @@ namespace EasySsf.Receiver.Data;
 /// <see cref="ISsfTokenRevocationStore"/> that keeps revocations in a database table, so that all
 /// instances of an application reject the access tokens and cookies of a revoked session or
 /// subject, whichever instance received the event. Sessions and subjects are keyed by the issuer of
-/// their tokens.
+/// their tokens. An issuer or an id a column cannot keep, one longer than 255 characters for
+/// instance, is kept as its SHA-256, so that it is revoked like any other; the column <c>KIND</c>
+/// says which of the two a row holds that way.
 /// <para>
 /// Checking a token takes one query on the primary key of the table. Revocations are removed after
 /// the time to live: the store deletes them when it is written to, and
@@ -21,6 +24,26 @@ public sealed class DbSsfTokenRevocationStore : ISsfTokenRevocationStore, IDbSsf
     private const string Session = "SESSION";
 
     private const string Subject = "SUBJECT";
+
+    /// <summary>
+    /// The length of the columns <c>ISSUER</c> and <c>ID</c>.
+    /// </summary>
+    private const int MaxLength = 255;
+
+    /// <summary>
+    /// Added to the kind of a row whose issuer is kept as its SHA-256.
+    /// </summary>
+    private const string IssuerHashed = "/ISS";
+
+    /// <summary>
+    /// Added to the kind of a row whose id is kept as its SHA-256.
+    /// </summary>
+    private const string IdHashed = "/ID";
+
+    /// <summary>
+    /// Added to the kind of a row whose issuer and id are kept as their SHA-256.
+    /// </summary>
+    private const string BothHashed = "/ISS+ID";
 
     private readonly ISsfDbOperations _db;
 
@@ -55,15 +78,22 @@ public sealed class DbSsfTokenRevocationStore : ISsfTokenRevocationStore, IDbSsf
 
     /// <summary>
     /// Makes sure the table exists, see
-    /// <see cref="DbSsfSchema.PrepareTableAsync(ISsfDbOperations, string, IReadOnlyList{string}, bool, string?, CancellationToken)"/>.
+    /// <see cref="DbSsfSchema.PrepareTableAsync(ISsfDbOperations, string, IReadOnlyList{string}, bool, string?, CancellationToken)"/>,
+    /// and that it tells an identifier from one that differs in case, accents or trailing spaces,
+    /// see <see cref="DbSsfSchema.RequireExactIdentifiersAsync"/>.
     /// </summary>
     /// <param name="create">whether to create a missing table</param>
     /// <param name="hint">what else the application could do, for the message, may be <see langword="null"/></param>
     /// <param name="cancellationToken">cancels the call</param>
-    /// <exception cref="InvalidOperationException">if the table is missing and is not to be created</exception>
-    public ValueTask PrepareTableAsync(bool create, string? hint = null, CancellationToken cancellationToken = default)
+    /// <exception cref="InvalidOperationException">
+    /// if the table is missing and is not to be created, or if it does not compare identifiers
+    /// exactly, which is never changed on a table that exists
+    /// </exception>
+    public async ValueTask PrepareTableAsync(bool create, string? hint = null, CancellationToken cancellationToken = default)
     {
-        return DbSsfSchema.PrepareTableAsync(_db, Table, DbSsfSchema.CreateRevocationTable(_tablePrefix), create, hint, cancellationToken);
+        await DbSsfSchema.PrepareTableAsync(_db, Table, DbSsfSchema.CreateRevocationTable(_tablePrefix), create, hint, cancellationToken)
+            .ConfigureAwait(false);
+        await DbSsfSchema.RequireExactIdentifiersAsync(_db, Table, cancellationToken).ConfigureAwait(false);
     }
 
     public ValueTask RevokeSessionAsync(string issuer, string sessionId, CancellationToken cancellationToken = default)
@@ -92,9 +122,12 @@ public sealed class DbSsfTokenRevocationStore : ISsfTokenRevocationStore, IDbSsf
         {
             return null;
         }
+        Kept keptIssuer = Kept.Of(issuer);
+        Kept keptSubject = Kept.Of(subject);
         IReadOnlyList<long> revokedAt = await _db.QueryAsync(
             "SELECT REVOKED_AT FROM " + Table + " WHERE KIND = ? AND ISSUER = ? AND ID = ? AND EXPIRES_AT > ?",
-            reader => DbSsfJtiDedupStore.Int64(reader, 0), [Subject, issuer, subject, _timeProvider.GetUtcNow().ToUnixTimeMilliseconds()],
+            reader => DbSsfJtiDedupStore.Int64(reader, 0),
+            [Kind(Subject, keptIssuer, keptSubject), keptIssuer.Text, keptSubject.Text, _timeProvider.GetUtcNow().ToUnixTimeMilliseconds()],
             cancellationToken).ConfigureAwait(false);
         return (revokedAt.Count == 0) ? null : DateTimeOffset.FromUnixTimeMilliseconds(revokedAt[0]);
     }
@@ -110,23 +143,26 @@ public sealed class DbSsfTokenRevocationStore : ISsfTokenRevocationStore, IDbSsf
             return false;
         }
         List<string> conditions = [];
-        List<object?> arguments = [_timeProvider.GetUtcNow().ToUnixTimeMilliseconds(), issuer];
+        Kept keptIssuer = Kept.Of(issuer);
+        List<object?> arguments = [_timeProvider.GetUtcNow().ToUnixTimeMilliseconds(), keptIssuer.Text];
         if (sessionId is not null)
         {
+            Kept keptSession = Kept.Of(sessionId);
             conditions.Add("(KIND = ? AND ID = ?)");
-            arguments.Add(Session);
-            arguments.Add(sessionId);
+            arguments.Add(Kind(Session, keptIssuer, keptSession));
+            arguments.Add(keptSession.Text);
         }
         if (subject is not null)
         {
+            Kept keptSubject = Kept.Of(subject);
             conditions.Add("(KIND = ? AND ID = ?)");
-            arguments.Add(Subject);
-            arguments.Add(subject);
+            arguments.Add(Kind(Subject, keptIssuer, keptSubject));
+            arguments.Add(keptSubject.Text);
         }
         string query = "SELECT KIND, REVOKED_AT FROM " + Table + " WHERE EXPIRES_AT > ? AND ISSUER = ? AND (" + string.Join(" OR ", conditions) + ")";
         long? issuedAtMillis = issuedAt?.ToUnixTimeMilliseconds();
         IReadOnlyList<bool> revoked = await _db.QueryAsync(query,
-            reader => reader.GetString(0) == Session || issuedAtMillis is null || issuedAtMillis <= DbSsfJtiDedupStore.Int64(reader, 1),
+            reader => reader.GetString(0).StartsWith(Session, StringComparison.Ordinal) || issuedAtMillis is null || issuedAtMillis <= DbSsfJtiDedupStore.Int64(reader, 1),
             arguments.ToArray(), cancellationToken).ConfigureAwait(false);
         return revoked.Contains(true);
     }
@@ -135,6 +171,11 @@ public sealed class DbSsfTokenRevocationStore : ISsfTokenRevocationStore, IDbSsf
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(issuer);
         ArgumentException.ThrowIfNullOrWhiteSpace(id);
+        Kept keptIssuer = Kept.Of(issuer);
+        Kept keptId = Kept.Of(id);
+        kind = Kind(kind, keptIssuer, keptId);
+        issuer = keptIssuer.Text;
+        id = keptId.Text;
         DateTimeOffset now = _timeProvider.GetUtcNow();
         await PurgeExpiredAsync(cancellationToken).ConfigureAwait(false);
         long revokedAtMillis = revokedAt.ToUnixTimeMilliseconds();
@@ -167,5 +208,52 @@ public sealed class DbSsfTokenRevocationStore : ISsfTokenRevocationStore, IDbSsf
                 [expiresAt, kind, issuer, id], cancellationToken).ConfigureAwait(false);
         }
         return updated > 0;
+    }
+
+    /// <summary>
+    /// The kind of a row, which also says what the row keeps as a SHA-256, see <see cref="Kept"/>:
+    /// <c>SESSION</c>, <c>SESSION/ID</c>, <c>SESSION/ISS</c> or <c>SESSION/ISS+ID</c>. A row with
+    /// text as it is and one with a SHA-256 are of different kinds that way, so that no text is
+    /// taken for the SHA-256 of another one, whatever it looks like, and the rows of earlier
+    /// releases, which kept all text as it is, are found as before.
+    /// </summary>
+    private static string Kind(string kind, Kept issuer, Kept id)
+    {
+        if (issuer.Hashed)
+        {
+            return kind + (id.Hashed ? BothHashed : IssuerHashed);
+        }
+        return id.Hashed ? kind + IdHashed : kind;
+    }
+
+    /// <summary>
+    /// What the table keeps for an issuer or an id: the text itself, or its SHA-256 where a column
+    /// cannot keep the text, as it is longer than 255 characters, holds U+0000, which PostgreSQL
+    /// takes in no text column, or is not Unicode, a surrogate without its pair. A revocation that
+    /// could not be written would not take effect, and its SET would be delivered again for good.
+    /// Neither the id of a session nor a subject has a length limit (OpenID Connect Core 1.0,
+    /// section 2, limits a <c>sub</c> to 255 ASCII characters, other identifiers of a subject are
+    /// not limited).
+    /// </summary>
+    /// <param name="Text">the text or the SHA-256 in hexadecimal digits</param>
+    /// <param name="Hashed">whether it is the SHA-256</param>
+    private readonly record struct Kept(string Text, bool Hashed)
+    {
+        internal static Kept Of(string value)
+        {
+            if (value.Length <= MaxLength && !value.Contains('\0') && SsfUnicode.IsWellFormed(value))
+            {
+                return new Kept(value, false);
+            }
+            // the characters as they are, two bytes each, as the Java library hashes them: an
+            // encoding would turn every surrogate without its pair into the same replacement
+            byte[] characters = new byte[value.Length * 2];
+            for (int i = 0; i < value.Length; i++)
+            {
+                characters[2 * i] = (byte)(value[i] >> 8);
+                characters[(2 * i) + 1] = (byte)value[i];
+            }
+            return new Kept(Convert.ToHexStringLower(System.Security.Cryptography.SHA256.HashData(characters)), true);
+        }
     }
 }

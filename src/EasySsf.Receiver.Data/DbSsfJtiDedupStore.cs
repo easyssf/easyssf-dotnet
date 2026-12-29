@@ -120,16 +120,22 @@ public sealed class DbSsfJtiDedupStore : ISsfJtiDedupStore, IDbSsfExpiringStore
 
     /// <summary>
     /// Makes sure the table exists and has the columns of this release, see
-    /// <see cref="DbSsfSchema.PrepareTableAsync(ISsfDbOperations, string, IReadOnlyList{string}, IReadOnlyList{DbSsfSchemaUpgrade}, bool, string?, CancellationToken)"/>.
+    /// <see cref="DbSsfSchema.PrepareTableAsync(ISsfDbOperations, string, IReadOnlyList{string}, IReadOnlyList{DbSsfSchemaUpgrade}, bool, string?, CancellationToken)"/>,
+    /// and that it tells a <c>jti</c> from one that differs in case, accents or trailing spaces,
+    /// see <see cref="DbSsfSchema.RequireExactIdentifiersAsync"/>.
     /// </summary>
     /// <param name="create">whether to create a missing table and to add missing columns</param>
     /// <param name="hint">what else the application could do, for the message, may be <see langword="null"/></param>
     /// <param name="cancellationToken">cancels the call</param>
-    /// <exception cref="InvalidOperationException">if the table is missing or outdated and is not to be changed</exception>
-    public ValueTask PrepareTableAsync(bool create, string? hint = null, CancellationToken cancellationToken = default)
+    /// <exception cref="InvalidOperationException">
+    /// if the table is missing or outdated and is not to be changed, or if it does not compare
+    /// identifiers exactly, which is never changed on a table that exists
+    /// </exception>
+    public async ValueTask PrepareTableAsync(bool create, string? hint = null, CancellationToken cancellationToken = default)
     {
-        return DbSsfSchema.PrepareTableAsync(_db, Table, DbSsfSchema.CreateProcessedSetTable(_tablePrefix),
-            DbSsfSchema.ProcessedSetUpgrades(_tablePrefix), create, hint, cancellationToken);
+        await DbSsfSchema.PrepareTableAsync(_db, Table, DbSsfSchema.CreateProcessedSetTable(_tablePrefix),
+            DbSsfSchema.ProcessedSetUpgrades(_tablePrefix), create, hint, cancellationToken).ConfigureAwait(false);
+        await DbSsfSchema.RequireExactIdentifiersAsync(_db, Table, cancellationToken).ConfigureAwait(false);
     }
 
     public async ValueTask<SsfJtiClaim> ClaimAsync(SsfEventToken eventToken, CancellationToken cancellationToken = default)

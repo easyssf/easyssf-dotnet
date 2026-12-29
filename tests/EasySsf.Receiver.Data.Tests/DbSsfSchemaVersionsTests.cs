@@ -89,14 +89,31 @@ public sealed class DbSsfSchemaVersionsTests
     public void MigrationsAreReadFromTheNumberedScriptsAndAreWhatTheStoresCreate()
     {
         IReadOnlyList<DbSsfVersionedMigration> onAny = DbSsfSchema.VersionedMigrations(Prefix, "PostgreSQL");
-        Assert.Equal([1], onAny.Select(migration => migration.Version));
-        Assert.Equal(["baseline"], onAny.Select(migration => migration.Description));
-        Assert.Equal(["V1__baseline"], DbSsfSchema.VersionedMigrationScripts);
+        Assert.Equal([1, 2], onAny.Select(migration => migration.Version));
+        Assert.Equal(["baseline", "exact identifiers"], onAny.Select(migration => migration.Description));
+        Assert.Equal(["V1__baseline", "V2__exact_identifiers"], DbSsfSchema.VersionedMigrationScripts);
+        Assert.NotNull(DbSsfSchema.MigrationScript("V2__exact_identifiers.mariadb.sql"));
         Assert.NotNull(DbSsfSchema.MigrationScript("V1__baseline.sql"));
         Assert.Null(DbSsfSchema.MigrationScript("V1__baseline.db2.sql"));
         // the baseline is the tables as the stores create them
         List<string> tables = [.. DbSsfSchema.CreateProcessedSetTable(Prefix), .. DbSsfSchema.CreateRevocationTable(Prefix), .. DbSsfSchema.CreatePollAckTable(Prefix)];
         Assert.Equal(tables.Select(Normalize), onAny[0].Statements);
+        // nothing to run where identifiers are compared exactly by default
+        Assert.Empty(onAny[1].Statements);
+        Assert.Empty(DbSsfSchema.VersionedMigrations(Prefix, "SQLite")[1].Statements);
+        Assert.Empty(DbSsfSchema.VersionedMigrations(Prefix, null)[1].Statements);
+        foreach (string database in new[] { "MySQL", "MariaDB" })
+        {
+            DbSsfVersionedMigration exact = DbSsfSchema.VersionedMigrations(Prefix, database)[1];
+            List<string> statements = [];
+            foreach (string table in new[] { DbSsfSchema.ProcessedSetTable(Prefix), DbSsfSchema.RevocationTable(Prefix), DbSsfSchema.PollAckTable(Prefix) })
+            {
+                statements.AddRange(DbSsfSchema.ExactIdentifierStatements(table, database));
+            }
+            Assert.Equal(statements, exact.Statements);
+            // it rebuilds the tables: the nodes that wait for it wait longer
+            Assert.Equal(TimeSpan.FromMinutes(30), exact.Patience);
+        }
         // and with the prefix of the installation
         Assert.All(DbSsfSchema.VersionedMigrations("MY_", "MySQL"), migration =>
         {
@@ -238,7 +255,8 @@ public sealed class DbSsfSchemaVersionsTests
     public async Task TablesOfRelease0dot9dot0AreTakenForTheBaselineAndMigratedFromThere(string database)
     {
         await using TestDatabase old = await TestDatabase.OpenAsync(database);
-        // as 0.9.0 created them: nothing said about how identifiers are compared
+        // as 0.9.0 created them: nothing said about how identifiers are compared, so that MySQL and
+        // MariaDB take two that differ in case for one, which version 2 changes
         foreach (string statement in DbSsfSchema.Statements(DbSsfSchema.MigrationScript("V1__baseline.sql")!))
         {
             await old.ExecuteAsync(statement);

@@ -2,6 +2,8 @@
 -- Timestamps are milliseconds since the epoch. On Oracle use NUMBER(19) instead of BIGINT.
 -- Installations that migrate from release to release use the numbered scripts in migration/ instead, named for
 -- Flyway: V1 is the schema of 0.9.0 and each later number one change. DbSsfSchema.MigrateAsync applies them.
+-- On MySQL run schema-mysql.sql after this file, on MariaDB schema-mariadb.sql: their default collations compare the
+-- identifiers (ISSUER, JTI, ID) without regard to case or accents, and the stores refuse to start on such a table.
 -- The same tables are used by the Java library easyssf, so an application of either can share them.
 
 -- SETs that were processed or are being processed (STATE 'PROCESSED' / 'IN_PROGRESS', STATE_CHANGED_AT the time

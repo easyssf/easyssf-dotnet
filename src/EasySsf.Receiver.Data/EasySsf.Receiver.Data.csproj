@@ -11,6 +11,8 @@
   <ItemGroup>
     <!-- the SQL of the tables, for applications that create them with a migration tool; see DbSsfSchema -->
     <EmbeddedResource Include="schema.sql" LogicalName="schema.sql" />
+    <EmbeddedResource Include="schema-mysql.sql" LogicalName="schema-mysql.sql" />
+    <EmbeddedResource Include="schema-mariadb.sql" LogicalName="schema-mariadb.sql" />
     <EmbeddedResource Include="migration\*.sql" LogicalName="migration/%(Filename)%(Extension)" />
   </ItemGroup>
 

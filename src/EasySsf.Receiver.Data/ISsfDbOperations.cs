@@ -8,7 +8,9 @@ namespace EasySsf.Receiver.Data;
 /// connection factory, or a framework's unit of work so that its transactions apply.
 /// <para>
 /// The statements of the stores use <c>?</c> as placeholder, in the order of the arguments, and
-/// standard SQL that runs unchanged on SQLite, PostgreSQL, MySQL and SQL Server.
+/// standard SQL that runs unchanged on SQLite, PostgreSQL, MySQL and MariaDB. The stores do not
+/// start on Microsoft SQL Server, which ignores trailing spaces when it compares in every
+/// collation, see <see cref="DbSsfSchema.RequireExactIdentifiersAsync"/>.
 /// </para>
 /// </summary>
 public interface ISsfDbOperations

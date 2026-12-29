@@ -10,7 +10,7 @@ namespace EasySsf.Receiver.Data;
 /// stores are single statements, so no transaction is started.
 /// <para>
 /// The <c>?</c> placeholders of the stores become named parameters <c>@p0</c>, <c>@p1</c>, ...,
-/// which SQLite, PostgreSQL (Npgsql), MySQL and SQL Server accept; set <see cref="ParameterPrefix"/>
+/// which SQLite, PostgreSQL (Npgsql), MySQL and MariaDB accept; set <see cref="ParameterPrefix"/>
 /// to <c>:</c> for Oracle. A unique constraint violation and a missing table are recognised from
 /// the SQLSTATE of the provider's exception where it gives one (PostgreSQL, MySQL), otherwise from
 /// its message; <see cref="IsDuplicateKey"/> and <see cref="IsMissingTable"/> adapt that for a

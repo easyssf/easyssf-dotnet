@@ -17,7 +17,30 @@ prereleases follow the Java development line (`0.7.0-alpha.N` alongside `0.7.0-S
 
 ## [Unreleased]
 
+### Security
+
+- **MySQL and MariaDB can treat distinct event IDs as duplicates.** Their default collations match
+  `order-A` and `order-a`, so the receiver acknowledged the second SET without running its
+  handlers, and a revocation could apply to another session. The database stores now check how
+  their table compares identifiers, and that it keeps all of Unicode, when the host starts, and
+  refuse a table that does not, on any database. Microsoft SQL Server ignores trailing spaces in
+  every collation, so the stores do not start on it; it was never tested. The stores are now tested
+  on MySQL and MariaDB as well. As in easyssf for Java 0.10.0.
+
 ### Breaking changes
+
+- **Existing MySQL and MariaDB installations** need a migration that rebuilds the tables of the
+  receiver so that identifiers are compared exactly. With `Data:InitializeSchema=Always` the
+  receiver applies it on startup as migration 2 of its schema (`V2__exact_identifiers`), which takes
+  as long as the tables are large and fails on rows that are the same once compared exactly.
+  Otherwise, and to choose the moment, run `schema-mysql.sql` or `schema-mariadb.sql`
+  (`DbSsfSchema.MySqlSchemaSql`, `MariaDbSchemaSql`, `ExactIdentifierStatements` for another table
+  prefix) before startup; a store that refuses a table names the statements for it.
+- `PrepareTableAsync` of the three database stores inserts and removes a probe row to check the
+  table, and throws for a table that does not compare identifiers exactly.
+- **Revocations from 0.9.0 and earlier** may no longer match if the issuer or id was stored
+  literally and holds U+0000 or is longer than 255 characters (SQLite does not enforce the length
+  of a column). Reapply affected revocations before accepting traffic.
 
 - **The schema of the database stores has versions.** Where the receiver may change the tables
   (`Data:InitializeSchema` `Embedded` on SQLite, or `Always`) it creates a table
@@ -31,6 +54,10 @@ prereleases follow the Java development line (`0.7.0-alpha.N` alongside `0.7.0-S
 
 ### Added
 
+- `DbSsfSchema.ComparesIdentifiersExactlyAsync` and `RequireExactIdentifiersAsync` check a store's
+  table, `ExactIdentifierStatements` supplies the MySQL and MariaDB statements for a table prefix.
+  `DbSsfKeys` makes the key of a row from what it is looked up by, as a SHA-256 in hex that
+  compares the same under every collation, as `SsfJdbcKeys` of the Java library.
 - `DbSsfMigrator`, `DbSsfVersionedMigration` and `DbSsfScripts` in `EasySsf.Receiver.Data` apply
   numbered schema migrations through `ISsfDbOperations` and note them in the version table: each
   once, in order, with one of several nodes that start together doing the work. On `DbSsfSchema`:
@@ -132,6 +159,14 @@ prereleases follow the Java development line (`0.7.0-alpha.N` alongside `0.7.0-S
 
 ### Fixed
 
+- `DbSsfTokenRevocationStore` failed on the id of a session or a subject, or an issuer, longer than
+  255 characters on a database that enforces the column, and on PostgreSQL on one with U+0000: the
+  revocation did not take effect, the handler failed and the SET was delivered again for good. Such
+  a value is now kept as its SHA-256 and revoked like any other. The column `KIND` says what a row
+  keeps that way (`SESSION/ID`, `SESSION/ISS`, `SESSION/ISS+ID`, the same for `SUBJECT`), so a
+  literal id can never match the encoded value of another id. See Breaking changes.
+- `DbSsfPollAckStore` could not keep an error description with U+0000 on PostgreSQL, and could cut
+  one of more than 1024 characters in the middle of a surrogate pair. Both become U+FFFD.
 - A polled SET whose `jti` holds U+0000 was delivered again for good with the stores on PostgreSQL,
   which keeps that character in no text column. It is rejected now, see Changed, and the poller
   keeps the report in memory like the one of a `jti` that is too long: whatever the

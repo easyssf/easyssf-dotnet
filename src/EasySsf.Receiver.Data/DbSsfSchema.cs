@@ -5,8 +5,17 @@ namespace EasySsf.Receiver.Data;
 /// <summary>
 /// The tables of the database stores. The same statements, with the default table prefix, are in
 /// <c>schema.sql</c> of this assembly (<see cref="SchemaSql"/>) to create the tables with a
-/// migration tool, and the changes release by release are in <see cref="Migrations"/>. The tables
-/// are those of the Java library easyssf: an application of either can share them.
+/// migration tool, and the changes are numbered migrations, see <see cref="VersionedMigrations"/>.
+/// The tables are those of the Java library easyssf: an application of either can share them.
+/// <para>
+/// The tables keep identifiers: the issuer and the <c>jti</c> of a SET, the id of a session, a
+/// subject. These are compared exactly, a <c>jti</c> is case-sensitive (RFC 7519, section 4.1.7).
+/// A database whose default collation compares without regard to case or accents, as MySQL's does,
+/// would take two of them for one, see <see cref="ComparesIdentifiersExactlyAsync"/>;
+/// <see cref="ExactIdentifierStatements"/> are the statements that change that on MySQL and on
+/// MariaDB, which <see cref="MySqlSchemaSql"/> and <see cref="MariaDbSchemaSql"/> hold for the
+/// default table prefix.
+/// </para>
 /// </summary>
 public static partial class DbSsfSchema
 {
@@ -32,6 +41,28 @@ public static partial class DbSsfSchema
     public const string MigrationLocation = "migration/ of EasySsf.Receiver.Data (DbSsfSchema.MigrationScript)";
 
     /// <summary>
+    /// Where the statements are that make MySQL compare the identifiers exactly, to run after those
+    /// of <see cref="SchemaLocation"/>.
+    /// </summary>
+    public const string MySqlSchemaLocation = "schema-mysql.sql of EasySsf.Receiver.Data (DbSsfSchema.MySqlSchemaSql)";
+
+    /// <summary>
+    /// Where the statements are that make MariaDB compare the identifiers exactly, to run after
+    /// those of <see cref="SchemaLocation"/>.
+    /// </summary>
+    public const string MariaDbSchemaLocation = "schema-mariadb.sql of EasySsf.Receiver.Data (DbSsfSchema.MariaDbSchemaSql)";
+
+    private const string ProcessedSet = "PROCESSED_SET";
+
+    private const string Revocation = "REVOCATION";
+
+    private const string PollAck = "POLL_ACK";
+
+    private const string MySql = "MySQL";
+
+    private const string MariaDb = "MariaDB";
+
+    /// <summary>
     /// What the rows of the receiver are marked with in the version table.
     /// </summary>
     public const string Component = DbSsfMigrator.Receiver;
@@ -40,7 +71,7 @@ public static partial class DbSsfSchema
     /// The migrations in their order, by the name of their script without the suffix. A new one is
     /// added at the end and never changed after its release.
     /// </summary>
-    private static readonly string[] VersionedMigrationNames = ["V1__baseline"];
+    private static readonly string[] VersionedMigrationNames = ["V1__baseline", "V2__exact_identifiers"];
 
     private static readonly string[] MigrationNames =
     [
@@ -50,6 +81,10 @@ public static partial class DbSsfSchema
     ];
 
     private static readonly Lazy<string> Schema = new(() => Resource("schema.sql"));
+
+    private static readonly Lazy<string> MySqlSchema = new(() => Resource("schema-mysql.sql"));
+
+    private static readonly Lazy<string> MariaDbSchema = new(() => Resource("schema-mariadb.sql"));
 
     private static readonly Lazy<IReadOnlyList<DbSsfMigration>> MigrationScripts = new(() =>
         MigrationNames.Select(name => new DbSsfMigration(name, Resource("migration/" + name))).ToArray());
@@ -61,6 +96,20 @@ public static partial class DbSsfSchema
     public static string SchemaSql => Schema.Value;
 
     /// <summary>
+    /// The statements that make MySQL compare the identifiers exactly, with the default table
+    /// prefix, as a script to run after <see cref="SchemaSql"/> and on the tables of an installation
+    /// that exists: <c>schema-mysql.sql</c>. They rebuild the tables.
+    /// </summary>
+    public static string MySqlSchemaSql => MySqlSchema.Value;
+
+    /// <summary>
+    /// The statements that make MariaDB compare the identifiers exactly, with the default table
+    /// prefix, as a script to run after <see cref="SchemaSql"/> and on the tables of an installation
+    /// that exists: <c>schema-mariadb.sql</c>. They rebuild the tables.
+    /// </summary>
+    public static string MariaDbSchemaSql => MariaDbSchema.Value;
+
+    /// <summary>
     /// The migration scripts of the releases before the schema had versions, oldest first: they
     /// lead from the first release to the baseline, version 1 of <see cref="VersionedMigrations"/>.
     /// An installation of such a release runs those it has not run yet, or leaves it to
@@ -70,7 +119,7 @@ public static partial class DbSsfSchema
 
     /// <summary>
     /// The names of the numbered migration scripts in their order, without the suffix:
-    /// <c>V1__baseline</c>. <see cref="MigrationScript"/> returns the text of
+    /// <c>V1__baseline</c>, <c>V2__exact_identifiers</c>. <see cref="MigrationScript"/> returns the text of
     /// <c>&lt;name&gt;.sql</c> and, where a database has a variant, of
     /// <c>&lt;name&gt;.&lt;database&gt;.sql</c>, see <see cref="DbSsfScripts.Database"/>.
     /// </summary>
@@ -109,6 +158,11 @@ public static partial class DbSsfSchema
     /// The migrations of this release in their order, read from the numbered scripts.
     /// <list type="number">
     /// <item><description>The tables as release 0.9.0 has them.</description></item>
+    /// <item><description>
+    /// The identifiers are compared exactly: the statements of
+    /// <see cref="ExactIdentifierStatements"/> for MySQL and MariaDB, which rebuild the tables;
+    /// nothing for a database that compares exactly by default.
+    /// </description></item>
     /// </list>
     /// A migration is never changed once it is released: what changes later is one more.
     /// </summary>
@@ -135,7 +189,10 @@ public static partial class DbSsfSchema
     /// before the schema had versions. They are brought to where release 0.9.0 left them, which is
     /// version 1: a table that is missing is created and a column an older release lacks is added,
     /// as <see cref="PrepareTableAsync(ISsfDbOperations, string, IReadOnlyList{string}, IReadOnlyList{DbSsfSchemaUpgrade}, bool, string?, CancellationToken)"/>
-    /// does. What came after that is applied as for any other database.
+    /// does. What came after that is applied as for any other database. On MySQL and MariaDB that is
+    /// the migration that makes the tables compare identifiers exactly: it rebuilds them, which
+    /// takes as long as they are large, and fails on a table whose rows are the same once they are
+    /// compared exactly.
     /// </para>
     /// </summary>
     /// <param name="db">runs the statements</param>
@@ -203,7 +260,7 @@ public static partial class DbSsfSchema
     /// </summary>
     public static string ProcessedSetTable(string tablePrefix)
     {
-        return ValidPrefix(tablePrefix) + "PROCESSED_SET";
+        return ValidPrefix(tablePrefix) + ProcessedSet;
     }
 
     /// <summary>
@@ -211,7 +268,7 @@ public static partial class DbSsfSchema
     /// </summary>
     public static string RevocationTable(string tablePrefix)
     {
-        return ValidPrefix(tablePrefix) + "REVOCATION";
+        return ValidPrefix(tablePrefix) + Revocation;
     }
 
     /// <summary>
@@ -219,7 +276,7 @@ public static partial class DbSsfSchema
     /// </summary>
     public static string PollAckTable(string tablePrefix)
     {
-        return ValidPrefix(tablePrefix) + "POLL_ACK";
+        return ValidPrefix(tablePrefix) + PollAck;
     }
 
     /// <summary>
@@ -325,7 +382,9 @@ public static partial class DbSsfSchema
     }
 
     /// <summary>
-    /// Makes sure a table exists and has the columns of this release.
+    /// Makes sure a table exists and has the columns of this release. A table it creates gets the
+    /// statements of <see cref="ExactIdentifierStatements"/> as well; one that exists is not
+    /// rebuilt, the store reports it, see <see cref="RequireExactIdentifiersAsync"/>.
     /// </summary>
     /// <param name="db">runs the statements</param>
     /// <param name="table">the name of the table</param>
@@ -362,6 +421,14 @@ public static partial class DbSsfSchema
             {
                 await db.ExecuteAsync(statement, cancellationToken).ConfigureAwait(false);
             }
+            if (IsStoreTable(table))
+            {
+                string? database = await db.DatabaseProductNameAsync(cancellationToken).ConfigureAwait(false);
+                foreach (string statement in ExactIdentifierStatements(table, database))
+                {
+                    await db.ExecuteAsync(statement, cancellationToken).ConfigureAwait(false);
+                }
+            }
             return;
         }
         IReadOnlyList<DbSsfSchemaUpgrade> missing = await MissingUpgradesAsync(db, table, upgrades, cancellationToken).ConfigureAwait(false);
@@ -388,6 +455,175 @@ public static partial class DbSsfSchema
                 }
             }
         }
+    }
+
+    /// <summary>
+    /// The statements that make a table compare its identifiers exactly, for a database that does
+    /// not by default.
+    /// </summary>
+    /// <param name="table">
+    /// the name of a table of the stores, see <see cref="ProcessedSetTable"/>,
+    /// <see cref="RevocationTable"/> and <see cref="PollAckTable"/>
+    /// </param>
+    /// <param name="databaseProductName">
+    /// the name of the database, see <see cref="ISsfDbOperations.DatabaseProductNameAsync"/>
+    /// </param>
+    /// <returns>
+    /// the statement that gives the identifier columns the character set <c>utf8mb4</c>, which keeps
+    /// all of Unicode, and a collation that compares by code point and does not ignore trailing
+    /// spaces, and the description of an error in the table of the acknowledgements the same
+    /// character set; it rebuilds the table: for <c>MySQL</c> <c>utf8mb4_0900_bin</c> (MySQL 8.0 or
+    /// newer), for <c>MariaDB</c> <c>utf8mb4_nopad_bin</c> (MariaDB 10.2 or newer); none for any
+    /// other database
+    /// </returns>
+    /// <exception cref="ArgumentException">if the table is none of the stores</exception>
+    public static IReadOnlyList<string> ExactIdentifierStatements(string table, string? databaseProductName)
+    {
+        string id = IdColumn(table);
+        string? collation = IdentifierCollation(databaseProductName);
+        if (collation is null)
+        {
+            return [];
+        }
+        string characters = " CHARACTER SET utf8mb4 COLLATE " + collation;
+        string type = "VARCHAR(255)" + characters + " NOT NULL";
+        // a table of an installation whose default character set is not Unicode keeps neither a jti
+        // outside of it nor a description that quotes one
+        string description = table.EndsWith(PollAck, StringComparison.Ordinal) ? ", MODIFY ERROR_DESCRIPTION VARCHAR(1024)" + characters : "";
+        return [$"ALTER TABLE {table} MODIFY ISSUER {type}, MODIFY {id} {type}{description}"];
+    }
+
+    private static string? IdentifierCollation(string? databaseProductName)
+    {
+        if (MySql.Equals(databaseProductName, StringComparison.OrdinalIgnoreCase))
+        {
+            return "utf8mb4_0900_bin";
+        }
+        return MariaDb.Equals(databaseProductName, StringComparison.OrdinalIgnoreCase) ? "utf8mb4_nopad_bin" : null;
+    }
+
+    /// <summary>
+    /// Checks the table of a store when the store is prepared. Only a new table gets
+    /// database-specific DDL during setup; an existing installation can schedule a table rebuild
+    /// separately, so a table that exists is reported and not changed.
+    /// </summary>
+    /// <param name="db">runs the probe</param>
+    /// <param name="table">the name of a table of the stores</param>
+    /// <param name="cancellationToken">cancels the call</param>
+    /// <exception cref="InvalidOperationException">
+    /// if the table treats distinct identifiers as equal; the message carries the statements to run
+    /// where there are any
+    /// </exception>
+    /// <exception cref="SsfDbException">if the probe fails, including on an unsupported character set</exception>
+    public static async ValueTask RequireExactIdentifiersAsync(ISsfDbOperations db, string table, CancellationToken cancellationToken = default)
+    {
+        ArgumentNullException.ThrowIfNull(db);
+        try
+        {
+            if (await ComparesIdentifiersExactlyAsync(db, table, cancellationToken).ConfigureAwait(false))
+            {
+                return;
+            }
+        }
+        catch (SsfDbException ex)
+        {
+            throw new SsfDbException("Could not check Unicode support in " + table + ". " + ex.Message + " For character set errors see "
+                + MySqlSchemaLocation + " or " + MariaDbSchemaLocation + ".", ex.SqlState, ex);
+        }
+        // the statements for this table, which the scripts hold for the default prefix
+        IReadOnlyList<string> statements = ExactIdentifierStatements(table,
+            await db.DatabaseProductNameAsync(cancellationToken).ConfigureAwait(false));
+        throw new InvalidOperationException("The table " + table + " must compare ISSUER and " + IdColumn(table)
+            + " exactly, including case, accents and trailing spaces. " + ((statements.Count == 0) ? "" : "Run: " + string.Join("; ", statements) + "; ")
+            + "See " + MySqlSchemaLocation + " or " + MariaDbSchemaLocation + ".");
+    }
+
+    /// <summary>
+    /// Inserts a temporary row to check how the database compares both keys. A <c>jti</c> is
+    /// case-sensitive (RFC 7519, section 4.1.7). Accents, canonical equivalence, trailing spaces and
+    /// zero-width spaces are checked as well. The probe includes a supplementary character to check
+    /// that the columns can store it, including the error description.
+    /// </summary>
+    /// <param name="db">runs the probe</param>
+    /// <param name="table">the name of a table of the stores</param>
+    /// <param name="cancellationToken">cancels the call</param>
+    /// <returns>whether the database distinguishes the probe from every variant</returns>
+    /// <exception cref="SsfDbException">if the probe cannot be stored or queried</exception>
+    public static async ValueTask<bool> ComparesIdentifiersExactlyAsync(ISsfDbOperations db, string table, CancellationToken cancellationToken = default)
+    {
+        ArgumentNullException.ThrowIfNull(db);
+        string id = IdColumn(table);
+        // with an accent, written as one character, and a character outside of the Basic
+        // Multilingual Plane, which utf8mb3 of MySQL and MariaDB does not keep
+        string tail = "-\uD83D\uDD11-" + Guid.NewGuid();
+        string probe = "easyssf-prob\u00e9" + tail;
+        // the second differs in the case of letters of ASCII only, which is all some collations
+        // ignore (NOCASE of SQLite)
+        string[] others =
+        [
+            probe.ToUpperInvariant(), "EASYSSF-PROB\u00e9" + tail, "easyssf-probe" + tail, "easyssf-probe\u0301" + tail, probe + " ",
+            "easyssf-\u200Bprob\u00e9" + tail,
+        ];
+        await InsertProbeAsync(db, table, probe, cancellationToken).ConfigureAwait(false);
+        try
+        {
+            string count = "SELECT COUNT(*) FROM " + table + " WHERE ";
+            long found = (await db.QueryAsync(count + "ISSUER = ? AND " + id + " = ?", reader => DbSsfJtiDedupStore.Int64(reader, 0), [probe, probe],
+                cancellationToken).ConfigureAwait(false))[0];
+            if (found != 1)
+            {
+                throw new InvalidOperationException("Could not tell how the table " + table
+                    + " of the easyssf receiver compares identifiers: the row inserted to find out is gone");
+            }
+            string @in = " IN (" + string.Join(", ", Enumerable.Repeat("?", others.Length)) + ")";
+            object?[] arguments = [probe, .. others, .. others, probe];
+            return (await db.QueryAsync(count + "(ISSUER = ? AND " + id + @in + ") OR (ISSUER" + @in + " AND " + id + " = ?)",
+                reader => DbSsfJtiDedupStore.Int64(reader, 0), arguments, cancellationToken).ConfigureAwait(false))[0] == 0;
+        }
+        finally
+        {
+            // also when the caller gave up: the probe is no row of the store
+            await db.UpdateAsync("DELETE FROM " + table + " WHERE ISSUER = ? AND " + id + " = ?", [probe, probe], CancellationToken.None)
+                .ConfigureAwait(false);
+        }
+    }
+
+    private static async ValueTask InsertProbeAsync(ISsfDbOperations db, string table, string probe, CancellationToken cancellationToken)
+    {
+        long now = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
+        if (table.EndsWith(ProcessedSet, StringComparison.Ordinal))
+        {
+            await db.UpdateAsync("INSERT INTO " + table + " (ISSUER, JTI, STATE, STATE_CHANGED_AT) VALUES (?, ?, 'PROCESSED', ?)", [probe, probe, now],
+                cancellationToken).ConfigureAwait(false);
+        }
+        else if (table.EndsWith(Revocation, StringComparison.Ordinal))
+        {
+            await db.UpdateAsync("INSERT INTO " + table + " (KIND, ISSUER, ID, REVOKED_AT, EXPIRES_AT) VALUES ('PROBE', ?, ?, ?, ?)",
+                [probe, probe, now, now + 60_000], cancellationToken).ConfigureAwait(false);
+        }
+        else
+        {
+            await db.UpdateAsync("INSERT INTO " + table + " (ISSUER, JTI, ERROR_CODE, ERROR_DESCRIPTION, RECORDED_AT) VALUES (?, ?, 'invalid_request', ?, ?)",
+                [probe, probe, probe, now], cancellationToken).ConfigureAwait(false);
+        }
+    }
+
+    private static bool IsStoreTable(string? table)
+    {
+        return table is not null && (table.EndsWith(ProcessedSet, StringComparison.Ordinal) || table.EndsWith(Revocation, StringComparison.Ordinal)
+            || table.EndsWith(PollAck, StringComparison.Ordinal));
+    }
+
+    /// <summary>
+    /// The column that holds the identifier next to the issuer.
+    /// </summary>
+    private static string IdColumn(string? table)
+    {
+        if (!IsStoreTable(table))
+        {
+            throw new ArgumentException("Not a table of the easyssf receiver: " + table, nameof(table));
+        }
+        return table!.EndsWith(Revocation, StringComparison.Ordinal) ? "ID" : "JTI";
     }
 
     /// <summary>

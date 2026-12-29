@@ -1,3 +1,4 @@
+using EasySsf.Core.Support;
 using EasySsf.Receiver.Poll;
 
 namespace EasySsf.Receiver.Data;
@@ -103,15 +104,23 @@ public sealed class DbSsfPollAckStore : ISsfPollAckStore, IDbSsfExpiringStore
 
     /// <summary>
     /// Makes sure the table exists, see
-    /// <see cref="DbSsfSchema.PrepareTableAsync(ISsfDbOperations, string, IReadOnlyList{string}, bool, string?, CancellationToken)"/>.
+    /// <see cref="DbSsfSchema.PrepareTableAsync(ISsfDbOperations, string, IReadOnlyList{string}, bool, string?, CancellationToken)"/>,
+    /// that it tells a <c>jti</c> from one that differs in case, accents or trailing spaces, and
+    /// that the description of an error can hold Unicode, see
+    /// <see cref="DbSsfSchema.RequireExactIdentifiersAsync"/>.
     /// </summary>
     /// <param name="create">whether to create a missing table</param>
     /// <param name="hint">what else the application could do, for the message, may be <see langword="null"/></param>
     /// <param name="cancellationToken">cancels the call</param>
-    /// <exception cref="InvalidOperationException">if the table is missing and is not to be created</exception>
-    public ValueTask PrepareTableAsync(bool create, string? hint = null, CancellationToken cancellationToken = default)
+    /// <exception cref="InvalidOperationException">
+    /// if the table is missing and is not to be created, or if it does not compare identifiers
+    /// exactly, which is never changed on a table that exists
+    /// </exception>
+    public async ValueTask PrepareTableAsync(bool create, string? hint = null, CancellationToken cancellationToken = default)
     {
-        return DbSsfSchema.PrepareTableAsync(_db, Table, DbSsfSchema.CreatePollAckTable(_tablePrefix), create, hint, cancellationToken);
+        await DbSsfSchema.PrepareTableAsync(_db, Table, DbSsfSchema.CreatePollAckTable(_tablePrefix), create, hint, cancellationToken)
+            .ConfigureAwait(false);
+        await DbSsfSchema.RequireExactIdentifiersAsync(_db, Table, cancellationToken).ConfigureAwait(false);
     }
 
     public async ValueTask RecordAsync(string issuer, SsfPendingAck ack, CancellationToken cancellationToken = default)
@@ -125,6 +134,10 @@ public sealed class DbSsfPollAckStore : ISsfPollAckStore, IDbSsfExpiringStore
         {
             description = description[..MaxDescriptionLength];
         }
+        // text for a person, which may quote what the transmitter sent: without U+0000, which
+        // PostgreSQL does not take, and without half a surrogate pair, which the cut above may have
+        // left
+        description = SsfUnicode.Storable(description);
         try
         {
             await _db.UpdateAsync(_insert, [issuer, ack.Jti, ack.ErrorCode, description, now.ToUnixTimeMilliseconds()], cancellationToken)
