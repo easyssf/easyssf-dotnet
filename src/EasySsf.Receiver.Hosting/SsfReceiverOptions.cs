@@ -169,6 +169,22 @@ public sealed class SsfReceiverOptions : SsfTransmitterOptions
         return new System.Collections.ObjectModel.ReadOnlyDictionary<string, string>(resolved);
     }
 
+    /// <summary>
+    /// The entries of <see cref="ResolvedEventActions"/> that are not what the defaults say: what
+    /// the configuration names for itself. An entry that says what a default says is not told
+    /// from the default.
+    /// </summary>
+    /// <returns>the name of the action of each such event type URI</returns>
+    public IReadOnlyDictionary<string, string> ConfiguredEventActions()
+    {
+        Dictionary<string, string> configured = new(ResolvedEventActions(), StringComparer.Ordinal);
+        foreach ((string eventType, string action) in DefaultEventActions)
+        {
+            ((ICollection<KeyValuePair<string, string>>)configured).Remove(new KeyValuePair<string, string>(SsfEventTypes.Resolve(eventType), action));
+        }
+        return configured;
+    }
+
     private static void Remove(OrderedDictionary<string, string> actions, string action)
     {
         foreach (string eventType in actions.Where(entry => entry.Value == action).Select(entry => entry.Key).ToList())

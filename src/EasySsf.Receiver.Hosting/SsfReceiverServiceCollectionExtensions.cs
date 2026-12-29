@@ -224,13 +224,17 @@ public static class SsfReceiverServiceCollectionExtensions
                 SessionEventTypes = EventTypesOf(actions, SsfEventActions.TerminateSession),
                 UserEventTypes = EventTypesOf(actions, SsfEventActions.LogoutUser),
                 ReauthenticationEventTypes = EventTypesOf(actions, SsfEventActions.RequireAuthentication),
-                LoggedEventTypes = EventTypesOf(actions, SsfEventActions.Log),
             }, provider.GetRequiredService<ILogger<SsfSessionTerminationEventHandler>>());
         });
         services.AddSingleton<ISsfEventHandler>(provider =>
         {
             SsfReceiverOptions options = provider.GetRequiredService<IOptions<SsfReceiverOptions>>().Value;
-            return options.Enabled ? EventActionHandler(options, provider.GetServices<ISsfEventAction>()) : NullEventHandler.Instance;
+            if (!options.Enabled)
+            {
+                return NullEventHandler.Instance;
+            }
+            bool sessions = options.SessionTermination.Enabled && provider.GetService<ISsfSessionTerminator>() is not null;
+            return EventActionHandler(options, provider.GetServices<ISsfEventAction>(), sessions, provider.GetRequiredService<ILoggerFactory>());
         });
         services.TryAddSingleton<SsfReceiverHealthCheck>();
         services.TryAddEnumerable(ServiceDescriptor.Singleton<IHostedService, SsfReceiverHostedService>());
@@ -244,17 +248,27 @@ public static class SsfReceiverServiceCollectionExtensions
 
     /// <summary>
     /// The handler that applies the actions of the application to the events
-    /// <c>EventActions</c> maps to them. The actions on sessions are applied by
-    /// <see cref="SsfSessionTerminationEventHandler"/> and are known names here.
+    /// <c>EventActions</c> maps to them, in any application: one that has sessions or not. An
+    /// action of the application with the name of one of the library takes its place. <c>log</c>
+    /// is applied here as well, as it needs no sessions. The other actions of the library are for
+    /// the sessions of an application and are applied by
+    /// <see cref="SsfSessionTerminationEventHandler"/>; where that is not there, an event the
+    /// configuration maps to one of them does nothing, which is said when the application starts.
     /// </summary>
+    /// <param name="options">the options of the receiver</param>
+    /// <param name="actions">the actions of the application</param>
+    /// <param name="sessions">whether the application has sessions the library ends, an <see cref="ISsfSessionTerminator"/></param>
+    /// <param name="loggerFactory">for the action <c>log</c> and the warning, none if <see langword="null"/></param>
     /// <exception cref="SsfReceiverConfigurationException">if an event type is mapped to an action nobody has</exception>
-    internal static SsfEventActionHandler EventActionHandler(SsfReceiverOptions options, IEnumerable<ISsfEventAction> actions)
+    internal static SsfEventActionHandler EventActionHandler(SsfReceiverOptions options, IEnumerable<ISsfEventAction> actions, bool sessions = true,
+            ILoggerFactory? loggerFactory = null)
     {
         Dictionary<string, ISsfEventAction> byName = new(StringComparer.Ordinal);
         foreach (ISsfEventAction action in actions)
         {
             byName.TryAdd(SsfEventActions.Normalize(action.Name), action);
         }
+        byName.TryAdd(SsfEventActions.Log, new SsfLoggingEventAction(loggerFactory?.CreateLogger<SsfLoggingEventAction>()));
         Dictionary<string, ISsfEventAction> mapped = new(StringComparer.Ordinal);
         foreach ((string eventType, string name) in options.ResolvedEventActions())
         {
@@ -269,6 +283,21 @@ public static class SsfReceiverServiceCollectionExtensions
                     SsfReceiverDefaults.ConfigurationSection + ":EventActions:" + SsfEventTypes.AliasOf(eventType), name,
                     "There is no such action. Known are " + string.Join(", ", known)
                         + "; an application adds one as an ISsfEventAction service with that name");
+            }
+        }
+        if (!sessions)
+        {
+            // not for the defaults, which every application has: for what the configuration says itself
+            ILogger? logger = loggerFactory?.CreateLogger(typeof(SsfReceiverServiceCollectionExtensions));
+            foreach ((string eventType, string name) in options.ConfiguredEventActions())
+            {
+                if (!byName.ContainsKey(name))
+                {
+                    logger?.LogWarning("{Section}:EventActions maps {Event} to '{Action}', which is an action for the sessions of an application:"
+                        + " there are none here (no ISsfSessionTerminator, or SessionTermination:Enabled is off), so the event does nothing."
+                        + " Map it to 'log' or to an action of the application, or to 'ignore'",
+                        SsfReceiverDefaults.ConfigurationSection, SsfEventTypes.AliasOf(eventType), name);
+                }
             }
         }
         return new SsfEventActionHandler(mapped);

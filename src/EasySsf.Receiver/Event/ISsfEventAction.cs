@@ -57,8 +57,9 @@ public static class SsfEventActions
     public const string RequireAuthentication = "require-authentication";
 
     /// <summary>
-    /// The event and its subject are logged and no session is ended: to see what a transmitter
-    /// sends before acting on it.
+    /// The event and its subject are logged and nothing else is done: to see what a transmitter
+    /// sends before acting on it. No action for sessions: <see cref="SsfLoggingEventAction"/>
+    /// applies it in any application.
     /// </summary>
     public const string Log = "log";
 
@@ -71,7 +72,7 @@ public static class SsfEventActions
     /// The actions on the sessions of an application, which
     /// <see cref="Session.SsfSessionTerminationEventHandler"/> applies.
     /// </summary>
-    public static IReadOnlyList<string> SessionActions { get; } = [TerminateSession, LogoutUser, RequireAuthentication, Log];
+    public static IReadOnlyList<string> SessionActions { get; } = [TerminateSession, LogoutUser, RequireAuthentication];
 
     /// <summary>
     /// The name of an action as a configuration may write it, in the form the names are compared

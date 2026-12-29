@@ -8,6 +8,7 @@ using EasySsf.Receiver.Session;
 using EasySsf.Testing;
 
 using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Options;
 
 using static EasySsf.Core.Event.SsfSubjectIdentifiers;
@@ -191,6 +192,137 @@ public sealed class SsfReceiverEventActionsTests : IDisposable
         string set = _transmitter.Set("CaepSessionRevoked", IssSub(_transmitter.Issuer, "alice"));
         Assert.Equal(202, (await provider.GetRequiredService<SsfPushHandler>().HandleAsync(null, Encoding.UTF8.GetBytes(set))).Status);
         Assert.Equal([SessionRevoked], audit.EventTypes);
+    }
+
+    // ---- an application without sessions
+
+    [Fact]
+    public async Task EventMappedToAnActionForSessionsWhereThereAreNoneDoesNothingAndIsWarnedOf()
+    {
+        ServiceCollection services = new();
+        LogLines log = new();
+        services.AddLogging(logging => logging.AddProvider(log));
+        services.AddReceiver(ReceiverServices.Settings(_transmitter,
+            ("EasySsf:Receiver:EventActions:CaepTokenClaimsChange", "LogoutUser"),
+            ("EasySsf:Receiver:EventActions:RiscAccountDisabled", "require-authentication"),
+            ("EasySsf:Receiver:EventActions:CaepAssuranceLevelChange", "log"),
+            // what a default says is not told from the default
+            ("EasySsf:Receiver:EventActions:CaepSessionRevoked", "terminate-session")), _transmitter);
+        using ServiceProvider provider = services.BuildServiceProvider();
+        string set = _transmitter.Set("CaepTokenClaimsChange", IssSub(_transmitter.Issuer, "alice"));
+        Assert.Equal(202, (await provider.GetRequiredService<SsfPushHandler>().HandleAsync(null, Encoding.UTF8.GetBytes(set))).Status);
+        string[] warnings = log.Lines.Where(line => line.Contains("EventActions maps", StringComparison.Ordinal)).Order(StringComparer.Ordinal).ToArray();
+        Assert.Equal(2, warnings.Length);
+        Assert.Contains("maps CaepTokenClaimsChange to 'logout-user'", warnings[0]);
+        Assert.Contains("Map it to 'log'", warnings[0]);
+        Assert.Contains("maps RiscAccountDisabled to 'require-authentication'", warnings[1]);
+    }
+
+    [Fact]
+    public void NoWarningWhereTheApplicationHasSessionsOrAnActionOfThatName()
+    {
+        foreach (Action<ServiceCollection> configure in new Action<ServiceCollection>[]
+        {
+            services => services.AddSingleton<ISsfSessionTerminator>(new RecordingTerminator()),
+            services => services.AddSingleton<ISsfEventAction>(new RecordingAction("logout-user")),
+        })
+        {
+            ServiceCollection services = new();
+            LogLines log = new();
+            services.AddLogging(logging => logging.AddProvider(log));
+            configure(services);
+            services.AddReceiver(ReceiverServices.Settings(_transmitter, ("EasySsf:Receiver:EventActions:CaepTokenClaimsChange", "LogoutUser")), _transmitter);
+            using ServiceProvider provider = services.BuildServiceProvider();
+            provider.GetRequiredService<SsfPushHandler>();
+            Assert.DoesNotContain(log.Lines, line => line.Contains("EventActions maps", StringComparison.Ordinal));
+        }
+    }
+
+    [Fact]
+    public async Task EventIsLoggedInAnApplicationWithoutSessions()
+    {
+        ServiceCollection services = new();
+        LogLines log = new();
+        services.AddLogging(logging => logging.AddProvider(log));
+        services.AddReceiver(ReceiverServices.Settings(_transmitter, ("EasySsf:Receiver:EventActions:CaepSessionRevoked", "Log")), _transmitter);
+        using ServiceProvider provider = services.BuildServiceProvider();
+        string set = _transmitter.Set("CaepSessionRevoked", IssSub(_transmitter.Issuer, "alice"));
+        Assert.Equal(202, (await provider.GetRequiredService<SsfPushHandler>().HandleAsync(null, Encoding.UTF8.GetBytes(set))).Status);
+        Assert.Contains(log.Lines, line => line.StartsWith("CaepSessionRevoked event of SET ", StringComparison.Ordinal)
+            && line.EndsWith(" about user alice: logged, nothing else was done", StringComparison.Ordinal));
+        Assert.DoesNotContain(log.Lines, line => line.Contains("EventActions maps", StringComparison.Ordinal));
+    }
+
+    [Fact]
+    public async Task LogActionOfTheApplicationTakesThePlaceOfTheOneOfTheLibrary()
+    {
+        ServiceCollection services = new();
+        RecordingAction own = new("log");
+        services.AddSingleton<ISsfEventAction>(own);
+        services.AddSingleton<ISsfSessionTerminator>(new RecordingTerminator());
+        services.AddReceiver(ReceiverServices.Settings(_transmitter, ("EasySsf:Receiver:EventActions:CaepSessionRevoked", "log")), _transmitter);
+        using ServiceProvider provider = services.BuildServiceProvider();
+        string set = _transmitter.Set("CaepSessionRevoked", IssSub(_transmitter.Issuer, "alice"));
+        Assert.Equal(202, (await provider.GetRequiredService<SsfPushHandler>().HandleAsync(null, Encoding.UTF8.GetBytes(set))).Status);
+        Assert.Equal([SessionRevoked], own.EventTypes);
+    }
+
+    [Fact]
+    public void ConfiguredActionsAreTheOnesThatAreNotTheDefaults()
+    {
+        IReadOnlyDictionary<string, string> configured = BindUnvalidated([("EventActions:CaepSessionRevoked", "terminate-session"),
+            ("EventActions:CaepCredentialChange", "log"), ("EventActions:RiscAccountDisabled", "logout-user")]).ConfiguredEventActions();
+        Assert.Equal(2, configured.Count);
+        Assert.Equal("log", configured[CredentialChange]);
+        Assert.Equal("logout-user", configured[SsfEventTypes.RiscAccountDisabled]);
+        Assert.Empty(new SsfReceiverOptions().ConfiguredEventActions());
+    }
+
+    private sealed class LogLines : ILoggerProvider
+    {
+        private readonly List<string> _lines = [];
+
+        public IReadOnlyList<string> Lines
+        {
+            get
+            {
+                lock (_lines)
+                {
+                    return _lines.ToList();
+                }
+            }
+        }
+
+        public ILogger CreateLogger(string categoryName)
+        {
+            return new Logger(_lines);
+        }
+
+        public void Dispose()
+        {
+        }
+
+        private sealed class Logger(List<string> lines) : ILogger
+        {
+            public IDisposable? BeginScope<TState>(TState state)
+                where TState : notnull
+            {
+                return null;
+            }
+
+            public bool IsEnabled(LogLevel logLevel)
+            {
+                return true;
+            }
+
+            public void Log<TState>(LogLevel logLevel, EventId eventId, TState state, Exception? exception, Func<TState, Exception?, string> formatter)
+            {
+                lock (lines)
+                {
+                    lines.Add(formatter(state, exception));
+                }
+            }
+        }
     }
 
     private sealed class RecordingAction(string name) : ISsfEventAction

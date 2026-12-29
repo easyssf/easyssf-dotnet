@@ -151,9 +151,12 @@ prereleases follow the Java development line (`0.7.0-alpha.N` alongside `0.7.0-S
   that is called for each event of a type, `SsfReceiverBuilder.AddHandlerForEvents<T>` registers
   one. The handlers of the receiver for CAEP, RISC and SCIM events read their events as before.
 - `EasySsf:Receiver:EventActions` maps an event type to what it does. To the server-side sessions
-  of an application with an `ISsfSessionTerminator`: `TerminateSession`, `LogoutUser`,
-  `RequireAuthentication` or `Log`. In any application, one that logs nobody in as well: `Ignore`,
-  or the name of an action of the application, an `ISsfEventAction` service. A key is read with
+  of an application with an `ISsfSessionTerminator`: `TerminateSession`, `LogoutUser` or
+  `RequireAuthentication`. In any application, one that logs nobody in as well: `Log`
+  (`SsfLoggingEventAction` in `EasySsf.Receiver`), `Ignore`, or the name of an action of the
+  application, an `ISsfEventAction` service. An event that is mapped to an action for sessions
+  where there are none does nothing; the hosting package warns of such an entry at the start,
+  unless it is one of the two defaults. A key is read with
   `SsfEventTypes.ResolveName`, so `EASYSSF__RECEIVER__EVENTACTIONS__CAEPSESSIONREVOKED=Ignore`
   takes the default away, and a key that is no event type fails the start, as does an action
   nobody has. `RequireAuthentication` takes the login out of a session and keeps the session
