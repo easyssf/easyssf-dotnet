@@ -121,21 +121,35 @@ public sealed class MalformedTextTests : IDisposable
     }
 
     /// <summary>
-    /// A poll response with such text is not a poll response: it fails the poll like any other
-    /// answer that is not JSON, instead of an exception that ends the poll for a reason nobody reads.
+    /// A poll response with such text is read all the same: the SET it is in is reported, under the
+    /// jti it is listed under, and the SETs that came with it are not held up by it. A document with
+    /// such text that is not read at all would come again with every poll.
     /// </summary>
     [Fact]
-    public async Task PollResponseWithSuchTextFailsThePoll()
+    public async Task PollResponseWithSuchTextReportsTheSetItIsIn()
     {
-        foreach (string body in new[] { "{\"sets\":{\"" + LoneSurrogate + "\":\"x.y.z\"}}", "{\"sets\":{\"jti-1\":\"" + LoneSurrogate + "\"}}" })
+        (string Body, string Reported)[] responses =
+        [
+            ("{\"sets\":{\"" + LoneSurrogate + "\":\"x.y.z\"}}", "\"setErrs\":{\"\\uD800\":{\"err\":\"invalid_request\""),
+            ("{\"sets\":{\"jti-1\":\"" + LoneSurrogate + "\"}}", "\"setErrs\":{\"jti-1\":{\"err\":\"invalid_request\""),
+        ];
+        foreach ((string body, string reported) in responses)
         {
-            using HttpClient scripted = new(new ScriptedHttpMessageHandler().Respond(System.Net.HttpStatusCode.OK, body));
+            ScriptedHttpMessageHandler handler = new ScriptedHttpMessageHandler().Respond(System.Net.HttpStatusCode.OK, body)
+                .Respond(System.Net.HttpStatusCode.OK, "{\"sets\":{}}");
+            using HttpClient scripted = new(handler);
             using EasySsf.Receiver.Poll.SsfPoller poller = new(scripted, EasySsf.Receiver.Transmitter.SsfTransmitterTokenProviders.Fixed("token"),
                 () => new Uri(_transmitter.PollUri), new SsfSetProcessor(_verifier, null, []));
-            EasySsf.Receiver.Poll.SsfPollException ex =
-                await Assert.ThrowsAsync<EasySsf.Receiver.Poll.SsfPollException>(() => poller.PollNowAsync());
-            Assert.Contains("RFC 8936", ex.Message);
+            Assert.Equal(1, await poller.PollNowAsync());
+            Assert.Contains(reported, handler.Requests[1].Body!);
+            Assert.Null(poller.LastPollError);
         }
+        // what is no JSON still fails the poll
+        using HttpClient garbage = new(new ScriptedHttpMessageHandler().Respond(System.Net.HttpStatusCode.OK, "{\"sets\":{\"jti\":\"\\uD8\"}}"));
+        using EasySsf.Receiver.Poll.SsfPoller failing = new(garbage, EasySsf.Receiver.Transmitter.SsfTransmitterTokenProviders.Fixed("token"),
+            () => new Uri(_transmitter.PollUri), new SsfSetProcessor(_verifier, null, []));
+        EasySsf.Receiver.Poll.SsfPollException ex = await Assert.ThrowsAsync<EasySsf.Receiver.Poll.SsfPollException>(() => failing.PollNowAsync());
+        Assert.Contains("RFC 8936", ex.Message);
     }
 
     /// <summary>

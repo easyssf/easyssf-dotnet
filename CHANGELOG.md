@@ -83,6 +83,10 @@ prereleases follow the Java development line (`0.7.0-alpha.N` alongside `0.7.0-S
   the event types that ask for a new login and those that are only logged. Not as in easyssf for
   Java: the lists are not marked `[Obsolete]`, an empty list cannot be told from one that is not
   set, and the token revocation store keeps its own lists (`Revocation:*EventTypes`).
+- `SsfUnicode` in `EasySsf.Core` (`EasySsf.Core.Support`) tells whether text is Unicode, without a
+  surrogate that has no pair, writes text as a JSON string with such surrogates as the escapes they
+  came as, reads a string a `Utf8JsonReader` refuses for them, and makes text for a person fit for
+  a database (`Storable`).
 - `TestTransmitter.SignSet(string)` signs the claims of a SET given as JSON text as they are, for a
   SET no JSON writer produces, and `TestTransmitter.Sign(key, algorithm, type, string)` does so
   with any key and algorithm.
@@ -105,6 +109,33 @@ prereleases follow the Java development line (`0.7.0-alpha.N` alongside `0.7.0-S
 - A SET with an event whose name in `events` is empty or blank is rejected as `invalid_request` by
   `JwtSsfSetVerifier` (RFC 8417, section 2.2: the name of an event is a URI). It was accepted
   before, and the event without a type was handed to the handlers next to the real ones.
+
+### Fixed
+
+- A polled SET whose `jti` holds U+0000 was delivered again for good with the stores on PostgreSQL,
+  which keeps that character in no text column. It is rejected now, see Changed, and the poller
+  keeps the report in memory like the one of a `jti` that is too long: whatever the
+  acknowledgement store, for at most 100 SETs and a `jti` of up to 8192 characters, until a request
+  carried it.
+- A poll response with a SET listed under a `jti` that is not Unicode, an escaped surrogate without
+  its pair, failed the poll as a whole, with every poll: the SETs that came with it were never
+  handled. The response is now read member by member: such a SET is rejected and reported under the
+  `jti` it came with, escaped in the request, and the others are handled.
+- A polled SET listed under another key than its `jti` was delivered again for good with the stores
+  on PostgreSQL if that `jti` holds U+0000: the report of the rejection quotes the `jti` in its
+  description, which the acknowledgement table could not keep. The poller now replaces U+0000 and
+  surrogates without their pair by U+FFFD in the description of every report. Log messages and
+  error descriptions show the first 64 characters of a `jti`.
+- The reports the poller keeps in memory were sent to whatever endpoint it polled next. A poller
+  without `SsfPollerOptions.Transmitter` whose endpoint changed, as a stream that was created anew
+  at another transmitter does it, reported the SETs of the first endpoint to the second. They are
+  now kept under the key the acknowledgement store uses, the transmitter or the endpoint, and wait
+  for it. The bound of 100 holds for all keys together: when it is reached, a report for the
+  endpoint polled now takes the place of the oldest one that waits for another. The hosting package
+  sets the transmitter and was not affected.
+- A poller that stops does not send its pending acknowledgements while the transmitter asked it to
+  wait with `Retry-After` (RFC 9110, section 10.2.3); they stay pending, as after any flush that
+  does not get through.
 
 ## [0.9.0] - 2026-12-21
 

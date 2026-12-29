@@ -122,10 +122,10 @@ public sealed class SsfPoller : IDisposable
     private volatile int _pendingAckCount;
 
     /// <summary>
-    /// The error reports for SETs whose <c>jti</c> a store cannot keep, see
-    /// <see cref="RecordAsync"/>; guarded by itself.
+    /// The error reports for SETs whose <c>jti</c> a store cannot keep, oldest first, each under
+    /// the key the store would keep it under, see <see cref="RecordAsync"/>; guarded by itself.
     /// </summary>
-    private readonly List<SsfPendingAck> _unstoredReports = [];
+    private readonly List<UnstoredReport> _unstoredReports = [];
 
     /// <summary>the endpoint and policy last checked, so that an endpoint is checked once, not per poll</summary>
     private volatile CheckedEndpoint? _checkedEndpoint;
@@ -308,16 +308,16 @@ public sealed class SsfPoller : IDisposable
         {
             return 0;
         }
-        int count = await _options.AckStore.CountAsync(key, cancellationToken).ConfigureAwait(false) + UnstoredReportCount();
+        int count = await _options.AckStore.CountAsync(key, cancellationToken).ConfigureAwait(false) + UnstoredReportCount(key);
         _pendingAckCount = count;
         return count;
     }
 
-    private int UnstoredReportCount()
+    private int UnstoredReportCount(string key)
     {
         lock (_unstoredReports)
         {
-            return _unstoredReports.Count;
+            return _unstoredReports.Count(report => report.Key == key);
         }
     }
 
@@ -502,19 +502,19 @@ public sealed class SsfPoller : IDisposable
             for (int request = 0; moreAvailable && request < MaxRequestsPerPoll; request++)
             {
                 // only the first request of a poll is held, a backlog is fetched right away
-                JsonElement response = await PollAsync(endpoint, key, _options.MaxEvents, !(hold && request == 0), null, cancellationToken).ConfigureAwait(false);
+                PollResponse response = await PollAsync(endpoint, key, _options.MaxEvents, !(hold && request == 0), null, cancellationToken).ConfigureAwait(false);
                 (int processed, int processedSettled) = await ProcessSetsAsync(key, response, failures, cancellationToken).ConfigureAwait(false);
                 fetched += processed;
                 settled += processedSettled;
                 // more is only asked for after progress: SETs that were neither acknowledged nor
                 // reported come back with the next request, so that it would fetch the same ones
-                moreAvailable = response.Member("moreAvailable") is { ValueKind: JsonValueKind.True } && processedSettled > 0;
+                moreAvailable = response.MoreAvailable && processedSettled > 0;
             }
             if (!hold && await GetPendingAckCountAsync(cancellationToken).ConfigureAwait(false) > 0)
             {
                 // acknowledge right away instead of with the next poll; a long poll sends its next
                 // request at once anyway
-                JsonElement response = await PollAsync(endpoint, key, 0, true, null, cancellationToken).ConfigureAwait(false);
+                PollResponse response = await PollAsync(endpoint, key, 0, true, null, cancellationToken).ConfigureAwait(false);
                 (int processed, int processedSettled) = await ProcessSetsAsync(key, response, failures, cancellationToken).ConfigureAwait(false);
                 fetched += processed;
                 settled += processedSettled;
@@ -544,22 +544,17 @@ public sealed class SsfPoller : IDisposable
     /// the number of SETs in the response, and the number of them that were settled: acknowledged or
     /// reported as invalid, so that the transmitter does not deliver them again
     /// </returns>
-    private async Task<(int Fetched, int Settled)> ProcessSetsAsync(string key, JsonElement response, List<string> failures,
+    private async Task<(int Fetched, int Settled)> ProcessSetsAsync(string key, PollResponse response, List<string> failures,
             CancellationToken cancellationToken)
     {
-        if (response.Member("sets") is not { ValueKind: JsonValueKind.Object } sets)
-        {
-            return (0, 0);
-        }
         int count = 0;
         int settled = 0;
-        foreach (JsonProperty set in sets.EnumerateObject())
+        foreach ((string jti, string encodedSet) in response.Sets)
         {
-            string encodedSet = (set.Value.ValueKind == JsonValueKind.String) ? set.Value.GetString()! : set.Value.GetRawText();
             count++;
             try
             {
-                if (await ProcessAsync(key, set.Name, encodedSet, cancellationToken).ConfigureAwait(false))
+                if (await ProcessAsync(key, jti, encodedSet, cancellationToken).ConfigureAwait(false))
                 {
                     settled++;
                 }
@@ -572,9 +567,9 @@ public sealed class SsfPoller : IDisposable
             {
                 // a store that fails on this SET, for instance: not acknowledged, and the SETs that
                 // came with it are processed all the same
-                _logger.LogWarning("Could not process polled SET {Jti}: {Reason}", set.Name, ex.Message);
+                _logger.LogWarning("Could not process polled SET {Jti}: {Reason}", Abbreviate(jti), ex.Message);
                 _logger.LogDebug(ex, "Cause of the failed SET");
-                failures.Add($"Could not process SET {set.Name}: {ex.Message}");
+                failures.Add($"Could not process SET {Abbreviate(jti)}: {ex.Message}");
             }
         }
         return (count, settled);
@@ -590,8 +585,8 @@ public sealed class SsfPoller : IDisposable
         string? setJti = SsfSetClaims.UnverifiedJti(encodedSet);
         if (setJti is not null && setJti != jti)
         {
-            string message = $"The SET has the jti '{setJti}' but is listed under '{jti}'";
-            _logger.LogWarning("Rejecting polled SET {Jti}: {Reason}", jti, message);
+            string message = $"The SET has the jti '{Abbreviate(setJti)}' but is listed under '{Abbreviate(jti)}'";
+            _logger.LogWarning("Rejecting polled SET {Jti}: {Reason}", Abbreviate(jti), message);
             _options.Metrics.SetReceived(_options.Transmitter, SsfDeliveryMethod.Poll, SsfSetOutcome.Invalid);
             return await RecordAsync(key, SsfPendingAck.Error(jti, SsfSetVerificationException.InvalidRequest, message), cancellationToken)
                 .ConfigureAwait(false);
@@ -603,58 +598,115 @@ public sealed class SsfPoller : IDisposable
         }
         catch (SsfSetVerificationException ex)
         {
-            _logger.LogWarning("Rejecting polled SET {Jti}: {Reason}", jti, ex.Message);
+            _logger.LogWarning("Rejecting polled SET {Jti}: {Reason}", Abbreviate(jti), ex.Message);
             return await RecordAsync(key, SsfPendingAck.Error(jti, ex.ErrorCode, ex.Message), cancellationToken).ConfigureAwait(false);
         }
         catch (SsfSetInProgressException ex)
         {
             // another instance is on it, the transmitter delivers the SET again
-            _logger.LogDebug("Not acknowledging polled SET {Jti}: {Reason}", jti, ex.Message);
+            _logger.LogDebug("Not acknowledging polled SET {Jti}: {Reason}", Abbreviate(jti), ex.Message);
         }
         catch (Exception ex) when (ex is SsfTransmitterUnavailableException or SsfEventHandlingException)
         {
             // not acknowledged, the transmitter delivers the SET again
-            _logger.LogWarning("Could not process polled SET {Jti}: {Reason}", jti, ex.Message);
+            _logger.LogWarning("Could not process polled SET {Jti}: {Reason}", Abbreviate(jti), ex.Message);
         }
         return false;
     }
 
     /// <summary>
-    /// Remembers what the transmitter is to be told about a SET with the next request. A report
-    /// about a SET whose <c>jti</c> is longer than <see cref="SsfSetVerifierOptions.MaxJtiLength"/>
-    /// is kept in memory instead of the store: the store need not be able to keep such a
-    /// <c>jti</c>, the database stores have a column of that length for it, and a SET that is not
-    /// reported is delivered again for good. Such a SET is never acknowledged, the verifier rejects
-    /// it. After a restart the transmitter delivers it once more and it is reported then.
+    /// Keeps an acknowledgement or error report for the next poll request. One whose <c>jti</c> a
+    /// database may not keep is not given to the store, see <see cref="IsStorable"/>: a SET that is
+    /// neither acknowledged nor reported is delivered again for good. The poller keeps it itself
+    /// until a request carried it, under the key the store would keep it under, so that it reaches
+    /// the transmitter the SET came from and no other one, should the endpoint change. A restart
+    /// loses it: the transmitter delivers the SET once more, and it is reported then. As a rule
+    /// these are error reports, the verifier rejects such a SET; the key of a SET in the response,
+    /// under which a SET with another <c>jti</c> is reported, is whatever the transmitter sent.
+    /// <para>
+    /// The description of an error is text for a person and may quote what the transmitter sent,
+    /// the <c>jti</c> of a SET listed under another one for instance: what a database does not
+    /// keep is replaced in it, see <see cref="SsfUnicode.Storable"/>, so that the report can be
+    /// stored.
+    /// </para>
     /// </summary>
     /// <returns>
     /// whether the transmitter will be told: <see langword="false"/> for a report that is not kept,
-    /// as its <c>jti</c> is longer still or too many such reports wait. That SET is not settled, the
+    /// as its <c>jti</c> is longer than <see cref="MaxReportedJtiLength"/> or
+    /// <see cref="MaxUnstoredReports"/> wait already for this key. That SET is not settled, the
     /// transmitter delivers it again.
     /// </returns>
-    private async Task<bool> RecordAsync(string key, SsfPendingAck ack, CancellationToken cancellationToken)
+    private async Task<bool> RecordAsync(string key, SsfPendingAck reported, CancellationToken cancellationToken)
     {
-        if (ack.Jti.Length > SsfSetVerifierOptions.MaxJtiLength)
-        {
-            lock (_unstoredReports)
-            {
-                if (ack.Jti.Length > MaxReportedJtiLength || _unstoredReports.Count >= MaxUnstoredReports)
-                {
-                    // a transmitter that is broken beyond that keeps its SETs
-                    _logger.LogWarning("Not reporting the polled SET with a jti of {Length} characters to the transmitter:"
-                        + " it is too long, or too many such SETs wait to be reported", ack.Jti.Length);
-                    return false;
-                }
-                _unstoredReports.RemoveAll(report => report.Jti == ack.Jti);
-                _unstoredReports.Add(ack);
-            }
-        }
-        else
+        string jti = reported.Jti;
+        string? description = SsfUnicode.Storable(reported.ErrorDescription);
+        SsfPendingAck ack = (description == reported.ErrorDescription || reported.ErrorCode is null) ? reported
+            : SsfPendingAck.Error(jti, reported.ErrorCode, description);
+        if (IsStorable(jti))
         {
             await _options.AckStore.RecordAsync(key, ack, cancellationToken).ConfigureAwait(false);
         }
-        _pendingAckCount = await _options.AckStore.CountAsync(key, cancellationToken).ConfigureAwait(false) + UnstoredReportCount();
+        else if (jti.Length > MaxReportedJtiLength)
+        {
+            // a transmitter that is broken beyond that keeps its SETs
+            _logger.LogWarning("Not reporting polled SET {Jti} to the transmitter, which will deliver it again: its jti has {Length}"
+                + " characters, more than {Max}", Abbreviate(jti), jti.Length, MaxReportedJtiLength);
+            return false;
+        }
+        else
+        {
+            lock (_unstoredReports)
+            {
+                int existing = _unstoredReports.FindIndex(report => report.Key == key && report.Ack.Jti == jti);
+                if (existing >= 0)
+                {
+                    _unstoredReports.RemoveAt(existing);
+                }
+                else if (_unstoredReports.Count >= MaxUnstoredReports)
+                {
+                    // the bound holds for all keys together. What waits for another key makes
+                    // room, the oldest first: with an endpoint that changes it may wait for a
+                    // transmitter that is not polled any more
+                    int other = _unstoredReports.FindIndex(report => report.Key != key);
+                    if (other < 0)
+                    {
+                        _logger.LogWarning("Not reporting polled SET {Jti} to the transmitter, which will deliver it again: {Max} SETs"
+                            + " with a jti the store does not keep wait to be reported", Abbreviate(jti), MaxUnstoredReports);
+                        return false;
+                    }
+                    UnstoredReport dropped = _unstoredReports[other];
+                    _unstoredReports.RemoveAt(other);
+                    _logger.LogWarning("Not reporting polled SET {Jti} to {Other}, which will deliver it again: {Max} SETs with a jti the"
+                        + " store does not keep wait to be reported, and {Key} is the one polled now", Abbreviate(dropped.Ack.Jti),
+                        dropped.Key, MaxUnstoredReports, key);
+                }
+                _unstoredReports.Add(new UnstoredReport(key, ack));
+            }
+        }
+        _pendingAckCount = await _options.AckStore.CountAsync(key, cancellationToken).ConfigureAwait(false) + UnstoredReportCount(key);
         return true;
+    }
+
+    /// <summary>
+    /// Whether an acknowledgement store can be expected to keep a <c>jti</c>: not one longer than
+    /// <see cref="SsfSetVerifierOptions.MaxJtiLength"/>, the length of the column of the database
+    /// store, not one that is not Unicode, a surrogate without its pair (RFC 8259, section 8.2),
+    /// which a database refuses or replaces, and not one with U+0000, which is Unicode but which
+    /// PostgreSQL does not take in a text column.
+    /// </summary>
+    private static bool IsStorable(string jti)
+    {
+        return jti.Length <= SsfSetVerifierOptions.MaxJtiLength && SsfUnicode.IsWellFormed(jti) && !jti.Contains('\0');
+    }
+
+    /// <summary>
+    /// A <c>jti</c> for a log message or an error description: the transmitter decides how long it
+    /// is, and what is not Unicode in it is replaced.
+    /// </summary>
+    private static string Abbreviate(string jti)
+    {
+        string shown = (jti.Length > 64) ? string.Concat(jti.AsSpan(0, char.IsHighSurrogate(jti[63]) ? 63 : 64), "...") : jti;
+        return SsfUnicode.Storable(shown)!;
     }
 
     /// <summary>
@@ -668,7 +720,7 @@ public sealed class SsfPoller : IDisposable
     /// <param name="returnImmediately">whether the transmitter is asked not to hold the request</param>
     /// <param name="timeout">how long the request may take, for the flush on <see cref="StopAsync"/>; <see langword="null"/> for the timeout of the client or of a long poll</param>
     /// <param name="cancellationToken">cancels the request</param>
-    private async Task<JsonElement> PollAsync(Uri endpoint, string key, int maxEvents, bool returnImmediately, TimeSpan? timeout,
+    private async Task<PollResponse> PollAsync(Uri endpoint, string key, int maxEvents, bool returnImmediately, TimeSpan? timeout,
             CancellationToken cancellationToken)
     {
         CheckEndpoint(endpoint);
@@ -677,42 +729,48 @@ public sealed class SsfPoller : IDisposable
         List<SsfPendingAck> unstored;
         lock (_unstoredReports)
         {
-            unstored = _unstoredReports.Take(_options.MaxAckBatch).ToList();
+            unstored = _unstoredReports.Where(report => report.Key == key).Select(report => report.Ack).Take(_options.MaxAckBatch).ToList();
         }
         int room = _options.MaxAckBatch - unstored.Count;
         IReadOnlyList<SsfPendingAck> pending = (room > 0)
             ? await _options.AckStore.PendingAsync(key, room, cancellationToken).ConfigureAwait(false) : [];
-        JsonArray acks = [];
-        JsonObject errors = [];
-        foreach (SsfPendingAck ack in pending.Concat(unstored))
+        // written by hand: a jti that is not Unicode goes back as the escape it came as (RFC 8259,
+        // section 7), which a JSON writer refuses or replaces by another jti
+        StringBuilder acks = new();
+        StringBuilder errors = new();
+        foreach (SsfPendingAck ack in unstored.Concat(pending))
         {
             if (ack.IsError)
             {
-                JsonObject error = new() { ["err"] = ack.ErrorCode };
+                errors.Append((errors.Length > 0) ? "," : "").Append(SsfUnicode.ToJsonString(ack.Jti))
+                    .Append(":{\"").Append(SsfDeliveryProtocol.Err).Append("\":").Append(SsfUnicode.ToJsonString(ack.ErrorCode!));
                 if (ack.ErrorDescription is not null)
                 {
-                    error["description"] = ack.ErrorDescription;
+                    errors.Append(",\"").Append(SsfDeliveryProtocol.Description).Append("\":")
+                        .Append(SsfUnicode.ToJsonString(SsfUnicode.Storable(ack.ErrorDescription)!));
                 }
-                errors[ack.Jti] = error;
+                errors.Append('}');
             }
             else
             {
-                acks.Add((JsonNode)ack.Jti);
+                acks.Append((acks.Length > 0) ? "," : "").Append(SsfUnicode.ToJsonString(ack.Jti));
             }
         }
-        JsonObject request = new() { ["maxEvents"] = maxEvents, ["returnImmediately"] = returnImmediately };
-        if (acks.Count > 0)
+        StringBuilder request = new StringBuilder("{\"").Append(SsfDeliveryProtocol.MaxEvents).Append("\":")
+            .Append(maxEvents.ToString(System.Globalization.CultureInfo.InvariantCulture))
+            .Append(",\"").Append(SsfDeliveryProtocol.ReturnImmediately).Append("\":").Append(returnImmediately ? "true" : "false");
+        if (acks.Length > 0)
         {
-            request["ack"] = acks;
+            request.Append(",\"").Append(SsfDeliveryProtocol.Ack).Append("\":[").Append(acks).Append(']');
         }
-        if (errors.Count > 0)
+        if (errors.Length > 0)
         {
-            request["setErrs"] = errors;
+            request.Append(",\"").Append(SsfDeliveryProtocol.SetErrs).Append("\":{").Append(errors).Append('}');
         }
-        string json = request.ToJsonString();
+        string json = request.Append('}').ToString();
         long started = _options.TimeProvider.GetTimestamp();
         HttpResponseMessage httpResponse;
-        JsonElement response;
+        PollResponse response;
         try
         {
             string? accessToken = await _tokenProvider.GetAccessTokenAsync(cancellationToken).ConfigureAwait(false);
@@ -740,7 +798,7 @@ public sealed class SsfPoller : IDisposable
                     throw new SsfPollException($"Poll request to {endpoint} failed with status {(int)httpResponse.StatusCode}",
                         (int)httpResponse.StatusCode, null);
                 }
-                response = PollResponse(body);
+                response = ReadPollResponse(body);
             }
         }
         catch (SsfPollException)
@@ -766,12 +824,13 @@ public sealed class SsfPoller : IDisposable
         {
             lock (_unstoredReports)
             {
-                _unstoredReports.RemoveAll(unstored.Contains);
+                // unless it was recorded anew meanwhile
+                _unstoredReports.RemoveAll(report => report.Key == key && unstored.Any(sent => ReferenceEquals(sent, report.Ack)));
             }
         }
         if (pending.Count > 0 || unstored.Count > 0)
         {
-            _pendingAckCount = await _options.AckStore.CountAsync(key, cancellationToken).ConfigureAwait(false) + UnstoredReportCount();
+            _pendingAckCount = await _options.AckStore.CountAsync(key, cancellationToken).ConfigureAwait(false) + UnstoredReportCount(key);
         }
         _options.Metrics.PollCompleted(_options.Transmitter, _options.TimeProvider.GetElapsedTime(started), true);
         return response;
@@ -785,26 +844,74 @@ public sealed class SsfPoller : IDisposable
     /// taken for that only where <see cref="SsfPollerOptions.AllowEmptyResponse"/> says so.
     /// </summary>
     /// <exception cref="InvalidOperationException">if the body is not a poll response</exception>
-    private JsonElement PollResponse(string? body)
+    private PollResponse ReadPollResponse(string? body)
     {
         bool empty = string.IsNullOrWhiteSpace(body);
-        JsonElement response = SsfJson.EmptyObject;
+        List<KeyValuePair<string, string>>? sets = null;
+        bool moreAvailable = false;
         if (!empty)
         {
+            // read member by member, and not as a document: a SET listed under a jti that is not
+            // Unicode is to be reported under that jti, and the SETs that came with it are to be
+            // handled, where a document with such text is not read at all
+            byte[] utf8 = Encoding.UTF8.GetBytes(body!);
             try
             {
-                response = SsfJson.Parse(body!);
+                Utf8JsonReader reader = new(utf8);
+                if (!reader.Read() || reader.TokenType != JsonTokenType.StartObject)
+                {
+                    throw new InvalidOperationException("the response is not a JSON object (RFC 8936, section 2.3)");
+                }
+                while (reader.Read() && reader.TokenType == JsonTokenType.PropertyName)
+                {
+                    string member = SsfUnicode.ReadText(ref reader);
+                    reader.Read();
+                    if (member == SsfDeliveryProtocol.Sets)
+                    {
+                        if (reader.TokenType != JsonTokenType.StartObject)
+                        {
+                            throw new InvalidOperationException("the 'sets' member of the response is not a JSON object (RFC 8936, section 2.3)");
+                        }
+                        sets = [];
+                        while (reader.Read() && reader.TokenType == JsonTokenType.PropertyName)
+                        {
+                            string jti = SsfUnicode.ReadText(ref reader);
+                            reader.Read();
+                            if (reader.TokenType == JsonTokenType.String)
+                            {
+                                sets.Add(new KeyValuePair<string, string>(jti, SsfUnicode.ReadText(ref reader)));
+                            }
+                            else
+                            {
+                                // no SET: left to the verifier, which rejects it, as its JSON text
+                                int start = (int)reader.TokenStartIndex;
+                                reader.Skip();
+                                sets.Add(new KeyValuePair<string, string>(jti, Encoding.UTF8.GetString(utf8, start, (int)reader.BytesConsumed - start)));
+                            }
+                        }
+                    }
+                    else if (member == SsfDeliveryProtocol.MoreAvailable)
+                    {
+                        moreAvailable = reader.TokenType == JsonTokenType.True;
+                        reader.Skip();
+                    }
+                    else
+                    {
+                        reader.Skip();
+                    }
+                }
+                // what follows the object is no JSON document either
+                if (reader.Read())
+                {
+                    throw new InvalidOperationException("the response is not a JSON object (RFC 8936, section 2.3)");
+                }
             }
             catch (JsonException)
             {
                 throw new InvalidOperationException("the response is not a JSON object (RFC 8936, section 2.3)");
             }
-            if (response.ValueKind != JsonValueKind.Object)
-            {
-                throw new InvalidOperationException("the response is not a JSON object (RFC 8936, section 2.3)");
-            }
         }
-        if (empty || !response.TryGetProperty("sets", out JsonElement sets))
+        if (sets is null)
         {
             if (!_options.AllowEmptyResponse)
             {
@@ -817,13 +924,9 @@ public sealed class SsfPoller : IDisposable
                     + " RFC 8936, section 2.3 requires an empty 'sets' object; this is logged once.",
                     empty ? "without a body" : "without a 'sets' member");
             }
-            return response;
+            return new PollResponse([], false);
         }
-        if (sets.ValueKind != JsonValueKind.Object)
-        {
-            throw new InvalidOperationException("the 'sets' member of the response is not a JSON object (RFC 8936, section 2.3)");
-        }
-        return response;
+        return new PollResponse(sets, moreAvailable);
     }
 
     private async Task<HttpResponseMessage> SendAsync(Uri endpoint, string json, bool returnImmediately, string? accessToken,
@@ -923,6 +1026,13 @@ public sealed class SsfPoller : IDisposable
                 {
                     break;
                 }
+                // also a poller that stops keeps to what the transmitter asked for with
+                // Retry-After (RFC 9110, section 10.2.3): the acknowledgements stay pending
+                if (Now < PausedUntil)
+                {
+                    _logger.LogDebug("Not acknowledging, the SSF transmitter asked to wait until {PausedUntil}", PausedUntil);
+                    break;
+                }
                 await PollAsync(endpoint!, key, 0, true, remaining, cancellationToken).ConfigureAwait(false);
                 int left = await GetPendingAckCountAsync(cancellationToken).ConfigureAwait(false);
                 if (left >= pending)
@@ -990,6 +1100,18 @@ public sealed class SsfPoller : IDisposable
         _polling.Dispose();
         _lifecycle.Dispose();
     }
+
+    /// <summary>
+    /// A report the poller keeps itself, and the key the store would keep it under: the
+    /// transmitter or the endpoint.
+    /// </summary>
+    private sealed record UnstoredReport(string Key, SsfPendingAck Ack);
+
+    /// <summary>
+    /// What a poll response says: the SETs by the key they are listed under, in their order, and
+    /// whether the transmitter has more.
+    /// </summary>
+    private sealed record PollResponse(IReadOnlyList<KeyValuePair<string, string>> Sets, bool MoreAvailable);
 
     private sealed record CheckedEndpoint(string Endpoint, SsfTransmitterUriPolicy Policy);
 

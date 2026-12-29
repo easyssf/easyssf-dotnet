@@ -3,6 +3,7 @@ using System.Text.Json.Nodes;
 
 using EasySsf.Core;
 using EasySsf.Core.Event;
+using EasySsf.Core.Support;
 using EasySsf.Receiver.Event;
 using EasySsf.Receiver.Metrics;
 using EasySsf.Receiver.Poll;
@@ -578,6 +579,234 @@ public sealed class SsfPollerTests : IClassFixture<TestTransmitter>, IDisposable
         Assert.Null(poller.LastPollError);
         // nothing is delivered again
         Assert.Equal(0, await poller.PollNowAsync());
+    }
+
+    /// <summary>
+    /// A store as a database is: a column of 255 characters for the jti, and no text that is not
+    /// Unicode or holds U+0000, as PostgreSQL has it.
+    /// </summary>
+    private static FailingAckStore StoreWithAColumnForTheJti()
+    {
+        return new FailingAckStore
+        {
+            Record = ack =>
+            {
+                if (ack.Jti.Length > 255)
+                {
+                    throw new InvalidOperationException("value too long for type character varying(255)");
+                }
+                foreach (string? text in new[] { ack.Jti, ack.ErrorDescription })
+                {
+                    if (text is not null && (text.Contains('\0') || !SsfUnicode.IsWellFormed(text)))
+                    {
+                        throw new InvalidOperationException("invalid byte sequence for encoding \"UTF8\"");
+                    }
+                }
+            },
+        };
+    }
+
+    private string QueueWithJti(string jti)
+    {
+        JsonObject claims = _transmitter.SetClaims("CaepSessionRevoked", Opaque("session-0"));
+        claims["jti"] = jti;
+        _transmitter.QueueSet(_transmitter.SignSet(claims));
+        return jti;
+    }
+
+    [Fact]
+    public async Task SetWithAJtiThatIsNotUnicodeIsReportedUnderThatJtiAndNotDeliveredAgain()
+    {
+        // an escaped surrogate without its pair (RFC 8259, section 8.2): encoded as UTF-8 it would
+        // go back as another jti, and the SET would come again
+        JsonObject claims = _transmitter.SetClaims("CaepSessionRevoked", Opaque("session-0"));
+        claims["jti"] = "PLACEHOLDER";
+        string notUnicode = _transmitter.SignSet(claims.ToJsonString().Replace("PLACEHOLDER", "\\uD800", StringComparison.Ordinal));
+        JsonObject fineClaims = _transmitter.SetClaims("CaepSessionRevoked", Opaque("session-1"));
+        string fine = fineClaims["jti"]!.GetValue<string>();
+        ScriptedHttpMessageHandler scripted = new ScriptedHttpMessageHandler()
+            .Respond(HttpStatusCode.OK, "{\"sets\":{\"\\uD800\":\"" + notUnicode + "\",\"" + fine + "\":\"" + _transmitter.SignSet(fineClaims) + "\"}}")
+            .Respond(HttpStatusCode.OK, "{\"sets\":{}}")
+            .Respond(HttpStatusCode.OK, "{\"sets\":{}}");
+        SsfPoller poller = Poller(scripted, options => options.AckStore = StoreWithAColumnForTheJti());
+
+        Assert.Equal(2, await poller.PollNowAsync());
+
+        Assert.Equal([fine], _handled);
+        Assert.Null(poller.LastPollError);
+        // the report goes back under the jti as it came, escaped, with the acknowledgement of the other
+        string request = scripted.Requests[1].Body!;
+        Assert.Contains("\"setErrs\":{\"\\uD800\":{\"err\":\"invalid_request\"", request);
+        Assert.Contains("\"ack\":[\"" + fine + "\"]", request);
+        Assert.Equal(0, poller.PendingAckCount);
+        Assert.Equal(0, await poller.PollNowAsync());
+        Assert.DoesNotContain("setErrs", scripted.Requests[2].Body!);
+    }
+
+    [Fact]
+    public async Task ReportOfASetListedUnderAnotherJtiDoesNotCarryWhatAStoreCannotKeep()
+    {
+        // the key is fine, so the report goes to the store, and its description names the jti of
+        // the SET, which holds U+0000 or is not Unicode
+        JsonObject claims = _transmitter.SetClaims("CaepSessionRevoked", Opaque("s"));
+        claims["jti"] = "order-\0-1";
+        _transmitter.QueueSet("listed-1", _transmitter.SignSet(claims));
+        claims["jti"] = "PLACEHOLDER";
+        _transmitter.QueueSet("listed-2", _transmitter.SignSet(claims.ToJsonString().Replace("PLACEHOLDER", "order-\\uD800-2", StringComparison.Ordinal)));
+        string fine = Queue("session-1");
+        SsfPoller poller = Poller(() => new Uri(_transmitter.PollUri), TestTransmitter.DefaultAccessToken,
+            options => options.AckStore = StoreWithAColumnForTheJti());
+
+        Assert.Equal(3, await poller.PollNowAsync());
+
+        Assert.Equal([fine], _handled);
+        Assert.Equal([fine], _transmitter.AcknowledgedSets);
+        Assert.Equal(["listed-1", "listed-2"], _transmitter.ReportedErrors.Keys.Order());
+        string first = _transmitter.ReportedErrors["listed-1"]!.ToJsonString(new System.Text.Json.JsonSerializerOptions { Encoder = System.Text.Encodings.Web.JavaScriptEncoder.UnsafeRelaxedJsonEscaping });
+        Assert.Contains("invalid_request", first);
+        Assert.Contains("order-\uFFFD-1", first);
+        Assert.Contains("listed-1", first);
+        Assert.Null(poller.LastPollError);
+        Assert.Equal(0, poller.PendingAckCount);
+        Assert.Equal(0, await poller.PollNowAsync());
+    }
+
+    [Fact]
+    public async Task SetWithAJtiThatHoldsNulIsReportedAndNotDeliveredAgain()
+    {
+        // Unicode, and written as \u0000 in JSON, but PostgreSQL keeps it in no text column: the
+        // SET could not be remembered as processed
+        string nul = QueueWithJti("order-\0-1");
+        string fine = Queue("session-1");
+        SsfPoller poller = Poller(() => new Uri(_transmitter.PollUri), TestTransmitter.DefaultAccessToken,
+            options => options.AckStore = StoreWithAColumnForTheJti());
+
+        Assert.Equal(2, await poller.PollNowAsync());
+
+        Assert.Equal([fine], _handled);
+        Assert.Equal([fine], _transmitter.AcknowledgedSets);
+        Assert.Equal("invalid_request", Assert.Single(_transmitter.ReportedErrors, error => error.Key == nul).Value!["err"]!.GetValue<string>());
+        Assert.Single(_transmitter.ReportedErrors);
+        Assert.Null(poller.LastPollError);
+        Assert.Equal(0, poller.PendingAckCount);
+        Assert.Equal(0, await poller.PollNowAsync());
+    }
+
+    [Fact]
+    public async Task ReportThePollerKeepsItselfIsNotSentToAnotherEndpoint()
+    {
+        using TestTransmitter other = TestTransmitter.WithMetadata(TestTransmitter.MetadataLocation.Ssf, "other.example");
+        using HttpClient both = new(new HostRouting(_transmitter, other));
+        Uri endpoint = new(_transmitter.PollUri);
+        SsfPoller poller = Poller(() => endpoint, SsfTransmitterTokenProviders.Fixed(TestTransmitter.DefaultAccessToken), both,
+            options => options.AckStore = StoreWithAColumnForTheJti());
+        string oversized = QueueWithJti(new string('j', 256));
+        string fine = Queue("session-1");
+        // the SETs are handled, the request that acknowledges them fails
+        _afterHandling = () => _transmitter.Available = false;
+        await Assert.ThrowsAsync<SsfPollException>(() => poller.PollNowAsync());
+        Assert.Equal(2, await poller.GetPendingAckCountAsync());
+        _afterHandling = () => { };
+
+        // the endpoint changes: what waits for the first transmitter is not for the second one,
+        // neither what is in the store nor what the poller keeps itself
+        endpoint = new Uri(other.PollUri);
+        Assert.Equal(0, await poller.GetPendingAckCountAsync());
+        Assert.Equal(0, await poller.PollNowAsync());
+        Assert.Equal(1, other.PollRequests);
+        Assert.False(other.LastPollRequest.ContainsKey("ack"));
+        Assert.False(other.LastPollRequest.ContainsKey("setErrs"));
+        Assert.Empty(other.ReportedErrors);
+
+        // and it still waits for the first one
+        _transmitter.Available = true;
+        endpoint = new Uri(_transmitter.PollUri);
+        Assert.Equal(2, await poller.GetPendingAckCountAsync());
+        Assert.Equal(0, await poller.PollNowAsync());
+        Assert.Equal([oversized], _transmitter.ReportedErrors.Keys);
+        Assert.Equal([fine], _transmitter.AcknowledgedSets);
+        Assert.Equal(0, await poller.GetPendingAckCountAsync());
+    }
+
+    [Fact]
+    public async Task ReportsThePollerKeepsItselfAreBoundedForAllEndpointsTogetherAndTheOnePolledNowGoesFirst()
+    {
+        using TestTransmitter other = TestTransmitter.WithMetadata(TestTransmitter.MetadataLocation.Ssf, "other.example");
+        using HttpClient both = new(new HostRouting(_transmitter, other));
+        Uri endpoint = new(_transmitter.PollUri);
+        SsfPoller poller = Poller(() => endpoint, SsfTransmitterTokenProviders.Fixed(TestTransmitter.DefaultAccessToken), both, options =>
+        {
+            options.AckStore = StoreWithAColumnForTheJti();
+            options.MaxEvents = 200;
+        });
+        List<string> oversized = [];
+        for (int i = 0; i < 100; i++)
+        {
+            oversized.Add(QueueWithJti(new string('j', 256) + i));
+        }
+        Queue("session-1");
+        _afterHandling = () => _transmitter.Available = false;
+        await Assert.ThrowsAsync<SsfPollException>(() => poller.PollNowAsync());
+        // 100 reports the poller keeps itself and an acknowledgement in the store
+        Assert.Equal(101, await poller.GetPendingAckCountAsync());
+        _afterHandling = () => { };
+
+        // a SET of the other endpoint whose report the store cannot keep either: it is not issued
+        // by the transmitter the poller verifies for, and it takes the place of the oldest report
+        // that waits for the first endpoint
+        endpoint = new Uri(other.PollUri);
+        string strange = new('s', 256);
+        JsonObject claims = other.SetClaims("CaepSessionRevoked", Opaque("session-2"));
+        claims["jti"] = strange;
+        other.QueueSet(other.SignSet(claims));
+        Assert.Equal(1, await poller.PollNowAsync());
+        Assert.Equal([strange], other.ReportedErrors.Keys);
+
+        // the first endpoint gets the 99 that are left, and delivers the SET whose report made
+        // room again, which is reported then
+        _transmitter.Available = true;
+        endpoint = new Uri(_transmitter.PollUri);
+        Assert.Equal(100, await poller.GetPendingAckCountAsync());
+        Assert.Equal(1, await poller.PollNowAsync());
+        Assert.Equal(oversized.Order(), _transmitter.ReportedErrors.Keys.Order());
+        Assert.Equal(0, await poller.PollNowAsync());
+    }
+
+    [Fact]
+    public async Task StopDoesNotFlushWhileTheTransmitterAskedToWait()
+    {
+        JsonObject claims = _transmitter.SetClaims("CaepSessionRevoked", Opaque("session-1"));
+        string jti = claims["jti"]!.GetValue<string>();
+        ScriptedHttpMessageHandler scripted = new ScriptedHttpMessageHandler()
+            .Respond(HttpStatusCode.OK, "{\"sets\":{\"" + jti + "\":\"" + _transmitter.SignSet(claims) + "\"}}")
+            .Respond(HttpStatusCode.TooManyRequests, new Dictionary<string, string> { ["Retry-After"] = "60" }, "")
+            .Respond(HttpStatusCode.OK, "{\"sets\": {}}");
+        SsfPoller poller = Poller(scripted, options => options.InitialDelay = TimeSpan.FromHours(1));
+        // the SET is handled, and the request that acknowledges it is answered with 429
+        SsfPollException ex = await Assert.ThrowsAsync<SsfPollException>(() => poller.PollNowAsync());
+        Assert.Contains("429", ex.Message);
+        Assert.Equal([jti], _handled);
+        Assert.Equal(2, scripted.Requests.Count);
+        Assert.Equal(1, await poller.GetPendingAckCountAsync());
+
+        poller.Start();
+        await poller.StopAsync();
+
+        // RFC 9110, section 10.2.3: the acknowledgement stays pending
+        Assert.Equal(2, scripted.Requests.Count);
+        Assert.Equal(1, await poller.GetPendingAckCountAsync());
+    }
+
+    /// <summary>
+    /// Sends a request to the transmitter whose issuer has its host.
+    /// </summary>
+    private sealed class HostRouting(params TestTransmitter[] transmitters) : HttpMessageHandler
+    {
+        protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken)
+        {
+            TestTransmitter transmitter = transmitters.First(t => new Uri(t.Issuer).Host == request.RequestUri!.Host);
+            return new HttpMessageInvoker(transmitter.Handler, disposeHandler: false).SendAsync(request, cancellationToken);
+        }
     }
 
     /// <summary>
