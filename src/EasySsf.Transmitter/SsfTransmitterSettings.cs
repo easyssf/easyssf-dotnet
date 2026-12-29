@@ -104,6 +104,18 @@ public sealed class SsfTransmitterSettings
     public IReadOnlyList<string> InsecurePushEndpointPatterns { get; init; } = [];
 
     /// <summary>
+    /// How long a change of the streams waits for the lock another node holds, before the request
+    /// is answered with 503.
+    /// </summary>
+    public TimeSpan StreamLockTimeout { get; init; } = TimeSpan.FromSeconds(10);
+
+    /// <summary>
+    /// After how long the lock of the streams is free again whatever became of the node that took
+    /// it. Longer than a change of a stream takes.
+    /// </summary>
+    public TimeSpan StreamLockLease { get; init; } = TimeSpan.FromSeconds(30);
+
+    /// <summary>
     /// How the outbox delivers.
     /// </summary>
     public SsfOutboxSettings Outbox { get; init; } = new();

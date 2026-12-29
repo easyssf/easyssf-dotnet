@@ -272,6 +272,7 @@ public sealed class SsfTransmitterEndpoints
             404 => "not_found",
             409 => "conflict",
             429 => "too_many_requests",
+            503 => "temporarily_unavailable",
             _ => "invalid_request",
         };
     }

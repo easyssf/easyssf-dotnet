@@ -255,18 +255,20 @@ SsfTransmitter transmitter = new(settings, signer, new SsfTransmitterParts
 {
     StreamStore = new DbSsfStreamStore(db, settings.Issuer),
     OutboxStore = new DbSsfOutboxStore(db, settings.Issuer),
+    Lock = new DbSsfTransmitterLock(db),
     Pusher = new HttpSsfSetPusher(httpClient),
 });
 ```
 
-In an ASP.NET Core application the two stores are registered as `ISsfStreamStore` and
-`ISsfOutboxStore` before `AddSsfTransmitter()`.
+In an ASP.NET Core application the stores and the lock are registered as `ISsfStreamStore`,
+`ISsfOutboxStore` and `ISsfTransmitterLock` before `AddSsfTransmitter()`.
 
 | Store | Table | Holds |
 |---|---|---|
 | `DbSsfOutboxStore` | `EASYSSF_OUTBOX` | The SETs that wait for delivery and what became of them |
 | `DbSsfStreamStore` | `EASYSSF_STREAM` | The streams: request and configuration as JSON, status, receiver, times, generation |
 | | `EASYSSF_STREAM_SUBJECT` | A row for every subject a stream follows or leaves out |
+| `DbSsfTransmitterLock` | `EASYSSF_LOCK` | Which node changes the streams of a transmitter right now |
 
 The tables are those of `easyssf-transmitter-jdbc` of the Java library, from the same scripts:
 `schema.sql` for a database that is new, and numbered migrations (`V1__baseline`,
@@ -274,7 +276,7 @@ The tables are those of `easyssf-transmitter-jdbc` of the Java library, from the
 `EASYSSF_SCHEMA_VERSION` as the component `transmitter`, next to the versions of a receiver in the
 same database. `MismatchAsync` says whether the tables are where the release needs them without
 changing anything. The rows are not promised to be read by the Java transmitter: what is kept as
-JSON in them is this library's. `EASYSSF_LOCK` and `EASYSSF_RECEIVER` are created and not used.
+JSON in them is this library's. `EASYSSF_RECEIVER` is created and not used.
 Everything that is looked up is looked up by a column ending in `_KEY`, a SHA-256, so identifiers
 are compared exactly under every collation. Tested on SQLite, PostgreSQL, MySQL and MariaDB.
 
@@ -282,9 +284,14 @@ are compared exactly under every collation. Tested on SQLite, PostgreSQL, MySQL 
 - **Several nodes.** `DbSsfOutboxStore.DueAsync` hands a SET to one node at a time: a node claims
   the rows it was handed for `ClaimLease`, five minutes, and writes back what became of them. A
   node that dies with a claim leaves the SET to the others once the lease is over, so a SET may be
-  pushed twice; a receiver knows it by its `jti`. Changes of one stream from two nodes at the same
-  moment are not put in order across nodes: what the generation and the look through the outbox
-  put right is put right, the lock table of the Java library is not used.
+  pushed twice; a receiver knows it by its `jti`. The streams of a transmitter are changed by
+  one node at a time, under `DbSsfTransmitterLock`: how many streams a receiver has is checked
+  against streams nobody else is changing, and a change of a stream and of what waits for it in
+  the outbox is one step for every node. A node waits `StreamLockTimeout`, ten seconds, for the
+  lock and answers 503 with `Retry-After` otherwise; a node that dies with the lock leaves it to
+  the others after `StreamLockLease`, thirty seconds. The clocks of the nodes have to agree within
+  a fraction of that. The lock is not given an `ISsfDbOperations` that is bound to a transaction of
+  the application, which would keep it until its commit.
 - **A transactional outbox.** With a provider that enlists its connections in a
   `TransactionScope` (Npgsql, MySqlConnector), an event published inside the scope is queued with
   the transaction of the application: no other connection sees the SET before the commit, a
@@ -298,8 +305,7 @@ are compared exactly under every collation. Tested on SQLite, PostgreSQL, MySQL 
 
 ## Limits
 
-Compared with the transmitter of easyssf for Java, this version leaves out: a lock for
-changes of streams across nodes, several transmitters behind one set of endpoints, the legacy SSE profile, long
+Compared with the transmitter of easyssf for Java, this version leaves out: several transmitters behind one set of endpoints, the legacy SSE profile, long
 polling, a
 registration of receivers with what each may have, inactivity timeouts, rotation of the signing key
 beyond `SsfSetSigner.Retiring`, metrics and tracing. It has not

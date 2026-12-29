@@ -293,6 +293,67 @@ public sealed class DbSsfTransmitterStoresTests
         Assert.Equal(0, await database.CountAsync("EASYSSF_STREAM_SUBJECT"));
     }
 
+    // ---- the lock
+
+    [Theory]
+    [MemberData(nameof(Databases))]
+    public async Task LockIsOneNodesAtATimeAndFreeAgainWhenItsLeaseIsOver(string kind)
+    {
+        await using TestDatabase database = await OpenAsync(kind);
+        Clock clock = new();
+        DbSsfTransmitterLock locks = new(database.Db, timeProvider: clock);
+        TimeSpan lease = TimeSpan.FromSeconds(30);
+        Assert.True(await locks.TryAcquireAsync("easyssf-streams:" + Issuer, "node-1", lease));
+        Assert.False(await locks.TryAcquireAsync("easyssf-streams:" + Issuer, "node-2", lease));
+        // the same holder may take a lock again that it has, and another lock is another
+        Assert.True(await locks.TryAcquireAsync("easyssf-streams:" + Issuer, "node-1", lease));
+        Assert.True(await locks.TryAcquireAsync("easyssf-streams:https://other.example", "node-2", lease));
+        // a name is compared exactly
+        Assert.True(await locks.TryAcquireAsync("EASYSSF-STREAMS:" + Issuer, "node-2", lease));
+        // who does not have it does not give it back
+        await locks.ReleaseAsync("easyssf-streams:" + Issuer, "node-2");
+        Assert.False(await locks.TryAcquireAsync("easyssf-streams:" + Issuer, "node-2", lease));
+        await locks.ReleaseAsync("easyssf-streams:" + Issuer, "node-1");
+        Assert.True(await locks.TryAcquireAsync("easyssf-streams:" + Issuer, "node-2", lease));
+        // a node that died with it leaves it to the others once its lease is over
+        Assert.False(await locks.TryAcquireAsync("easyssf-streams:" + Issuer, "node-1", lease));
+        clock.Now = T0.AddSeconds(31);
+        Assert.True(await locks.TryAcquireAsync("easyssf-streams:" + Issuer, "node-1", lease));
+        await Assert.ThrowsAsync<ArgumentOutOfRangeException>(() => locks.TryAcquireAsync("x", "node-1", TimeSpan.Zero).AsTask());
+    }
+
+    [Theory]
+    [MemberData(nameof(Databases))]
+    public async Task TwoNodesThatCreateTheStreamOfAReceiverAtTheSameMomentCreateOne(string kind)
+    {
+        await using TestDatabase database = await OpenAsync(kind);
+        using SsfSetSigner signer = SsfSetSigner.Generate();
+        for (int round = 0; round < 5; round++)
+        {
+            string receiver = "receiver-" + round;
+            await using SsfTransmitter node1 = Transmitter(database, signer);
+            await using SsfTransmitter node2 = Transmitter(database, signer);
+            await using SsfTransmitter node3 = Transmitter(database, signer);
+            // a receiver has one stream: checked against streams nobody else is changing
+            Task<bool>[] created = new[] { node1, node2, node3, node1, node2 }.Select(node => Task.Run(async () =>
+            {
+                try
+                {
+                    await node.CreateStreamAsync(receiver, SsfJson.Parse("{}"));
+                    return true;
+                }
+                catch (SsfTransmitterException ex) when (ex.Status == 409)
+                {
+                    return false;
+                }
+            })).ToArray();
+            Assert.Equal(1, (await Task.WhenAll(created)).Count(done => done));
+            Assert.Single(await node1.GetStreamsAsync(receiver));
+        }
+        // and the lock is given back
+        Assert.Equal(0, await database.CountAsync("EASYSSF_LOCK WHERE LOCKED_UNTIL > 0"));
+    }
+
     // ---- a transmitter on the stores
 
     private static SsfTransmitter Transmitter(TestDatabase database, SsfSetSigner signer, ISsfSetPusher? pusher = null)
@@ -301,6 +362,7 @@ public sealed class DbSsfTransmitterStoresTests
         {
             StreamStore = new DbSsfStreamStore(database.Db, Issuer),
             OutboxStore = new DbSsfOutboxStore(database.Db, Issuer),
+            Lock = new DbSsfTransmitterLock(database.Db),
             Pusher = pusher,
         });
     }

@@ -54,6 +54,12 @@ public sealed class SsfTransmitterParts
     public ISsfSetPusher? Pusher { get; init; }
 
     /// <summary>
+    /// The lock the streams of the transmitter are changed under; by default the one of this
+    /// process. Several nodes on one database need one they share.
+    /// </summary>
+    public ISsfTransmitterLock Lock { get; init; } = SsfTransmitterLocks.Local;
+
+    /// <summary>
     /// Says how each receiver knows the subject of an event; by default as the application does.
     /// </summary>
     public ISsfSubjectMapper SubjectMapper { get; init; } = SsfMappers.IdentitySubjects;
@@ -94,6 +100,13 @@ public sealed class SsfTransmitter : IAsyncDisposable
 
     private readonly ISsfSetPusher? _pusher;
 
+    private readonly ISsfTransmitterLock _lock;
+
+    /// <summary>
+    /// Who this transmitter is to the lock: another one for every instance, also in one process.
+    /// </summary>
+    private readonly string _node = Guid.NewGuid().ToString("N");
+
     private readonly ISsfSubjectMapper _subjectMapper;
 
     private readonly ISsfEventMapper _eventMapper;
@@ -127,6 +140,7 @@ public sealed class SsfTransmitter : IAsyncDisposable
         _streams = parts.StreamStore;
         _outbox = parts.OutboxStore;
         _pusher = parts.Pusher;
+        _lock = parts.Lock;
         _subjectMapper = parts.SubjectMapper;
         _eventMapper = parts.EventMapper;
         _logger = parts.Logger ?? NullLogger<SsfTransmitter>.Instance;
@@ -248,6 +262,52 @@ public sealed class SsfTransmitter : IAsyncDisposable
     }
 
     /// <summary>
+    /// Takes the lock the streams are changed under: within this instance first, then among the
+    /// nodes. A lock another node holds is waited for, as long as
+    /// <see cref="SsfTransmitterSettings.StreamLockTimeout"/>.
+    /// </summary>
+    /// <exception cref="SsfTransmitterException">503 if the lock cannot be had in time: the request is to be tried again</exception>
+    private async Task LockStreamsAsync(CancellationToken cancellationToken)
+    {
+        await _streamChanges.WaitAsync(cancellationToken).ConfigureAwait(false);
+        try
+        {
+            string name = SsfTransmitterLocks.StreamsOf(Settings.Issuer);
+            long started = System.Diagnostics.Stopwatch.GetTimestamp();
+            while (!await _lock.TryAcquireAsync(name, _node, Settings.StreamLockLease, cancellationToken).ConfigureAwait(false))
+            {
+                if (System.Diagnostics.Stopwatch.GetElapsedTime(started) >= Settings.StreamLockTimeout)
+                {
+                    throw new SsfTransmitterException(503, "The streams of the transmitter are being changed, try again", TimeSpan.FromSeconds(1));
+                }
+                await Task.Delay(TimeSpan.FromMilliseconds(25), cancellationToken).ConfigureAwait(false);
+            }
+        }
+        catch
+        {
+            _streamChanges.Release();
+            throw;
+        }
+    }
+
+    private async Task UnlockStreamsAsync()
+    {
+        try
+        {
+            await _lock.ReleaseAsync(SsfTransmitterLocks.StreamsOf(Settings.Issuer), _node, CancellationToken.None).ConfigureAwait(false);
+        }
+        catch (Exception ex)
+        {
+            // the lease frees it
+            _logger.LogWarning("Could not give the lock of the streams of {Issuer} back, it is free once its lease is over: {Reason}", Settings.Issuer, ex.Message);
+        }
+        finally
+        {
+            _streamChanges.Release();
+        }
+    }
+
+    /// <summary>
     /// Tells the delivery that something was queued, so that it looks through the outbox now and
     /// not with its next interval: for an application that published in a database transaction of
     /// its own, which the transmitter does not see, once that transaction has committed.
@@ -290,7 +350,7 @@ public sealed class SsfTransmitter : IAsyncDisposable
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(receiver);
         SsfStreamRequest request = Check(ParseRequest(body));
-        await _streamChanges.WaitAsync(cancellationToken).ConfigureAwait(false);
+        await LockStreamsAsync(cancellationToken).ConfigureAwait(false);
         try
         {
             if ((await _streams.ListAsync(receiver, cancellationToken).ConfigureAwait(false)).Count >= Settings.MaxStreamsPerReceiver)
@@ -306,7 +366,7 @@ public sealed class SsfTransmitter : IAsyncDisposable
         }
         finally
         {
-            _streamChanges.Release();
+            await UnlockStreamsAsync().ConfigureAwait(false);
         }
     }
 
@@ -340,7 +400,7 @@ public sealed class SsfTransmitter : IAsyncDisposable
     {
         string streamId = StreamId(body);
         SsfStreamRequest changes = ParseRequest(body);
-        await _streamChanges.WaitAsync(cancellationToken).ConfigureAwait(false);
+        await LockStreamsAsync(cancellationToken).ConfigureAwait(false);
         try
         {
             SsfEventStream stream = await StreamOfAsync(receiver, streamId, cancellationToken).ConfigureAwait(false);
@@ -360,7 +420,7 @@ public sealed class SsfTransmitter : IAsyncDisposable
         }
         finally
         {
-            _streamChanges.Release();
+            await UnlockStreamsAsync().ConfigureAwait(false);
         }
     }
 
@@ -370,7 +430,7 @@ public sealed class SsfTransmitter : IAsyncDisposable
     /// <exception cref="SsfTransmitterException">404 if the receiver has no such stream</exception>
     public async Task DeleteStreamAsync(string receiver, string streamId, CancellationToken cancellationToken = default)
     {
-        await _streamChanges.WaitAsync(cancellationToken).ConfigureAwait(false);
+        await LockStreamsAsync(cancellationToken).ConfigureAwait(false);
         try
         {
             SsfEventStream stream = await StreamOfAsync(receiver, streamId, cancellationToken).ConfigureAwait(false);
@@ -383,7 +443,7 @@ public sealed class SsfTransmitter : IAsyncDisposable
         }
         finally
         {
-            _streamChanges.Release();
+            await UnlockStreamsAsync().ConfigureAwait(false);
         }
     }
 
@@ -426,7 +486,7 @@ public sealed class SsfTransmitter : IAsyncDisposable
             CancellationToken cancellationToken)
     {
         SsfEventStream updated;
-        await _streamChanges.WaitAsync(cancellationToken).ConfigureAwait(false);
+        await LockStreamsAsync(cancellationToken).ConfigureAwait(false);
         try
         {
             SsfEventStream stream = await _streams.FindAsync(streamId, cancellationToken).ConfigureAwait(false)
@@ -466,7 +526,7 @@ public sealed class SsfTransmitter : IAsyncDisposable
         }
         finally
         {
-            _streamChanges.Release();
+            await UnlockStreamsAsync().ConfigureAwait(false);
         }
         WakeUp();
         return updated;
@@ -797,7 +857,7 @@ public sealed class SsfTransmitter : IAsyncDisposable
     /// </summary>
     private async Task ReconcileAsync(string streamId, CancellationToken cancellationToken)
     {
-        await _streamChanges.WaitAsync(cancellationToken).ConfigureAwait(false);
+        await LockStreamsAsync(cancellationToken).ConfigureAwait(false);
         try
         {
             SsfEventStream? stream = await _streams.FindAsync(streamId, cancellationToken).ConfigureAwait(false);
@@ -835,7 +895,7 @@ public sealed class SsfTransmitter : IAsyncDisposable
         }
         finally
         {
-            _streamChanges.Release();
+            await UnlockStreamsAsync().ConfigureAwait(false);
         }
     }
 

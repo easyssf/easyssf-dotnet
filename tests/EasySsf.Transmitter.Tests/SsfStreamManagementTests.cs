@@ -166,4 +166,33 @@ public sealed class SsfStreamManagementTests : IAsyncDisposable
         Assert.Equal(streamId, claims["sub_id"]!["id"]!.GetValue<string>());
         Assert.Equal("opaque", claims["sub_id"]!["format"]!.GetValue<string>());
     }
+
+    [Fact]
+    public async Task ChangeOfTheStreamsWaitsForTheLockAnotherNodeHoldsAndIsRefusedWhenItIsNotGivenBack()
+    {
+        // two transmitters of one issuer in one process share the lock of the process
+        await using TransmitterFixture other = new(settings => new SsfTransmitterSettings(settings.Issuer)
+        {
+            StreamLockTimeout = TimeSpan.FromMilliseconds(200),
+        });
+        string name = SsfTransmitterLocks.StreamsOf(other.Settings.Issuer);
+        Assert.True(await SsfTransmitterLocks.Local.TryAcquireAsync(name, "another-node", TimeSpan.FromSeconds(30)));
+        try
+        {
+            (int status, _, IReadOnlyDictionary<string, string> headers) = await other.CallAsync("POST", "/streams", Token, "{}");
+            Assert.Equal(503, status);
+            Assert.Equal("1", headers["Retry-After"]);
+            Assert.Empty(await other.Transmitter.GetStreamsAsync("receiver"));
+            // reading needs no lock
+            Assert.Equal(200, (await other.CallAsync("GET", "/streams", Token)).Status);
+        }
+        finally
+        {
+            await SsfTransmitterLocks.Local.ReleaseAsync(name, "another-node");
+        }
+        Assert.Equal(201, (await other.CallAsync("POST", "/streams", Token, "{}")).Status);
+        // and gives it back: the next one has it
+        Assert.True(await SsfTransmitterLocks.Local.TryAcquireAsync(name, "another-node", TimeSpan.FromSeconds(30)));
+        await SsfTransmitterLocks.Local.ReleaseAsync(name, "another-node");
+    }
 }

@@ -208,7 +208,8 @@ prereleases follow the Java development line (`0.7.0-alpha.N` alongside `0.7.0-S
   outbox, the streams and their subjects in a database, on the tables of the Java library's
   `easyssf-transmitter-jdbc`, so that a transmitter survives a restart, runs on several nodes, and
   queues an event in the transaction of what caused it; tested on SQLite, PostgreSQL, MySQL and
-  MariaDB.
+  MariaDB. The streams of a transmitter are changed by one node at a time, under an
+  `ISsfTransmitterLock`, a row with a lease in the database (`DbSsfTransmitterLock`).
 - **For code that produces what a receiver reads**, in `EasySsf.Core`:
   `SsfTransmitterMetadata.CreateBuilder(issuer)` writes the metadata of a transmitter, a method for
   each member of SSF 1.0, section 7.1 and `Claim(name, value)` for any other, and `Parse` and the
