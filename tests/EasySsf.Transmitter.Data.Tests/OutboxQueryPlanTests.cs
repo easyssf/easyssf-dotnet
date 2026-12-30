@@ -69,6 +69,7 @@ public sealed class OutboxQueryPlanTests
             ("due", sql.OutboxSelectDue, ["SET_PUSH", "PENDING", Now, issuer, Now]),
             ("heldStreams", sql.OutboxSelectHeldStreams, ["SET_POLL", "HELD", issuer]),
             ("waitingOfStream", sql.OutboxSelectWaiting, [issuer, owner, "PENDING", "HELD"]),
+            ("pendingOfStream", sql.OutboxSelectPending, [issuer, owner, "PENDING"]),
             ("waitingTooLong", sql.OutboxSelectWaitingTooLong, ["SET_POLL", "PENDING", issuer, Now - 86_400_000L, Now]),
             ("giveUpWaiting", sql.OutboxGiveUpWaiting, ["DEAD", "too old", Now, "id-4711", "PENDING", Now]),
             ("purge", sql.OutboxPurge, ["SET_PUSH", issuer, "DELIVERED", Now - 3_600_000L]),

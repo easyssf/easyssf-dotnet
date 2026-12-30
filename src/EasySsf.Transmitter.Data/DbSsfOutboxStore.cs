@@ -175,6 +175,18 @@ public sealed class DbSsfOutboxStore : ISsfOutboxStore
     }
 
     /// <inheritdoc/>
+    public async ValueTask<IReadOnlyList<SsfOutboxEntry>> PendingAsync(string streamId, int limit, CancellationToken cancellationToken = default)
+    {
+        if (limit <= 0)
+        {
+            return [];
+        }
+        SsfTransmitterDbStatements statements = await StatementsAsync(cancellationToken).ConfigureAwait(false);
+        return await _db.QueryAsync(statements.OutboxSelectPending, (limit == int.MaxValue) ? 0 : limit, reader => Read(reader, 0),
+            [_issuerKey, DbSsfKeys.OfText(streamId), Status(SsfOutboxStatus.Pending)], cancellationToken).ConfigureAwait(false);
+    }
+
+    /// <inheritdoc/>
     public async ValueTask<bool> UpdateAsync(SsfOutboxEntry entry, CancellationToken cancellationToken = default)
     {
         ArgumentNullException.ThrowIfNull(entry);

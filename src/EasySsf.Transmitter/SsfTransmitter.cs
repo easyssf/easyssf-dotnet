@@ -1764,17 +1764,25 @@ public sealed class SsfTransmitter : IAsyncDisposable
             }
         }
         DateTimeOffset now = Now;
-        IReadOnlyList<SsfOutboxEntry> waiting = await _outbox.WaitingAsync(streamId, int.MaxValue, cancellationToken).ConfigureAwait(false);
         int settledAsDelivered = 0;
         int settledAsRejected = 0;
-        foreach (SsfOutboxEntry entry in waiting)
+        // the SETs the request names are looked up one by one: a receiver that acknowledges a few
+        // of a long backlog does not make the transmitter read the backlog
+        HashSet<string> named = new(StringComparer.Ordinal);
+        foreach (string jti in acknowledged.Concat(reported.Keys))
         {
-            if (acknowledged.Contains(entry.Jti))
+            if (!named.Add(jti) || await _outbox.FindAsync(streamId, jti, cancellationToken).ConfigureAwait(false) is not
+                { Status: SsfOutboxStatus.Pending or SsfOutboxStatus.Held } entry)
+            {
+                // named twice, and an acknowledgement goes before an error; or nothing that waits
+                continue;
+            }
+            if (!reported.TryGetValue(jti, out string? code) || acknowledged.Contains(jti))
             {
                 await _outbox.UpdateAsync(entry with { Status = SsfOutboxStatus.Delivered, SettledAt = now }, cancellationToken).ConfigureAwait(false);
                 settledAsDelivered++;
             }
-            else if (reported.TryGetValue(entry.Jti, out string? code))
+            else
             {
                 settledAsRejected++;
                 _metrics.DeadLettered(Settings.Issuer, receiver, false, "reported");
@@ -1790,7 +1798,9 @@ public sealed class SsfTransmitter : IAsyncDisposable
             // the answer is made of each read anew: what an earlier read found may be of a
             // generation the stream has left behind by now
             handOut.Clear();
-            waiting = await _outbox.WaitingAsync(streamId, int.MaxValue, cancellationToken).ConfigureAwait(false);
+            // as many as the answer takes and one more, by which it knows that there is more. What
+            // is held is not read: nothing of it is handed out
+            IReadOnlyList<SsfOutboxEntry> waiting = await _outbox.PendingAsync(streamId, (limit == int.MaxValue) ? limit : limit + 1, cancellationToken).ConfigureAwait(false);
             // the stream as it is when the SETs are read, not as it was before the request was settled
             SsfEventStream? stream = await _streams.FindAsync(streamId, cancellationToken).ConfigureAwait(false);
             if (stream is null || stream.Receiver != receiver)
@@ -1801,6 +1811,13 @@ public sealed class SsfTransmitter : IAsyncDisposable
             {
                 // pushed to by now: a poll hands out nothing
                 break;
+            }
+            if (stream.Status != SsfStreamState.Enabled && waiting.Count > limit)
+            {
+                // of a stream that is not enabled only the events about the stream go out, and
+                // they may wait behind what was read: little is pending for such a stream, what
+                // waited when it was paused is held, so all of it is read
+                waiting = await _outbox.PendingAsync(streamId, int.MaxValue, cancellationToken).ConfigureAwait(false);
             }
             bool dropped = false;
             foreach (SsfOutboxEntry entry in waiting)

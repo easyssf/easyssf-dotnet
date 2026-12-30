@@ -375,8 +375,14 @@ public sealed class DbSsfTransmitterStoresTests
         Assert.Equal("header.claims.signature-of-a", waiting[0].Set);
         Assert.Equal(T0, waiting[0].CreatedAt);
         Assert.Equal(["a", "b"], (await outbox.WaitingAsync("stream-1", 2)).Select(entry => entry.Jti));
+        // what a poll hands out: as many as it asks for, the oldest first
+        Assert.Equal(["a", "b"], (await outbox.PendingAsync("stream-1", 2)).Select(entry => entry.Jti));
+        Assert.Equal(["a", "b", "updated"], (await outbox.PendingAsync("stream-1", int.MaxValue)).Select(entry => entry.Jti));
+        Assert.Empty(await outbox.PendingAsync("stream-1", 0));
 
         await outbox.HoldAsync("stream-1");
+        // and nothing that is held
+        Assert.Equal(["updated"], (await outbox.PendingAsync("stream-1", 2)).Select(entry => entry.Jti));
         Assert.Equal([SsfOutboxStatus.Held, SsfOutboxStatus.Held, SsfOutboxStatus.Pending], (await outbox.WaitingAsync("stream-1", int.MaxValue)).Select(e => e.Status));
         Assert.Equal(SsfOutboxStatus.Pending, Assert.Single(await outbox.WaitingAsync("stream-2", int.MaxValue)).Status);
         await outbox.ReleaseAsync("stream-1");

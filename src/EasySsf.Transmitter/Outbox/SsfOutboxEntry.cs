@@ -114,6 +114,20 @@ public interface ISsfOutboxStore
     ValueTask<IReadOnlyList<SsfOutboxEntry>> WaitingAsync(string streamId, int limit, CancellationToken cancellationToken = default);
 
     /// <summary>
+    /// The pending SETs of a stream, oldest first, without those that are held: what a poll hands
+    /// out, which asks for as many as it answers with and one more. By default taken from
+    /// <see cref="WaitingAsync"/>, which reads all that waits; a store reads no more than is asked for.
+    /// </summary>
+    /// <param name="streamId">the stream</param>
+    /// <param name="limit">how many entries to return at most</param>
+    /// <param name="cancellationToken">cancels the call</param>
+    async ValueTask<IReadOnlyList<SsfOutboxEntry>> PendingAsync(string streamId, int limit, CancellationToken cancellationToken = default)
+    {
+        return (await WaitingAsync(streamId, int.MaxValue, cancellationToken).ConfigureAwait(false))
+            .Where(entry => entry.Status == SsfOutboxStatus.Pending).Take(limit).ToArray();
+    }
+
+    /// <summary>
     /// Writes an entry back, in place of the one with its stream and <c>jti</c>; does nothing if
     /// that one is gone. An entry that was handed out under a claim
     /// (<see cref="SsfOutboxEntry.ClaimToken"/>) is written only while it is pending and the claim

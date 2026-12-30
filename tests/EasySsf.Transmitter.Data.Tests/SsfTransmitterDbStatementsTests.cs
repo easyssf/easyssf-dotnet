@@ -71,7 +71,7 @@ public sealed class SsfTransmitterDbStatementsTests
         Assert.Equal("T_OUTBOX" + hint, sqlServer.OutboxRead);
         foreach (string looking in new[]
         {
-            sqlServer.OutboxSelectDue, sqlServer.OutboxSelectWaiting, sqlServer.OutboxSelectAll, sqlServer.OutboxSelectHeldStreams,
+            sqlServer.OutboxSelectDue, sqlServer.OutboxSelectWaiting, sqlServer.OutboxSelectPending, sqlServer.OutboxSelectAll, sqlServer.OutboxSelectHeldStreams,
             sqlServer.OutboxSelectByStatus, sqlServer.OutboxCount,
         })
         {

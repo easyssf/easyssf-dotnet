@@ -178,7 +178,7 @@ public sealed class SsfPublishAndDeliveryTests : IAsyncLifetime
         await transmitter.PublishAsync(SessionRevoked(), Alice);
         string before = Assert.Single(await outbox.ListAsync()).Jti;
         // after the poll has read the SETs that wait, and before it looks at the stream
-        outbox.AfterRead(2, async () =>
+        outbox.AfterRead(1, async () =>
         {
             await transmitter.UpdateStatusAsync("receiver", EasySsf.Core.Support.SsfJson.Parse("{\"stream_id\":\"" + streamId + "\",\"status\":\"disabled\"}"));
             await transmitter.UpdateStatusAsync("receiver", EasySsf.Core.Support.SsfJson.Parse("{\"stream_id\":\"" + streamId + "\",\"status\":\"enabled\"}"));
@@ -198,11 +198,46 @@ public sealed class SsfPublishAndDeliveryTests : IAsyncLifetime
         Assert.DoesNotContain(before, handedOut);
         Assert.DoesNotContain("late", handedOut);
         Assert.False(response["moreAvailable"]!.GetValue<bool>());
-        Assert.True(outbox.Reads >= 3);
+        Assert.True(outbox.Reads >= 2);
     }
 
     /// <summary>
-    /// An outbox that lets a test do something right after one of its reads.
+    /// A receiver that polls a stream with a backlog: the poll reads what it acknowledges and what
+    /// it hands out, and one SET more to say whether there is more, not everything that waits.
+    /// </summary>
+    [Fact]
+    public async Task PollReadsWhatItSettlesAndHandsOutAndNotAllThatWaits()
+    {
+        ChangingOutbox outbox = new();
+        await using SsfTransmitter transmitter = new(new SsfTransmitterSettings(TransmitterFixture.Issuer) { EventsSupported = ["CaepSessionRevoked"] },
+            _fixture.Signer, new SsfTransmitterParts { OutboxStore = outbox });
+        string streamId = (await transmitter.CreateStreamAsync("receiver", EasySsf.Core.Support.SsfJson.Parse("{}"))).StreamId!;
+        for (int i = 0; i < 50; i++)
+        {
+            await transmitter.PublishAsync(SessionRevoked(), Alice);
+        }
+        List<string> jtis = (await outbox.ListAsync()).Select(entry => entry.Jti).ToList();
+        outbox.EntriesRead = 0;
+
+        // a request that only acknowledges (RFC 8936, section 2.4.2)
+        JsonObject acknowledged = await transmitter.PollAsync("receiver", streamId,
+            EasySsf.Core.Support.SsfJson.Parse("{\"maxEvents\":0,\"ack\":[\"" + jtis[0] + "\",\"" + jtis[1] + "\",\"nobody-waits-for-this\"]}"));
+        Assert.Empty(acknowledged["sets"]!.AsObject());
+        Assert.True(acknowledged["moreAvailable"]!.GetValue<bool>());
+        // the two it settled, and one to know that there is more
+        Assert.InRange(outbox.EntriesRead, 1, 3);
+        Assert.Equal(48, (await outbox.ListAsync()).Count(entry => entry.Status == SsfOutboxStatus.Pending));
+
+        outbox.EntriesRead = 0;
+        JsonObject some = await transmitter.PollAsync("receiver", streamId, EasySsf.Core.Support.SsfJson.Parse("{\"maxEvents\":3}"));
+        Assert.Equal(jtis.Skip(2).Take(3), some["sets"]!.AsObject().Select(set => set.Key));
+        Assert.True(some["moreAvailable"]!.GetValue<bool>());
+        Assert.InRange(outbox.EntriesRead, 3, 4);
+    }
+
+    /// <summary>
+    /// An outbox that lets a test do something right after one of its reads, and counts what a
+    /// poll read of it.
     /// </summary>
     private sealed class ChangingOutbox : ISsfOutboxStore
     {
@@ -214,6 +249,11 @@ public sealed class SsfPublishAndDeliveryTests : IAsyncLifetime
 
         public int Reads { get; private set; }
 
+        /// <summary>
+        /// How many entries the transmitter was given by the reads of a poll.
+        /// </summary>
+        public int EntriesRead { get; set; }
+
         public void AfterRead(int read, Func<Task> then)
         {
             _at = Reads + read;
@@ -223,12 +263,32 @@ public sealed class SsfPublishAndDeliveryTests : IAsyncLifetime
         public async ValueTask<IReadOnlyList<SsfOutboxEntry>> WaitingAsync(string streamId, int limit, CancellationToken cancellationToken = default)
         {
             IReadOnlyList<SsfOutboxEntry> waiting = await _store.WaitingAsync(streamId, limit, cancellationToken);
+            EntriesRead += waiting.Count;
             if (++Reads == _at && _then is { } then)
             {
                 _then = null;
                 await then();
             }
             return waiting;
+        }
+
+        public async ValueTask<IReadOnlyList<SsfOutboxEntry>> PendingAsync(string streamId, int limit, CancellationToken cancellationToken = default)
+        {
+            IReadOnlyList<SsfOutboxEntry> pending = await _store.PendingAsync(streamId, limit, cancellationToken);
+            EntriesRead += pending.Count;
+            if (++Reads == _at && _then is { } then)
+            {
+                _then = null;
+                await then();
+            }
+            return pending;
+        }
+
+        public async ValueTask<SsfOutboxEntry?> FindAsync(string streamId, string jti, CancellationToken cancellationToken = default)
+        {
+            SsfOutboxEntry? entry = await _store.FindAsync(streamId, jti, cancellationToken);
+            EntriesRead += (entry is null) ? 0 : 1;
+            return entry;
         }
 
         public ValueTask<bool> AddAsync(SsfOutboxEntry entry, CancellationToken cancellationToken = default) => _store.AddAsync(entry, cancellationToken);

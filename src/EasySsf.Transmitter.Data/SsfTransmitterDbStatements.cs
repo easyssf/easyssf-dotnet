@@ -219,6 +219,14 @@ public class SsfTransmitterDbStatements
         + " WHERE KIND IN " + OutboxKinds + " AND ISSUER_KEY = " + Key + " AND OWNER_KEY = " + Key + " AND STATUS IN (?, ?) ORDER BY CREATED_AT, ID";
 
     /// <summary>
+    /// The entries of a stream that are pending, the oldest first: <see cref="OutboxColumns"/>.
+    /// What a poll hands out, which reads as many rows as it answers with and one more.
+    /// <para>Parameters: ISSUER_KEY, OWNER_KEY, the status of an entry that is pending.</para>
+    /// </summary>
+    public virtual string OutboxSelectPending => "SELECT " + OutboxColumns + " FROM " + OutboxRead
+        + " WHERE KIND IN " + OutboxKinds + " AND ISSUER_KEY = " + Key + " AND OWNER_KEY = " + Key + " AND STATUS = ? ORDER BY CREATED_AT, ID";
+
+    /// <summary>
     /// Records what became of an entry, which is nobody's any more.
     /// <para>
     /// Parameters: KIND, STATUS, ATTEMPTS, NEXT_ATTEMPT_AT, LAST_ERROR, METADATA, SETTLED_AT if

@@ -424,6 +424,10 @@ prereleases follow the Java development line (`0.7.0-alpha.N` alongside `0.7.0-S
   which answers whether it wrote now, writes such an entry back only while it is pending and the
   claim is still the row's (`SsfTransmitterDbStatements.OutboxSettle`). An implementation of
   `ISsfOutboxStore` returns `ValueTask<bool>` from `UpdateAsync` now.
+- Experimental transmitter: a poll read everything that waited for its stream twice, also for a
+  request that only acknowledged. It looks up the SETs the request names one by one and reads as
+  many pending SETs as it answers with and one more (`ISsfOutboxStore.PendingAsync`,
+  `SsfTransmitterDbStatements.OutboxSelectPending`).
 - `InMemorySsfJtiDedupStore` moved everything it remembered to forget its oldest SET, for every
   SET once it was full: 200000 SETs through a store of 50000 took 25 seconds. It forgets the
   oldest and removes any other in constant time now.

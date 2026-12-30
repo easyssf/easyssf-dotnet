@@ -70,6 +70,25 @@ public sealed class InMemorySsfOutboxStore : ISsfOutboxStore
     }
 
     /// <inheritdoc/>
+    public ValueTask<IReadOnlyList<SsfOutboxEntry>> PendingAsync(string streamId, int limit, CancellationToken cancellationToken = default)
+    {
+        lock (_lock)
+        {
+            return ValueTask.FromResult<IReadOnlyList<SsfOutboxEntry>>(
+                _entries.Where(e => e.StreamId == streamId && e.Status == SsfOutboxStatus.Pending).Take(limit).ToArray());
+        }
+    }
+
+    /// <inheritdoc/>
+    public ValueTask<SsfOutboxEntry?> FindAsync(string streamId, string jti, CancellationToken cancellationToken = default)
+    {
+        lock (_lock)
+        {
+            return ValueTask.FromResult(_entries.Find(e => e.StreamId == streamId && e.Jti == jti));
+        }
+    }
+
+    /// <inheritdoc/>
     public ValueTask<bool> UpdateAsync(SsfOutboxEntry entry, CancellationToken cancellationToken = default)
     {
         ArgumentNullException.ThrowIfNull(entry);
