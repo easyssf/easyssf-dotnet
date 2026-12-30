@@ -66,31 +66,31 @@ public static class SsfDeliveryProtocol
     /// <summary>
     /// RFC 8935, section 2.4: the request or the SET cannot be parsed or is otherwise invalid.
     /// </summary>
-    public const string InvalidRequest = "invalid_request";
+    public const string ErrorInvalidRequest = "invalid_request";
 
     /// <summary>
     /// RFC 8935, section 2.4: the key of the SET is not known, or the SET cannot be verified or
     /// decrypted with it.
     /// </summary>
-    public const string InvalidKey = "invalid_key";
+    public const string ErrorInvalidKey = "invalid_key";
 
     /// <summary>
     /// RFC 8935, section 2.4: the issuer of the SET is not one the receiver takes SETs from.
     /// </summary>
-    public const string InvalidIssuer = "invalid_issuer";
+    public const string ErrorInvalidIssuer = "invalid_issuer";
 
     /// <summary>
     /// RFC 8935, section 2.4: the SET is for another audience.
     /// </summary>
-    public const string InvalidAudience = "invalid_audience";
+    public const string ErrorInvalidAudience = "invalid_audience";
 
     /// <summary>
     /// RFC 8935, section 2.4: the receiver could not authenticate the transmitter.
     /// </summary>
-    public const string AuthenticationFailed = "authentication_failed";
+    public const string ErrorAuthenticationFailed = "authentication_failed";
 
     /// <summary>
     /// RFC 8935, section 2.4: the transmitter is not allowed to deliver to the receiver.
     /// </summary>
-    public const string AccessDenied = "access_denied";
+    public const string ErrorAccessDenied = "access_denied";
 }

@@ -8,29 +8,29 @@ namespace EasySsf.Receiver.Set;
 /// </summary>
 public class SsfSetVerificationException : Exception
 {
-    /// <inheritdoc cref="SsfDeliveryProtocol.InvalidRequest"/>
-    public const string InvalidRequest = SsfDeliveryProtocol.InvalidRequest;
+    /// <inheritdoc cref="SsfDeliveryProtocol.ErrorInvalidRequest"/>
+    public const string InvalidRequest = SsfDeliveryProtocol.ErrorInvalidRequest;
 
-    /// <inheritdoc cref="SsfDeliveryProtocol.InvalidKey"/>
-    public const string InvalidKey = SsfDeliveryProtocol.InvalidKey;
+    /// <inheritdoc cref="SsfDeliveryProtocol.ErrorInvalidKey"/>
+    public const string InvalidKey = SsfDeliveryProtocol.ErrorInvalidKey;
 
-    /// <inheritdoc cref="SsfDeliveryProtocol.InvalidIssuer"/>
-    public const string InvalidIssuer = SsfDeliveryProtocol.InvalidIssuer;
+    /// <inheritdoc cref="SsfDeliveryProtocol.ErrorInvalidIssuer"/>
+    public const string InvalidIssuer = SsfDeliveryProtocol.ErrorInvalidIssuer;
 
-    /// <inheritdoc cref="SsfDeliveryProtocol.InvalidAudience"/>
-    public const string InvalidAudience = SsfDeliveryProtocol.InvalidAudience;
+    /// <inheritdoc cref="SsfDeliveryProtocol.ErrorInvalidAudience"/>
+    public const string InvalidAudience = SsfDeliveryProtocol.ErrorInvalidAudience;
 
     /// <summary>
     /// RFC 8935, section 2.4: the receiver could not authenticate the transmitter. Also for an
     /// the code of a policy of the receiver that refuses a SET for who sent it.
     /// </summary>
-    public const string AuthenticationFailed = SsfDeliveryProtocol.AuthenticationFailed;
+    public const string AuthenticationFailed = SsfDeliveryProtocol.ErrorAuthenticationFailed;
 
     /// <summary>
     /// RFC 8935, section 2.4: the transmitter is not allowed to deliver to the receiver. Also for
     /// the code of a policy of the receiver that refuses a SET the transmitter may not send.
     /// </summary>
-    public const string AccessDenied = SsfDeliveryProtocol.AccessDenied;
+    public const string AccessDenied = SsfDeliveryProtocol.ErrorAccessDenied;
 
     /// <summary>
     /// The state of a verification event is not the expected one (SSF 1.0, section 8.1.4.1).

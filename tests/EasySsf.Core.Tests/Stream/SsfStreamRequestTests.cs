@@ -41,6 +41,8 @@ public class SsfStreamRequestTests
     public void ParseRefusesAPushDeliveryWithoutAnAbsoluteEndpoint()
     {
         AssertRefused("{\"delivery\":{\"method\":\"urn:ietf:rfc:8935\"}}", "delivery.endpoint_url");
+        // under the name the drafts had for the method as well
+        AssertRefused("{\"delivery\":{\"method\":\"" + SsfDeliveryMethods.PushLegacyUri + "\"}}", "delivery.endpoint_url");
         foreach (string endpoint in new[] { "\"\"", "\"receiver.example/push\"", "\"/push\"", "\"https://\"", "\"not a url\"", "1" })
         {
             AssertRefused("{\"delivery\":{\"method\":\"urn:ietf:rfc:8935\",\"endpoint_url\":" + endpoint + "}}", "delivery.endpoint_url");

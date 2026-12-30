@@ -40,7 +40,7 @@ public sealed class SsfPushHandler
     /// </summary>
     public const int MaxSetSize = 256 * 1024;
 
-    private const string AuthenticationFailed = SsfDeliveryProtocol.AuthenticationFailed;
+    private const string AuthenticationFailed = SsfDeliveryProtocol.ErrorAuthenticationFailed;
 
     private readonly SsfSetProcessor _processor;
 

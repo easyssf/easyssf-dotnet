@@ -140,7 +140,8 @@ public sealed record SsfStreamDelivery
                 throw new SsfStreamRequestException("delivery.endpoint_url", "must be an absolute URL");
             }
         }
-        else if (method == SsfDeliveryMethods.PushUri)
+        // by either name of the method: the one of SSF 1.0 and the one the drafts had
+        else if (SsfDeliveryMethods.FromUri(method) == SsfDeliveryMethod.Push)
         {
             throw new SsfStreamRequestException("delivery.endpoint_url", "is required for push delivery");
         }

@@ -105,7 +105,8 @@ prereleases follow the Java development line (`0.7.0-alpha.N` alongside `0.7.0-S
 
 - `SsfDeliveryProtocol` in `EasySsf.Core` holds the names of the delivery methods as constants: the
   media type and the `typ` of a SET, the members of a poll request and response (RFC 8936), the
-  members of an error and the error codes (RFC 8935, section 2.4). `SsfSetVerificationException`
+  members of an error and the error codes (RFC 8935, section 2.4), named `ErrorInvalidRequest`
+  and so on. `SsfSetVerificationException`
   has `AuthenticationFailed` and `AccessDenied` besides the four codes it had; the constants that
   existed stay and have the same values.
 - `SsfEventFamily`, a family of event types known by the namespace their URIs begin with: `Ssf`,
