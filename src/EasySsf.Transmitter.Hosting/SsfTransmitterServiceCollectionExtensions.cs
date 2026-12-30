@@ -267,6 +267,18 @@ internal sealed class SsfTransmitterOptionsValidator : IValidateOptions<SsfTrans
             failures.Add($"{section}: MaxStreamsPerReceiver and MaxPollEvents must be at least 1, Outbox:Interval and Outbox:PushTimeout positive,"
                 + " MinVerificationInterval not negative");
         }
+        if (options.VerifyStreamAfterCreationDelay < TimeSpan.Zero)
+        {
+            failures.Add($"{section}:VerifyStreamAfterCreationDelay: must not be negative");
+        }
+        if (options.InactivityTimeout is { } inactivity && inactivity < TimeSpan.FromSeconds(1))
+        {
+            failures.Add($"{section}:InactivityTimeout: must be a second at least; leave it out for streams that do not expire");
+        }
+        if (!Enum.IsDefined(options.InactivityAction))
+        {
+            failures.Add($"{section}:InactivityAction: must be Pause, Disable or Delete");
+        }
         SsfTransmitterOAuth2Options oauth2 = options.OAuth2;
         bool server = !string.IsNullOrWhiteSpace(oauth2.Issuer);
         HashSet<string> clients = new(StringComparer.Ordinal);
@@ -277,6 +289,10 @@ internal sealed class SsfTransmitterOptionsValidator : IValidateOptions<SsfTrans
             if (string.IsNullOrWhiteSpace(receiver) || (!token && !client))
             {
                 failures.Add($"{section}:Receivers:{receiver}: A receiver needs a name and an AccessToken or a ClientId");
+            }
+            if (receiverOptions.InactivityTimeout is { } own && own != TimeSpan.Zero && own < TimeSpan.FromSeconds(1))
+            {
+                failures.Add($"{section}:Receivers:{receiver}:InactivityTimeout: must be a second at least, or zero for a stream that does not expire");
             }
             if (client && !server)
             {

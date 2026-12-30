@@ -261,7 +261,14 @@ prereleases follow the Java development line (`0.7.0-alpha.N` alongside `0.7.0-S
   what waits and what was given up, and has a SET tried again or removed;
   `MapSsfTransmitterOutbox()` maps that over HTTP, and requires authorization.
   `transmitter.StreamAdministration` does the same for the streams: all of them, of every
-  receiver, to pause, disable, enable, delete or verify one. The
+  receiver, to pause, disable, enable, delete or verify one. A stream whose receiver neither
+  polled nor called the stream management API for an `InactivityTimeout`, of the transmitter or
+  of its registration, is paused, disabled or deleted (`InactivityAction`) and told so with a
+  stream updated event; the stream configuration names the timeout (`inactivity_timeout`), and
+  when a receiver was seen is kept in `LAST_ACTIVITY_AT`, written a tenth of the timeout apart at
+  most. `VerifyStreamAfterCreation` sends a new stream a verification event nobody asked for, a
+  moment after its creation, and a receiver registered with `VerificationRegardlessOfStatus` gets
+  its verification events for a paused or disabled stream as well. The
   `Authorization` header a receiver wants on its pushes is kept by an `ISsfSecretStore`, as in the
   Java library: with the stream in clear text by default, and encrypted with ASP.NET Core Data
   Protection with `AddSsfTransmitterSecretProtection()`.

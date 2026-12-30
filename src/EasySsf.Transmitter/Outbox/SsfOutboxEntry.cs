@@ -37,9 +37,10 @@ public enum SsfOutboxStatus
 /// <param name="Set">the SET as a JWS in compact serialization</param>
 /// <param name="EventType">the type of its event</param>
 /// <param name="AboutStream">
-/// whether the event is about the stream itself, the stream updated event: it goes out whatever
-/// the status of the stream is, and is neither held nor dropped with the others (SSF 1.0,
-/// section 8.1.5)
+/// whether the event is about the stream itself and goes out whatever the status of the stream
+/// is, neither held nor dropped with the others: the stream updated event (SSF 1.0, section
+/// 8.1.5), and a verification event for a receiver that is registered with
+/// <c>VerificationRegardlessOfStatus</c>
 /// </param>
 /// <param name="Generation">the generation of the stream the publisher read, see <c>SsfEventStream.Generation</c></param>
 /// <param name="Status">what became of it</param>

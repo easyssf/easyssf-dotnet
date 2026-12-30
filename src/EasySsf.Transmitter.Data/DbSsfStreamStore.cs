@@ -110,7 +110,8 @@ public sealed class DbSsfStreamStore : ISsfStreamStore
         bool inserted;
         try
         {
-            inserted = await _db.UpdateAsync(statements.StreamInsert, [.. values, _issuerKey, stream.StreamId, _issuer], cancellationToken)
+            inserted = await _db.UpdateAsync(statements.StreamInsert,
+                [.. values, _issuerKey, stream.StreamId, _issuer, stream.LastActivityAt.ToUnixTimeSeconds()], cancellationToken)
                 .ConfigureAwait(false) > 0;
         }
         catch (SsfDbDuplicateKeyException)
@@ -122,6 +123,18 @@ public sealed class DbSsfStreamStore : ISsfStreamStore
             // another node stored it in between
             await _db.UpdateAsync(statements.StreamUpdate, updateArgs, cancellationToken).ConfigureAwait(false);
         }
+    }
+
+    /// <summary>
+    /// One value of the row and nothing else: <see cref="SaveAsync"/> of a stream that exists
+    /// leaves it alone, so that a change of a stream and its receiver being seen at the same
+    /// moment do not undo each other.
+    /// </summary>
+    public async ValueTask TouchAsync(string streamId, DateTimeOffset at, CancellationToken cancellationToken = default)
+    {
+        ArgumentNullException.ThrowIfNull(streamId);
+        SsfTransmitterDbStatements statements = await StatementsAsync(cancellationToken).ConfigureAwait(false);
+        await _db.UpdateAsync(statements.StreamTouch, [at.ToUnixTimeSeconds(), _issuerKey, streamId], cancellationToken).ConfigureAwait(false);
     }
 
     /// <inheritdoc/>
@@ -142,7 +155,11 @@ public sealed class DbSsfStreamStore : ISsfStreamStore
             // a stream without a value is of the first generation
             reader.IsDBNull(9) ? 0 : reader.GetInt64(9),
             DateTimeOffset.FromUnixTimeSeconds(reader.IsDBNull(7) ? 0 : reader.GetInt64(7)),
-            DateTimeOffset.FromUnixTimeSeconds(reader.IsDBNull(8) ? 0 : reader.GetInt64(8)), clientId);
+            DateTimeOffset.FromUnixTimeSeconds(reader.IsDBNull(8) ? 0 : reader.GetInt64(8)), clientId)
+        {
+            // a stream without a value was not seen since it was created
+            LastActivityAt = DateTimeOffset.FromUnixTimeSeconds(reader.IsDBNull(10) ? (reader.IsDBNull(7) ? 0 : reader.GetInt64(7)) : reader.GetInt64(10)),
+        };
     }
 
     /// <summary>

@@ -178,6 +178,8 @@ public sealed class SsfTransmitter : IAsyncDisposable
 
     private Task? _delivery;
 
+    private Task? _inactivityCheck;
+
     /// <param name="settings">what the transmitter is: issuer, events, delivery methods</param>
     /// <param name="signer">signs the SETs and publishes the keys</param>
     /// <param name="parts">what the transmitter works with; in memory and without push if <see langword="null"/></param>
@@ -278,15 +280,135 @@ public sealed class SsfTransmitter : IAsyncDisposable
     {
         SsfEventStream stream = await _streams.FindAsync(streamId, cancellationToken).ConfigureAwait(false)
             ?? throw new SsfTransmitterException(404, "There is no such stream");
-        if (stream.Status == SsfStreamState.Disabled)
+        SsfReceiverRegistration? registration = await _registrations.FindByNameAsync(stream.Receiver, cancellationToken).ConfigureAwait(false);
+        bool regardless = registration?.VerificationRegardlessOfStatus ?? false;
+        if (stream.Status == SsfStreamState.Disabled && !regardless)
         {
             return false;
         }
         // without a state, which only a receiver that asks has; not counted for the interval a receiver has to keep
-        bool queued = await QueueAsync(stream, await _registrations.FindByNameAsync(stream.Receiver, cancellationToken).ConfigureAwait(false),
-            SsfStreamEvent.Verification(null), StreamSubject(stream), null, null, false, cancellationToken).ConfigureAwait(false);
+        bool queued = await QueueAsync(stream, registration, SsfStreamEvent.Verification(null), StreamSubject(stream), null, null, regardless,
+            cancellationToken).ConfigureAwait(false);
         WakeUp();
         return queued;
+    }
+
+    /// <summary>
+    /// After how long without activity a stream of a receiver expires: what its registration
+    /// says, zero there for never, or what the transmitter says for all receivers.
+    /// </summary>
+    /// <returns>the timeout, <see langword="null"/> for none</returns>
+    private TimeSpan? InactivityTimeoutOf(SsfReceiverRegistration? registration)
+    {
+        return (registration?.InactivityTimeout is { } own) ? ((own == TimeSpan.Zero) ? null : own) : Settings.InactivityTimeout;
+    }
+
+    /// <summary>
+    /// Notes that the receiver of a stream was seen: it polled, or it called the stream management
+    /// API for the stream, both of which come by here. That is what an inactivity timeout counts
+    /// from (SSF 1.0, section 8.1.1). It is written a tenth of the timeout after it was written
+    /// last at the earliest, so that a receiver that polls every second does not make the store
+    /// write every second; and not at all for a receiver without a timeout.
+    /// </summary>
+    private async Task SeenAsync(SsfEventStream stream, SsfReceiverRegistration? registration, CancellationToken cancellationToken)
+    {
+        if (InactivityTimeoutOf(registration) is not { } timeout)
+        {
+            return;
+        }
+        DateTimeOffset now = Now;
+        if (now - stream.LastActivityAt >= timeout / 10)
+        {
+            await _streams.TouchAsync(stream.StreamId, now, cancellationToken).ConfigureAwait(false);
+        }
+    }
+
+    /// <summary>
+    /// Pauses, disables or deletes the streams whose receiver was not seen for its inactivity
+    /// timeout, for <see cref="SsfStreamAdministration"/> and the look in the background.
+    /// </summary>
+    internal async Task<IReadOnlyList<SsfEventStream>> ExpireInactiveStreamsAsync(CancellationToken cancellationToken)
+    {
+        // the timeout of each receiver, looked up once: its own, or the transmitter's
+        Dictionary<string, TimeSpan?> timeouts = new(StringComparer.Ordinal);
+        List<SsfEventStream> expired = [];
+        foreach (SsfEventStream listed in await _streams.ListAsync(null, cancellationToken).ConfigureAwait(false))
+        {
+            if (!timeouts.TryGetValue(listed.Receiver, out TimeSpan? known))
+            {
+                known = InactivityTimeoutOf(await _registrations.FindByNameAsync(listed.Receiver, cancellationToken).ConfigureAwait(false));
+                timeouts[listed.Receiver] = known;
+            }
+            if (known is not { } timeout || Now - listed.LastActivityAt < timeout)
+            {
+                continue;
+            }
+            // read again: its receiver may have been seen since the streams were listed
+            SsfEventStream? stream = await _streams.FindAsync(listed.StreamId, cancellationToken).ConfigureAwait(false);
+            if (stream is null || Now - stream.LastActivityAt < timeout)
+            {
+                continue;
+            }
+            string reason = "No activity of the receiver for " + ((long)timeout.TotalSeconds).ToString(System.Globalization.CultureInfo.InvariantCulture) + " seconds";
+            try
+            {
+                switch (Settings.InactivityAction)
+                {
+                    case SsfInactivityAction.Pause:
+                        // a stream its receiver paused or that is disabled stays as it is
+                        if (stream.Status != SsfStreamState.Enabled)
+                        {
+                            continue;
+                        }
+                        await ChangeStatusAsync(stream.StreamId, SsfStreamState.Paused, reason, true, cancellationToken).ConfigureAwait(false);
+                        break;
+                    case SsfInactivityAction.Disable:
+                        if (stream.Status == SsfStreamState.Disabled)
+                        {
+                            continue;
+                        }
+                        await ChangeStatusAsync(stream.StreamId, SsfStreamState.Disabled, reason, true, cancellationToken).ConfigureAwait(false);
+                        break;
+                    default:
+                        await DeleteStreamAsync(stream.Receiver, stream.StreamId, cancellationToken).ConfigureAwait(false);
+                        break;
+                }
+                _logger.LogInformation("Stream {StreamId} of receiver {Receiver}: {Action} after {Timeout} without activity", stream.StreamId, stream.Receiver,
+                    Settings.InactivityAction, timeout);
+                expired.Add(stream);
+            }
+            catch (SsfTransmitterException ex) when (ex.Status == 404)
+            {
+                // another node was faster: the stream is gone
+                _logger.LogDebug("Stream {StreamId} was not expired: {Reason}", stream.StreamId, ex.Message);
+            }
+        }
+        return expired;
+    }
+
+    /// <summary>
+    /// How long the look for inactive streams waits for its next: a tenth of the shortest
+    /// inactivity timeout there is, the transmitter's or one of a registration, a second at least
+    /// and a minute at most, which it also is when there is no timeout yet: a registration may
+    /// get one while the transmitter runs.
+    /// </summary>
+    private async Task<(TimeSpan Interval, bool Any)> InactivityCheckAsync(CancellationToken cancellationToken)
+    {
+        TimeSpan? shortest = Settings.InactivityTimeout;
+        foreach (SsfReceiverRegistration registration in await _registrations.ListAsync(cancellationToken).ConfigureAwait(false))
+        {
+            if (registration.InactivityTimeout is { } own && own != TimeSpan.Zero && (shortest is null || own < shortest))
+            {
+                shortest = own;
+            }
+        }
+        TimeSpan minute = TimeSpan.FromMinutes(1);
+        if (shortest is not { } timeout)
+        {
+            return (minute, false);
+        }
+        TimeSpan tenth = timeout / 10;
+        return ((tenth > minute) ? minute : (tenth < TimeSpan.FromSeconds(1)) ? TimeSpan.FromSeconds(1) : tenth, true);
     }
 
     /// <summary>
@@ -345,6 +467,37 @@ public sealed class SsfTransmitter : IAsyncDisposable
                 }
             }
         }, CancellationToken.None);
+        _inactivityCheck = Task.Run(async () =>
+        {
+            while (!stopping.IsCancellationRequested)
+            {
+                try
+                {
+                    (TimeSpan interval, bool any) = await InactivityCheckAsync(stopping).ConfigureAwait(false);
+                    await Task.Delay(interval, Settings.TimeProvider, stopping).ConfigureAwait(false);
+                    if (any)
+                    {
+                        await ExpireInactiveStreamsAsync(stopping).ConfigureAwait(false);
+                    }
+                }
+                catch (OperationCanceledException)
+                {
+                    return;
+                }
+                catch (Exception ex)
+                {
+                    _logger.LogWarning("Could not look for inactive streams of {Issuer}: {Reason}", Settings.Issuer, ex.Message);
+                    try
+                    {
+                        await Task.Delay(TimeSpan.FromSeconds(1), stopping).ConfigureAwait(false);
+                    }
+                    catch (OperationCanceledException)
+                    {
+                        return;
+                    }
+                }
+            }
+        }, CancellationToken.None);
     }
 
     /// <summary>
@@ -360,6 +513,11 @@ public sealed class SsfTransmitter : IAsyncDisposable
         _delivery = null;
         _stopping!.Cancel();
         await delivery.ConfigureAwait(false);
+        if (_inactivityCheck is { } check)
+        {
+            await check.ConfigureAwait(false);
+            _inactivityCheck = null;
+        }
         _stopping.Dispose();
         _metrics.TransmitterStopped(Settings.Issuer);
         _stopping = null;
@@ -463,6 +621,7 @@ public sealed class SsfTransmitter : IAsyncDisposable
         ArgumentException.ThrowIfNullOrWhiteSpace(receiver);
         SsfReceiverRegistration? registration = await _registrations.FindByNameAsync(receiver, cancellationToken).ConfigureAwait(false);
         SsfStreamRequest request = Check(ParseRequest(body), registration);
+        SsfEventStream created;
         await LockStreamsAsync(cancellationToken).ConfigureAwait(false);
         try
         {
@@ -490,11 +649,42 @@ public sealed class SsfTransmitter : IAsyncDisposable
                 throw;
             }
             _logger.LogInformation("Created stream {StreamId} of {Receiver}, delivered by {Method}", stream.StreamId, receiver, stream.Delivery.Method);
-            return Configuration(stream, registration);
+            created = stream;
         }
         finally
         {
             await UnlockStreamsAsync().ConfigureAwait(false);
+        }
+        if (registration?.VerifyStreamAfterCreation ?? Settings.VerifyStreamAfterCreation)
+        {
+            await VerifyAfterCreationAsync(created, registration).ConfigureAwait(false);
+        }
+        return Configuration(created, registration);
+    }
+
+    /// <summary>
+    /// Sends a verification event to a stream that was just created, without a <c>state</c> as
+    /// nobody asked for it (SSF 1.0, section 8.1.4.1). It is pushed a moment later, when the
+    /// receiver has the answer that tells it the stream. The stream is there whether this works
+    /// or not: a failure is logged and the receiver can ask for a verification itself.
+    /// </summary>
+    private async Task VerifyAfterCreationAsync(SsfEventStream stream, SsfReceiverRegistration? registration)
+    {
+        try
+        {
+            bool regardless = registration?.VerificationRegardlessOfStatus ?? false;
+            if (stream.Status == SsfStreamState.Disabled && !regardless)
+            {
+                return;
+            }
+            // not cancelled with the request: the stream is there, and so is its verification
+            await QueueAsync(stream, registration, SsfStreamEvent.Verification(null), StreamSubject(stream), null, null, regardless, CancellationToken.None,
+                Settings.VerifyStreamAfterCreationDelay).ConfigureAwait(false);
+            _ = Task.Delay(Settings.VerifyStreamAfterCreationDelay, Settings.TimeProvider).ContinueWith(_ => WakeUp(), TaskScheduler.Default);
+        }
+        catch (Exception ex)
+        {
+            _logger.LogWarning("The verification event was not sent to the new stream {StreamId}: {Reason}", stream.StreamId, ex.GetType().Name);
         }
     }
 
@@ -510,7 +700,13 @@ public sealed class SsfTransmitter : IAsyncDisposable
     public async Task<IReadOnlyList<SsfStreamConfiguration>> GetStreamsAsync(string receiver, CancellationToken cancellationToken = default)
     {
         SsfReceiverRegistration? registration = await _registrations.FindByNameAsync(receiver, cancellationToken).ConfigureAwait(false);
-        return (await _streams.ListAsync(receiver, cancellationToken).ConfigureAwait(false)).Select(stream => Configuration(stream, registration)).ToArray();
+        IReadOnlyList<SsfEventStream> streams = await _streams.ListAsync(receiver, cancellationToken).ConfigureAwait(false);
+        foreach (SsfEventStream stream in streams)
+        {
+            // reading all streams of a receiver names each of them
+            await SeenAsync(stream, registration, cancellationToken).ConfigureAwait(false);
+        }
+        return streams.Select(stream => Configuration(stream, registration)).ToArray();
     }
 
     /// <summary>
@@ -761,11 +957,13 @@ public sealed class SsfTransmitter : IAsyncDisposable
         string streamId = StreamId(body);
         string? state = Text(body, "state", required: false);
         SsfEventStream stream = await StreamOfAsync(receiver, streamId, cancellationToken).ConfigureAwait(false);
-        if (stream.Status == SsfStreamState.Disabled)
+        SsfReceiverRegistration? registration = await _registrations.FindByNameAsync(stream.Receiver, cancellationToken).ConfigureAwait(false);
+        // to a disabled stream only if the registration of its receiver says so
+        bool regardless = registration?.VerificationRegardlessOfStatus ?? false;
+        if (stream.Status == SsfStreamState.Disabled && !regardless)
         {
             return;
         }
-        SsfReceiverRegistration? registration = await _registrations.FindByNameAsync(stream.Receiver, cancellationToken).ConfigureAwait(false);
         // of this receiver, if it is registered with one; zero is no limit
         TimeSpan interval = registration?.MinVerificationInterval ?? Settings.MinVerificationInterval;
         DateTimeOffset now = Now;
@@ -779,7 +977,8 @@ public sealed class SsfTransmitter : IAsyncDisposable
             }
             _lastVerification[streamId] = now;
         }
-        await QueueAsync(stream, registration, SsfStreamEvent.Verification(state), StreamSubject(stream), null, null, false, cancellationToken).ConfigureAwait(false);
+        await QueueAsync(stream, registration, SsfStreamEvent.Verification(state), StreamSubject(stream), null, null, regardless, cancellationToken)
+            .ConfigureAwait(false);
         _metrics.VerificationRequested(Settings.Issuer, stream.Receiver);
         WakeUp();
     }
@@ -831,7 +1030,12 @@ public sealed class SsfTransmitter : IAsyncDisposable
     {
         SsfEventStream? stream = await _streams.FindAsync(streamId, cancellationToken).ConfigureAwait(false);
         // a stream of another receiver is none: not even that it exists is told
-        return (stream is not null && stream.Receiver == receiver) ? stream : throw new SsfTransmitterException(404, "There is no such stream");
+        if (stream is null || stream.Receiver != receiver)
+        {
+            throw new SsfTransmitterException(404, "There is no such stream");
+        }
+        await SeenAsync(stream, await _registrations.FindByNameAsync(receiver, cancellationToken).ConfigureAwait(false), cancellationToken).ConfigureAwait(false);
+        return stream;
     }
 
     private static SsfStreamRequest ParseRequest(JsonElement body)
@@ -908,6 +1112,7 @@ public sealed class SsfTransmitter : IAsyncDisposable
             .EventsDelivered(stream.EventsDelivered)
             .Delivery(delivery)
             .MinVerificationInterval(registration?.MinVerificationInterval ?? Settings.MinVerificationInterval)
+            .InactivityTimeout(InactivityTimeoutOf(registration))
             .Build();
     }
 
@@ -1032,7 +1237,7 @@ public sealed class SsfTransmitter : IAsyncDisposable
     /// </summary>
     /// <returns>whether it was queued; not a SET the stream has under its idempotency key</returns>
     private async Task<bool> QueueAsync(SsfEventStream stream, SsfReceiverRegistration? registration, ISsfEvent ssfEvent, SsfSubject subject, string? txn, string? idempotencyKey,
-            bool aboutStream, CancellationToken cancellationToken)
+            bool aboutStream, CancellationToken cancellationToken, TimeSpan delay = default)
     {
         // the same event under the same key is the same SET for a stream, however often it is published
         string jti = (idempotencyKey is null) ? Guid.NewGuid().ToString("N")
@@ -1088,7 +1293,7 @@ public sealed class SsfTransmitter : IAsyncDisposable
         SsfEventToken.Parse(SsfJson.ToElement(claims));
         SsfOutboxStatus status = (!aboutStream && stream.Status == SsfStreamState.Paused) ? SsfOutboxStatus.Held : SsfOutboxStatus.Pending;
         if (!await _outbox.AddAsync(new SsfOutboxEntry(stream.StreamId, jti, _signer.Sign(claims), ssfEvent.EventType, aboutStream, stream.Generation,
-            status, 0, now, null, now, null, stream.Delivery.IsPush), cancellationToken).ConfigureAwait(false))
+            status, 0, now + delay, null, now, null, stream.Delivery.IsPush), cancellationToken).ConfigureAwait(false))
         {
             // another node queued it in between
             _metrics.EventSuppressed(Settings.Issuer, stream.Receiver, SsfSuppressReason.Duplicate);

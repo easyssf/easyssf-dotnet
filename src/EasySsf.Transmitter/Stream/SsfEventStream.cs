@@ -30,6 +30,21 @@ public sealed record SsfEventStream(string StreamId, string Receiver, SsfStreamR
         SsfStreamState Status, string? Reason, long Generation, DateTimeOffset CreatedAt, DateTimeOffset UpdatedAt, string? ClientId = null)
 {
     /// <summary>
+    /// When the receiver of the stream was seen last: it polled, or it called the stream
+    /// management API for the stream. That is the activity an inactivity timeout counts from
+    /// (SSF 1.0, section 8.1.1, <c>inactivity_timeout</c>). When the stream was created for a
+    /// stream whose receiver was not seen since; kept to the second, and written with
+    /// <see cref="ISsfStreamStore.TouchAsync"/>.
+    /// </summary>
+    public DateTimeOffset LastActivityAt
+    {
+        get => _lastActivityAt;
+        init => _lastActivityAt = DateTimeOffset.FromUnixTimeSeconds(value.ToUnixTimeSeconds());
+    }
+
+    private readonly DateTimeOffset _lastActivityAt = DateTimeOffset.FromUnixTimeSeconds(CreatedAt.ToUnixTimeSeconds());
+
+    /// <summary>
     /// How the SETs are delivered: what the receiver asked for, polling if it did not say.
     /// </summary>
     public SsfStreamDelivery Delivery => Request.Delivery ?? SsfStreamDelivery.Poll();
@@ -68,9 +83,27 @@ public interface ISsfStreamStore
     ValueTask<IReadOnlyList<SsfEventStream>> ListAsync(string? receiver = null, CancellationToken cancellationToken = default);
 
     /// <summary>
-    /// Stores a stream, in place of the one with its identifier if there is one.
+    /// Stores a stream, in place of the one with its identifier if there is one. Of a stream that
+    /// is there, <see cref="SsfEventStream.LastActivityAt"/> is not set back by this: a change of a
+    /// stream and its receiver being seen at the same moment must not undo each other.
     /// </summary>
     ValueTask SaveAsync(SsfEventStream stream, CancellationToken cancellationToken = default);
+
+    /// <summary>
+    /// Notes that the receiver of a stream was seen, and nothing else of the stream: a receiver
+    /// that polls is seen often. Nothing for a stream that is not there. This default reads the
+    /// stream and saves it; a store on a database writes the one value.
+    /// </summary>
+    /// <param name="streamId">the identifier of the stream</param>
+    /// <param name="at">when the receiver was seen</param>
+    /// <param name="cancellationToken">cancels the call</param>
+    async ValueTask TouchAsync(string streamId, DateTimeOffset at, CancellationToken cancellationToken = default)
+    {
+        if (await FindAsync(streamId, cancellationToken).ConfigureAwait(false) is { } stream)
+        {
+            await SaveAsync(stream with { LastActivityAt = at }, cancellationToken).ConfigureAwait(false);
+        }
+    }
 
     /// <summary>
     /// Removes a stream and its subjects.
@@ -114,7 +147,22 @@ public sealed class InMemorySsfStreamStore : ISsfStreamStore
         ArgumentNullException.ThrowIfNull(stream);
         lock (_lock)
         {
-            _streams[stream.StreamId] = stream;
+            // seen meanwhile: what was read before does not set it back
+            _streams[stream.StreamId] = (_streams.TryGetValue(stream.StreamId, out SsfEventStream? stored) && stored.LastActivityAt > stream.LastActivityAt)
+                ? stream with { LastActivityAt = stored.LastActivityAt } : stream;
+        }
+        return ValueTask.CompletedTask;
+    }
+
+    /// <inheritdoc/>
+    public ValueTask TouchAsync(string streamId, DateTimeOffset at, CancellationToken cancellationToken = default)
+    {
+        lock (_lock)
+        {
+            if (_streams.TryGetValue(streamId, out SsfEventStream? stream))
+            {
+                _streams[streamId] = stream with { LastActivityAt = at };
+            }
         }
         return ValueTask.CompletedTask;
     }

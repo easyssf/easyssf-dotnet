@@ -390,6 +390,53 @@ public sealed class DbSsfTransmitterStoresTests
     }
 
     /// <summary>
+    /// When the receiver of a stream was seen, what an inactivity timeout counts from: the store
+    /// in memory and the one on a database keep it the same.
+    /// </summary>
+    [Theory]
+    [MemberData(nameof(Databases))]
+    public async Task ReceiverBeingSeenIsNotedAndNotUndoneByAChangeOfTheStream(string kind)
+    {
+        await using TestDatabase database = await OpenAsync(kind);
+        DbSsfStreamStore other = new(database.Db, "https://tx.example/tenants/other");
+        foreach (ISsfStreamStore streams in new ISsfStreamStore[] { new InMemorySsfStreamStore(), new DbSsfStreamStore(database.Db, Issuer) })
+        {
+            DateTimeOffset created = DateTimeOffset.FromUnixTimeSeconds(1_800_000_000);
+            SsfEventStream stream = new("stream-1", "receiver", SsfStreamRequest.Poll([], null), [], SsfStreamState.Enabled, null, 0, created, created);
+            // nothing to note for a stream that is not there
+            await streams.TouchAsync("stream-1", created.AddSeconds(5));
+            Assert.Null(await streams.FindAsync("stream-1"));
+
+            await streams.SaveAsync(stream);
+            await streams.SaveAsync(stream with { StreamId = "stream-2" });
+            // not seen since it was created
+            Assert.Equal(created, (await streams.FindAsync("stream-1"))!.LastActivityAt);
+
+            // kept to the second
+            await streams.TouchAsync("stream-1", created.AddMilliseconds(90_500));
+            // not the one of another transmitter
+            await other.TouchAsync("stream-2", created.AddSeconds(90));
+            Assert.Equal(created.AddSeconds(90), (await streams.FindAsync("stream-1"))!.LastActivityAt);
+            Assert.Equal(created, (await streams.FindAsync("stream-2"))!.LastActivityAt);
+
+            // by whoever read the stream before its receiver was seen: the change is kept, and so is the receiver being seen
+            await streams.SaveAsync(stream with { Status = SsfStreamState.Paused, Reason = "maintenance", UpdatedAt = created.AddSeconds(95) });
+            SsfEventStream read = (await streams.FindAsync("stream-1"))!;
+            Assert.Equal((SsfStreamState.Paused, "maintenance", created.AddSeconds(95), created.AddSeconds(90)),
+                (read.Status, read.Reason, read.UpdatedAt, read.LastActivityAt));
+            Assert.Equal([created.AddSeconds(90), created], (await streams.ListAsync()).Select(one => one.LastActivityAt));
+
+            // a stream that is new is stored with when its receiver was seen
+            await streams.SaveAsync(stream with { StreamId = "stream-3", LastActivityAt = created.AddSeconds(30) });
+            Assert.Equal(created.AddSeconds(30), (await streams.FindAsync("stream-3"))!.LastActivityAt);
+            foreach (string streamId in new[] { "stream-1", "stream-2", "stream-3" })
+            {
+                await streams.DeleteAsync(streamId);
+            }
+        }
+    }
+
+    /// <summary>
     /// The registrations of subjects, asked from the subject: the store in memory and the one on
     /// a database answer the same.
     /// </summary>

@@ -37,7 +37,8 @@ public class SsfTransmitterDbStatements
     /// <summary>
     /// The columns a stream is read from, in the order the stores read them.
     /// </summary>
-    public const string StreamColumns = "STREAM_ID, RECEIVER, STATUS, STATUS_REASON, CONFIGURATION, REQUEST, ATTRIBUTES, CREATED_AT, UPDATED_AT, GENERATION";
+    public const string StreamColumns = "STREAM_ID, RECEIVER, STATUS, STATUS_REASON, CONFIGURATION, REQUEST, ATTRIBUTES, CREATED_AT, UPDATED_AT, GENERATION,"
+        + " LAST_ACTIVITY_AT";
 
     /// <summary>
     /// The kinds of the entries of a transmitter, pushed and polled, as a list for <c>KIND IN</c>.
@@ -55,7 +56,7 @@ public class SsfTransmitterDbStatements
     private static readonly string[] StreamInsertColumns =
     [
         "RECEIVER", "RECEIVER_KEY", "STATUS", "STATUS_REASON", "CONFIGURATION", "REQUEST", "ATTRIBUTES", "CREATED_AT", "UPDATED_AT", "GENERATION",
-        "ISSUER_KEY", "STREAM_ID", "ISSUER",
+        "ISSUER_KEY", "STREAM_ID", "ISSUER", "LAST_ACTIVITY_AT",
     ];
 
     /// <param name="dialect">the SQL that differs between databases, <see cref="SsfDbDialect.Standard"/> if <see langword="null"/></param>
@@ -329,7 +330,8 @@ public class SsfTransmitterDbStatements
         + " WHERE ISSUER_KEY = " + Key + " AND RECEIVER_KEY = " + Key + " ORDER BY CREATED_AT, STREAM_ID";
 
     /// <summary>
-    /// Stores a stream that is there.
+    /// Stores a stream that is there. When its receiver was last seen is not part of it, see
+    /// <see cref="StreamTouch"/>.
     /// <para>
     /// Parameters: RECEIVER, RECEIVER_KEY, STATUS, STATUS_REASON, CONFIGURATION, REQUEST,
     /// ATTRIBUTES, CREATED_AT, UPDATED_AT, GENERATION, ISSUER_KEY, STREAM_ID.
@@ -342,9 +344,16 @@ public class SsfTransmitterDbStatements
     /// <summary>
     /// Stores a stream that is new; does nothing, or is refused by the key, when another node
     /// stored it in between.
-    /// <para>Parameters: those of <see cref="StreamUpdate"/>, then ISSUER.</para>
+    /// <para>Parameters: those of <see cref="StreamUpdate"/>, then ISSUER, LAST_ACTIVITY_AT.</para>
     /// </summary>
     public virtual string StreamInsert => Dialect.InsertIgnoringDuplicates(StreamTable, StreamInsertColumns, ["ISSUER_KEY", "STREAM_ID"]);
+
+    /// <summary>
+    /// Notes when the receiver of a stream was last seen (SSF 1.0, section 8.1.1), and nothing
+    /// else of the stream.
+    /// <para>Parameters: LAST_ACTIVITY_AT, ISSUER_KEY, STREAM_ID.</para>
+    /// </summary>
+    public virtual string StreamTouch => "UPDATE " + StreamTable + " SET LAST_ACTIVITY_AT = ? WHERE ISSUER_KEY = " + Key + " AND STREAM_ID = ?";
 
     /// <summary>
     /// Removes a stream.

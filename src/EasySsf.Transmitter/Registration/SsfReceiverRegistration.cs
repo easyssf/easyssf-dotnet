@@ -132,6 +132,52 @@ public sealed class SsfReceiverRegistration
     }
 
     /// <summary>
+    /// After how long without activity of this receiver its stream is paused, disabled or deleted
+    /// (<c>inactivity_timeout</c>, SSF 1.0, section 8.1.1), in place of what the transmitter says
+    /// for all receivers; <see cref="TimeSpan.Zero"/> for never, <see langword="null"/> if the
+    /// timeout of the transmitter holds. What becomes of the stream then is the transmitter's to
+    /// say for all of them.
+    /// </summary>
+    public TimeSpan? InactivityTimeout
+    {
+        get => _inactivityTimeout;
+        init
+        {
+            if (value is { } timeout && timeout != TimeSpan.Zero)
+            {
+                ArgumentOutOfRangeException.ThrowIfLessThan(timeout, TimeSpan.FromSeconds(1));
+            }
+            _inactivityTimeout = value;
+        }
+    }
+
+    private readonly TimeSpan? _inactivityTimeout;
+
+    /// <summary>
+    /// Whether a stream of this receiver gets a verification event when it was created, without
+    /// the receiver asking for one (SSF 1.0, section 8.1.4.1), in place of what the transmitter
+    /// says for all receivers; <see langword="null"/> if the setting of the transmitter holds.
+    /// </summary>
+    public bool? VerifyStreamAfterCreation { get; init; }
+
+    /// <summary>
+    /// Whether a stream of this receiver gets a verification event whatever its status, paused or
+    /// disabled included. It does not unless this says so: SSF 1.0, section 8.1.2 has a paused or
+    /// disabled stream transmit nothing and exempts no event, which is how the conformance suite
+    /// of the OpenID Foundation reads it. A paused stream keeps the verification event for when it
+    /// is enabled, and a disabled one gets none.
+    /// <para>
+    /// With <see langword="true"/> a receiver that asks whether its stream delivers gets an answer
+    /// for a paused and a disabled stream too, going by section 8.1.4, which lets a transmitter
+    /// send a verification event at any time; Keycloak does so. It is something a transmitter and
+    /// a receiver agree on before the receiver creates its stream, which is why it is said here
+    /// and not for all receivers of a transmitter. <see langword="null"/> for the letter of
+    /// section 8.1.2.
+    /// </para>
+    /// </summary>
+    public bool? VerificationRegardlessOfStatus { get; init; }
+
+    /// <summary>
     /// The status a stream of this receiver has when it was created. A stream is enabled then, so
     /// that it delivers from the start, unless this says otherwise: paused for a receiver whose
     /// stream is looked at before it is delivered to, which keeps what is published meanwhile, or
@@ -211,17 +257,39 @@ public sealed class SsfReceiverRegistration
         {
             json["min_verification_interval"] = (long)interval.TotalSeconds;
         }
+        if (VerifyStreamAfterCreation is { } verify)
+        {
+            json["verify_stream_after_creation"] = verify;
+        }
+        if (InactivityTimeout is { } timeout)
+        {
+            json["inactivity_timeout"] = (long)timeout.TotalSeconds;
+        }
         if (DefaultStreamStatus is { } status)
         {
             json["default_stream_status"] = status.Value();
+        }
+        if (VerificationRegardlessOfStatus is { } regardless)
+        {
+            json["verification_regardless_of_status"] = regardless;
         }
         json["attributes"] = JsonObject.Create(Attributes);
         return json;
     }
 
+    private static bool? Flag(JsonElement json, string name)
+    {
+        return json.Member(name) switch
+        {
+            { ValueKind: JsonValueKind.True } => true,
+            { ValueKind: JsonValueKind.False } => false,
+            _ => null,
+        };
+    }
+
     /// <summary>
     /// A registration from the JSON of <see cref="ToJsonObject"/>. What this library does not have,
-    /// a profile or an inactivity timeout of the Java library for instance, is passed over.
+    /// a profile or the trace propagation of the Java library for instance, is passed over.
     /// </summary>
     /// <exception cref="ArgumentException">if it is no registration: no object, or without a name</exception>
     public static SsfReceiverRegistration Parse(JsonElement json)
@@ -245,7 +313,13 @@ public sealed class SsfReceiverRegistration
             MinVerificationInterval = (json.Member("min_verification_interval") is { ValueKind: JsonValueKind.Number } interval
                     && interval.TryGetInt64(out long seconds) && seconds >= 0)
                 ? TimeSpan.FromSeconds(seconds) : null,
+            VerifyStreamAfterCreation = Flag(json, "verify_stream_after_creation"),
+            // zero is never; a value that is no timeout is none
+            InactivityTimeout = (json.Member("inactivity_timeout") is { ValueKind: JsonValueKind.Number } inactivity
+                    && inactivity.TryGetInt64(out long quiet) && quiet >= 0)
+                ? TimeSpan.FromSeconds(quiet) : null,
             DefaultStreamStatus = SsfStreamStates.From(json.StringMember("default_stream_status")),
+            VerificationRegardlessOfStatus = Flag(json, "verification_regardless_of_status"),
             Attributes = (json.Member("attributes") is { ValueKind: JsonValueKind.Object } attributes) ? attributes : SsfJson.EmptyObject,
         };
     }

@@ -67,6 +67,31 @@ public sealed class SsfTransmitterOptions
     public TimeSpan MinVerificationInterval { get; set; } = TimeSpan.FromSeconds(60);
 
     /// <summary>
+    /// Whether a stream gets a verification event when it was created, without its receiver
+    /// asking for one.
+    /// </summary>
+    public bool VerifyStreamAfterCreation { get; set; }
+
+    /// <summary>
+    /// How long that verification event waits before it is pushed: the receiver first has to read
+    /// the answer that tells it the stream.
+    /// </summary>
+    public TimeSpan VerifyStreamAfterCreationDelay { get; set; } = TimeSpan.FromMilliseconds(1500);
+
+    /// <summary>
+    /// After how long without a poll or a call of the stream management API by its receiver a
+    /// stream is paused, disabled or deleted (<c>inactivity_timeout</c>, SSF 1.0, section 8.1.1);
+    /// not set for never. A second at least.
+    /// </summary>
+    public TimeSpan? InactivityTimeout { get; set; }
+
+    /// <summary>
+    /// What becomes of a stream whose receiver was not seen for <see cref="InactivityTimeout"/>:
+    /// <c>Pause</c>, <c>Disable</c> or <c>Delete</c>.
+    /// </summary>
+    public SsfInactivityAction InactivityAction { get; set; } = SsfInactivityAction.Pause;
+
+    /// <summary>
     /// The <c>http</c> URLs the transmitter pushes to, for development: a URL, a URL with <c>*</c>
     /// at its end, or <c>http://*</c> for any. Everything else is pushed to over <c>https</c> only.
     /// </summary>
@@ -117,6 +142,10 @@ public sealed class SsfTransmitterOptions
             MaxStreamsPerReceiver = MaxStreamsPerReceiver,
             MaxPollEvents = MaxPollEvents,
             MinVerificationInterval = MinVerificationInterval,
+            VerifyStreamAfterCreation = VerifyStreamAfterCreation,
+            VerifyStreamAfterCreationDelay = VerifyStreamAfterCreationDelay,
+            InactivityTimeout = InactivityTimeout,
+            InactivityAction = InactivityAction,
             InsecurePushEndpointPatterns = [.. InsecurePushEndpointUrls],
             Outbox = new SsfOutboxSettings
             {
@@ -277,6 +306,24 @@ public sealed class SsfTransmitterReceiverOptions
     public SsfStreamState? DefaultStreamStatus { get; set; }
 
     /// <summary>
+    /// After how long without activity of this receiver its stream expires, in place of
+    /// <c>InactivityTimeout</c> of the transmitter; zero for never.
+    /// </summary>
+    public TimeSpan? InactivityTimeout { get; set; }
+
+    /// <summary>
+    /// Whether a stream of this receiver gets a verification event when it was created, in place
+    /// of <c>VerifyStreamAfterCreation</c> of the transmitter.
+    /// </summary>
+    public bool? VerifyStreamAfterCreation { get; set; }
+
+    /// <summary>
+    /// Whether a stream of this receiver gets a verification event whatever its status, paused or
+    /// disabled included; it does not by default (SSF 1.0, section 8.1.2).
+    /// </summary>
+    public bool? VerificationRegardlessOfStatus { get; set; }
+
+    /// <summary>
     /// What the transmitter knows of the receiver, as it is registered when the application
     /// starts.
     /// </summary>
@@ -295,6 +342,9 @@ public sealed class SsfTransmitterReceiverOptions
             PushEndpointPatterns = PushEndpointPatterns,
             MinVerificationInterval = MinVerificationInterval,
             DefaultStreamStatus = DefaultStreamStatus,
+            InactivityTimeout = InactivityTimeout,
+            VerifyStreamAfterCreation = VerifyStreamAfterCreation,
+            VerificationRegardlessOfStatus = VerificationRegardlessOfStatus,
         };
     }
 }

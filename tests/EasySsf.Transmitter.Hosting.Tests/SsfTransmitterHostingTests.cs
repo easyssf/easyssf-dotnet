@@ -57,6 +57,10 @@ public sealed class SsfTransmitterHostingTests
             (("EasySsf:Transmitter:Issuer", "http://tx.example"), "EasySsf:Transmitter:Issuer"),
             (("EasySsf:Transmitter:DefaultSubjects", "SOME"), "EasySsf:Transmitter:DefaultSubjects"),
             (("EasySsf:Transmitter:Receivers:receiver:MinVerificationInterval", "-00:00:05"), "EasySsf:Transmitter:Receivers:receiver"),
+            (("EasySsf:Transmitter:InactivityTimeout", "00:00:00"), "EasySsf:Transmitter:InactivityTimeout"),
+            (("EasySsf:Transmitter:InactivityTimeout", "00:00:00.500"), "EasySsf:Transmitter:InactivityTimeout"),
+            (("EasySsf:Transmitter:VerifyStreamAfterCreationDelay", "-00:00:01"), "EasySsf:Transmitter:VerifyStreamAfterCreationDelay"),
+            (("EasySsf:Transmitter:Receivers:receiver:InactivityTimeout", "00:00:00.500"), "EasySsf:Transmitter:Receivers:receiver:InactivityTimeout"),
         })
         {
             using IHost host = Host(null, setting);
@@ -125,6 +129,31 @@ public sealed class SsfTransmitterHostingTests
         // zero: for as long as it takes
         using IHost patient = Host(null, ("EasySsf:Transmitter:Outbox:PendingMaxAge", "00:00:00"));
         Assert.Null(patient.Services.GetRequiredService<SsfTransmitter>().Settings.Outbox.PendingMaxAge);
+    }
+
+    [Fact]
+    public async Task StreamsExpireAndAreVerifiedAsTheConfigurationSays()
+    {
+        using IHost defaults = Host();
+        SsfTransmitterSettings settings = defaults.Services.GetRequiredService<SsfTransmitter>().Settings;
+        Assert.Null(settings.InactivityTimeout);
+        Assert.Equal(SsfInactivityAction.Pause, settings.InactivityAction);
+        Assert.False(settings.VerifyStreamAfterCreation);
+        Assert.Equal(TimeSpan.FromMilliseconds(1500), settings.VerifyStreamAfterCreationDelay);
+
+        using IHost host = Host(null, ("EasySsf:Transmitter:InactivityTimeout", "1.00:00:00"), ("EasySsf:Transmitter:InactivityAction", "Delete"),
+            ("EasySsf:Transmitter:VerifyStreamAfterCreation", "true"), ("EasySsf:Transmitter:VerifyStreamAfterCreationDelay", "00:00:00"),
+            ("EasySsf:Transmitter:Receivers:receiver:InactivityTimeout", "00:00:00"),
+            ("EasySsf:Transmitter:Receivers:receiver:VerifyStreamAfterCreation", "false"),
+            ("EasySsf:Transmitter:Receivers:receiver:VerificationRegardlessOfStatus", "true"));
+        SsfTransmitter transmitter = host.Services.GetRequiredService<SsfTransmitter>();
+        Assert.Equal((TimeSpan.FromDays(1), SsfInactivityAction.Delete, true, TimeSpan.Zero), (transmitter.Settings.InactivityTimeout,
+            transmitter.Settings.InactivityAction, transmitter.Settings.VerifyStreamAfterCreation, transmitter.Settings.VerifyStreamAfterCreationDelay));
+        await host.StartAsync();
+        // the receiver of the configuration is registered with what it says of it: zero is never
+        EasySsf.Transmitter.Registration.SsfReceiverRegistration registration = (await transmitter.Registrations.FindByNameAsync("receiver"))!;
+        Assert.Equal((TimeSpan.Zero, false, true), (registration.InactivityTimeout, registration.VerifyStreamAfterCreation, registration.VerificationRegardlessOfStatus));
+        await host.StopAsync();
     }
 
     // ---- a worker

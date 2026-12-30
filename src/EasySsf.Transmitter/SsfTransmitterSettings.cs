@@ -140,6 +140,56 @@ public sealed class SsfTransmitterSettings
     public TimeSpan StreamLockLease { get; init; } = TimeSpan.FromSeconds(30);
 
     /// <summary>
+    /// Whether a stream gets a verification event when it was created, without its receiver
+    /// asking for one (SSF 1.0, section 8.1.4.1): a receiver that only waits for it learns that
+    /// its stream delivers. Off by default; the registration of a receiver may say otherwise.
+    /// </summary>
+    public bool VerifyStreamAfterCreation { get; init; }
+
+    /// <summary>
+    /// How long that verification event waits before it is pushed, a second and a half by default:
+    /// the receiver first has to read the answer that tells it the stream. Not negative.
+    /// </summary>
+    public TimeSpan VerifyStreamAfterCreationDelay
+    {
+        get => _verifyStreamAfterCreationDelay;
+        init
+        {
+            ArgumentOutOfRangeException.ThrowIfLessThan(value, TimeSpan.Zero);
+            _verifyStreamAfterCreationDelay = value;
+        }
+    }
+
+    private readonly TimeSpan _verifyStreamAfterCreationDelay = TimeSpan.FromMilliseconds(1500);
+
+    /// <summary>
+    /// After how long without activity of its receiver a stream is paused, disabled or deleted
+    /// (<c>inactivity_timeout</c>, SSF 1.0, section 8.1.1), <see langword="null"/>, the default,
+    /// for never. Activity is a poll of the stream and any call of the stream management API that
+    /// names it. A second at least; the registration of a receiver may have a timeout of its own.
+    /// </summary>
+    public TimeSpan? InactivityTimeout
+    {
+        get => _inactivityTimeout;
+        init
+        {
+            if (value is { } timeout)
+            {
+                ArgumentOutOfRangeException.ThrowIfLessThan(timeout, TimeSpan.FromSeconds(1));
+            }
+            _inactivityTimeout = value;
+        }
+    }
+
+    private readonly TimeSpan? _inactivityTimeout;
+
+    /// <summary>
+    /// What becomes of a stream whose receiver was not seen for the <see cref="InactivityTimeout"/>:
+    /// it is paused by default.
+    /// </summary>
+    public SsfInactivityAction InactivityAction { get; init; } = SsfInactivityAction.Pause;
+
+    /// <summary>
     /// How the outbox delivers.
     /// </summary>
     public SsfOutboxSettings Outbox { get; init; } = new();
@@ -164,6 +214,31 @@ public sealed class SsfTransmitterSettings
         }
         return endpoint.Scheme == Uri.UriSchemeHttps || (endpoint.Scheme == Uri.UriSchemeHttp && SsfUrlPatterns.Matches(InsecurePushEndpointPatterns, endpoint));
     }
+}
+
+/// <summary>
+/// What a transmitter does with a stream whose receiver went quiet. The specification leaves the
+/// choice to the transmitter (SSF 1.0, section 8.1.1).
+/// </summary>
+public enum SsfInactivityAction
+{
+    /// <summary>
+    /// The stream is paused: its events are kept, and delivered when the receiver enables it
+    /// again. The receiver is told with a stream updated event.
+    /// </summary>
+    Pause,
+
+    /// <summary>
+    /// The stream is disabled: what waits is dropped and nothing is kept for it. The receiver is
+    /// told with a stream updated event.
+    /// </summary>
+    Disable,
+
+    /// <summary>
+    /// The stream is deleted with what waits for it. The receiver is not told: it has no stream
+    /// to be told on.
+    /// </summary>
+    Delete,
 }
 
 /// <summary>

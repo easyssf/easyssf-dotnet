@@ -80,10 +80,25 @@ public sealed class SsfStreamAdministration
     }
 
     /// <summary>
+    /// Looks for the streams whose receiver was not seen for its inactivity timeout
+    /// (<see cref="SsfTransmitterSettings.InactivityTimeout"/>, or the one of its registration) and
+    /// pauses, disables or deletes them as <see cref="SsfTransmitterSettings.InactivityAction"/>
+    /// says; a stream that is paused or disabled is told so with a stream updated event. A
+    /// transmitter that was started does this in the background; this is for an application that
+    /// decides itself when to look.
+    /// </summary>
+    /// <returns>the streams that expired, as they were before</returns>
+    public Task<IReadOnlyList<SsfEventStream>> ExpireInactiveStreamsAsync(CancellationToken cancellationToken = default)
+    {
+        return _transmitter.ExpireInactiveStreamsAsync(cancellationToken);
+    }
+
+    /// <summary>
     /// Sends a verification event to a stream that its receiver did not ask for, to see that the
     /// stream delivers (SSF 1.0, section 8.1.4.1: a transmitter may send one at any time). It has
     /// no <c>state</c>, and is not held against how often the receiver may ask for one. A disabled
-    /// stream gets none.
+    /// stream gets none, unless its receiver is registered with
+    /// <c>VerificationRegardlessOfStatus</c>.
     /// </summary>
     /// <returns>whether an event was queued</returns>
     /// <exception cref="SsfTransmitterException">404 if there is no such stream</exception>
