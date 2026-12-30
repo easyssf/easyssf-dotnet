@@ -268,7 +268,11 @@ prereleases follow the Java development line (`0.7.0-alpha.N` alongside `0.7.0-S
   when a receiver was seen is kept in `LAST_ACTIVITY_AT`, written a tenth of the timeout apart at
   most. `VerifyStreamAfterCreation` sends a new stream a verification event nobody asked for, a
   moment after its creation, and a receiver registered with `VerificationRegardlessOfStatus` gets
-  its verification events for a paused or disabled stream as well. The
+  its verification events for a paused or disabled stream as well. An event is traced from its
+  publication to its pushes with the activities of `System.Diagnostics` on the source
+  `EasySsf.Transmitter` (`easyssf.transmitter.publish`, `.enqueue`, `.deliver`, `.send`), the
+  trace context kept with the SET in the outbox; a push carries nothing of a trace unless its
+  receiver is registered with `TracePropagation`. The
   `Authorization` header a receiver wants on its pushes is kept by an `ISsfSecretStore`, as in the
   Java library: with the stream in clear text by default, and encrypted with ASP.NET Core Data
   Protection with `AddSsfTransmitterSecretProtection()`.

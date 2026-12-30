@@ -324,6 +324,13 @@ public sealed class SsfTransmitterReceiverOptions
     public bool? VerificationRegardlessOfStatus { get; set; }
 
     /// <summary>
+    /// Whether the pushes to this receiver carry the trace context of the transmitter
+    /// (<c>traceparent</c>), so that the receiver continues the trace of an event. Not by default:
+    /// it tells the receiver the trace identifiers of the transmitter.
+    /// </summary>
+    public bool? TracePropagation { get; set; }
+
+    /// <summary>
     /// What the transmitter knows of the receiver, as it is registered when the application
     /// starts.
     /// </summary>
@@ -345,6 +352,7 @@ public sealed class SsfTransmitterReceiverOptions
             InactivityTimeout = InactivityTimeout,
             VerifyStreamAfterCreation = VerifyStreamAfterCreation,
             VerificationRegardlessOfStatus = VerificationRegardlessOfStatus,
+            TracePropagation = TracePropagation,
         };
     }
 }

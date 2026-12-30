@@ -1,3 +1,4 @@
+using System.Diagnostics;
 using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
@@ -1178,6 +1179,52 @@ public sealed class SsfTransmitter : IAsyncDisposable
         {
             throw new ArgumentException("An event needs a subject", nameof(subject));
         }
+        using Activity? publishing = Tag(SsfTransmitterTracing.Source.StartActivity(SsfTransmitterTracing.Publish), ssfEvent.EventType, null, null);
+        try
+        {
+            return await PublishToStreamsAsync(ssfEvent, subject, publication, cancellationToken).ConfigureAwait(false);
+        }
+        catch (Exception ex) when (Failed(publishing, ex))
+        {
+            throw;
+        }
+    }
+
+    /// <summary>
+    /// Tags an activity with what it is about, the way the Java library names it.
+    /// </summary>
+    private Activity? Tag(Activity? activity, string eventType, SsfEventStream? stream, string? jti)
+    {
+        if (activity is null)
+        {
+            return null;
+        }
+        activity.SetTag("event", SsfEventTypes.AliasOf(eventType));
+        activity.SetTag("issuer", Settings.Issuer);
+        if (stream is not null)
+        {
+            activity.SetTag("receiver", stream.Receiver);
+            activity.SetTag("stream", stream.StreamId);
+        }
+        if (jti is not null)
+        {
+            activity.SetTag("jti", jti);
+        }
+        return activity;
+    }
+
+    /// <summary>
+    /// Marks an activity as failed, with the kind of the error and not its message, which may
+    /// say more than a trace is to keep. Never handles the exception.
+    /// </summary>
+    private static bool Failed(Activity? activity, Exception ex)
+    {
+        activity?.SetStatus(ActivityStatusCode.Error, ex.GetType().Name);
+        return false;
+    }
+
+    private async Task<int> PublishToStreamsAsync(ISsfEvent ssfEvent, SsfSubject subject, SsfPublication? publication, CancellationToken cancellationToken)
+    {
         // the events of one occurrence have one txn (RFC 8417, section 2.2)
         string txn = publication?.Txn ?? Guid.NewGuid().ToString("N");
         List<string> queued = [];
@@ -1242,11 +1289,36 @@ public sealed class SsfTransmitter : IAsyncDisposable
         // the same event under the same key is the same SET for a stream, however often it is published
         string jti = (idempotencyKey is null) ? Guid.NewGuid().ToString("N")
             : Convert.ToHexStringLower(SHA256.HashData(Encoding.UTF8.GetBytes(stream.StreamId + "\n" + ssfEvent.EventType + "\n" + idempotencyKey)));
+        // what a push of the SET is linked to this moment by, see SsfTransmitterTracing
+        using Activity? queueing = Tag(SsfTransmitterTracing.Source.StartActivity(SsfTransmitterTracing.Enqueue, ActivityKind.Producer), ssfEvent.EventType, stream, jti);
+        try
+        {
+            string outcome = await QueueAsync(stream, registration, ssfEvent, subject, txn, idempotencyKey, aboutStream, jti, SsfTraceContext.Of(queueing), delay,
+                cancellationToken).ConfigureAwait(false);
+            queueing?.SetTag("outcome", outcome);
+            return outcome == Queued;
+        }
+        catch (Exception ex) when (Failed(queueing, ex))
+        {
+            throw;
+        }
+    }
+
+    private const string Queued = "queued";
+
+    private const string Duplicate = "duplicate";
+
+    private const string Suppressed = "suppressed";
+
+    /// <returns><see cref="Queued"/>, <see cref="Duplicate"/> or <see cref="Suppressed"/></returns>
+    private async Task<string> QueueAsync(SsfEventStream stream, SsfReceiverRegistration? registration, ISsfEvent ssfEvent, SsfSubject subject, string? txn, string? idempotencyKey,
+            bool aboutStream, string jti, SsfTraceContext? trace, TimeSpan delay, CancellationToken cancellationToken)
+    {
         if (idempotencyKey is not null && await _outbox.ContainsAsync(stream.StreamId, jti, cancellationToken).ConfigureAwait(false))
         {
             // not signed again
             _metrics.EventSuppressed(Settings.Issuer, stream.Receiver, SsfSuppressReason.Duplicate);
-            return false;
+            return Duplicate;
         }
         DateTimeOffset now = Now;
         JsonObject claims = new()
@@ -1277,13 +1349,13 @@ public sealed class SsfTransmitter : IAsyncDisposable
             {
                 // the receiver is not to hear about this subject
                 _metrics.EventSuppressed(Settings.Issuer, stream.Receiver, SsfSuppressReason.Subject);
-                return false;
+                return Suppressed;
             }
             payload = _eventMapper.ToReceiver(context, payload);
             if (payload is null)
             {
                 _metrics.EventSuppressed(Settings.Issuer, stream.Receiver, SsfSuppressReason.Subject);
-                return false;
+                return Suppressed;
             }
         }
         subjectId ??= [];
@@ -1293,14 +1365,14 @@ public sealed class SsfTransmitter : IAsyncDisposable
         SsfEventToken.Parse(SsfJson.ToElement(claims));
         SsfOutboxStatus status = (!aboutStream && stream.Status == SsfStreamState.Paused) ? SsfOutboxStatus.Held : SsfOutboxStatus.Pending;
         if (!await _outbox.AddAsync(new SsfOutboxEntry(stream.StreamId, jti, _signer.Sign(claims), ssfEvent.EventType, aboutStream, stream.Generation,
-            status, 0, now + delay, null, now, null, stream.Delivery.IsPush), cancellationToken).ConfigureAwait(false))
+            status, 0, now + delay, null, now, null, stream.Delivery.IsPush, trace), cancellationToken).ConfigureAwait(false))
         {
             // another node queued it in between
             _metrics.EventSuppressed(Settings.Issuer, stream.Receiver, SsfSuppressReason.Duplicate);
-            return false;
+            return Duplicate;
         }
         _metrics.EventQueued(Settings.Issuer, stream.Receiver, stream.Delivery.IsPush, ssfEvent.EventType);
-        return true;
+        return Queued;
     }
 
     /// <summary>
@@ -1510,6 +1582,11 @@ public sealed class SsfTransmitter : IAsyncDisposable
             await _outbox.UpdateAsync(entry, cancellationToken).ConfigureAwait(false);
             return Delivery.Settled;
         }
+        // with the queueing of the SET as its parent, whichever node queued it and however long ago
+        ActivityContext queuedIn = default;
+        _ = entry.Trace?.TryParse(out queuedIn);
+        using Activity? delivering = Tag(SsfTransmitterTracing.Source.StartActivity(SsfTransmitterTracing.Deliver, ActivityKind.Consumer, queuedIn),
+            entry.EventType, stream, entry.Jti);
         SsfPushResult result;
         long started = Settings.TimeProvider.GetTimestamp();
         // asked again before every push: the setting, or the stream, may have changed
@@ -1537,7 +1614,7 @@ public sealed class SsfTransmitter : IAsyncDisposable
             }
             // a push whose header cannot be had is tried again, and never sent without it
             result = resolved
-                ? await _pusher.PushAsync(stream.Delivery.EndpointUrl!, header, entry.Set, cancellationToken).ConfigureAwait(false)
+                ? await SendAsync(_pusher, stream, header, entry, cancellationToken).ConfigureAwait(false)
                 : new SsfPushResult(SsfPushOutcome.Failed, "The Authorization header of the stream could not be had from where it is kept", null);
         }
         TimeSpan took = Settings.TimeProvider.GetElapsedTime(started);
@@ -1580,8 +1657,50 @@ public sealed class SsfTransmitter : IAsyncDisposable
             settled = entry with { Attempts = attempts, LastError = result.Error, NextAttemptAt = now + wait };
             _metrics.Pushed(Settings.Issuer, stream.Receiver, SsfPushMetricOutcome.Retry, took);
         }
+        delivering?.SetTag("outcome", (settled.Status == SsfOutboxStatus.Delivered) ? "delivered"
+            : (result.Outcome == SsfPushOutcome.Rejected) ? "refused" : (settled.Status == SsfOutboxStatus.Dead) ? "dead" : "retry");
+        if (settled.Status != SsfOutboxStatus.Delivered)
+        {
+            // why is with the entry in the outbox, and not for a trace to keep
+            delivering?.SetStatus(ActivityStatusCode.Error);
+        }
         await _outbox.UpdateAsync(settled, cancellationToken).ConfigureAwait(false);
         return outcome;
+    }
+
+    /// <summary>
+    /// Sends one push. A receiver is told nothing of a trace unless its registration says so
+    /// (<see cref="SsfReceiverRegistration.TracePropagation"/>): an <see cref="HttpClient"/> puts
+    /// the context of the current activity on every request, <c>traceparent</c>, so the pusher is
+    /// called without a current activity for every other receiver, whatever is traced. For one
+    /// that continues the trace it is called inside an activity of kind client.
+    /// </summary>
+    private async Task<SsfPushResult> SendAsync(ISsfSetPusher pusher, SsfEventStream stream, string? header, SsfOutboxEntry entry, CancellationToken cancellationToken)
+    {
+        bool propagated = (await _registrations.FindByNameAsync(stream.Receiver, cancellationToken).ConfigureAwait(false))?.TracePropagation ?? false;
+        Activity? current = Activity.Current;
+        Activity? sending = null;
+        if (propagated)
+        {
+            sending = Tag(SsfTransmitterTracing.Source.StartActivity(SsfTransmitterTracing.Send, ActivityKind.Client), entry.EventType, stream, entry.Jti);
+        }
+        else
+        {
+            Activity.Current = null;
+        }
+        try
+        {
+            return await pusher.PushAsync(stream.Delivery.EndpointUrl!, header, entry.Set, cancellationToken).ConfigureAwait(false);
+        }
+        catch (Exception ex) when (Failed(sending, ex))
+        {
+            throw;
+        }
+        finally
+        {
+            sending?.Dispose();
+            Activity.Current = current;
+        }
     }
 
     /// <summary>

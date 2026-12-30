@@ -28,7 +28,8 @@ What it does:
 - takes events of any type the transmitter supports from the application:
   `PublishAsync(ISsfEvent, SsfSubject)`;
 - keeps its streams, their subjects, its receivers and its outbox in a database, records metrics,
-  says whether it is healthy, and shows whoever operates it its streams and its outbox.
+  traces an event from its publication to its push, says whether it is healthy, and shows whoever
+  operates it its streams and its outbox.
 
 ## Using it
 
@@ -137,6 +138,7 @@ await transmitter.PublishAsync(SsfCaepEvent.Of("CaepSessionRevoked", null)!, Ssf
 | `Receivers:<name>:DefaultStreamStatus` | `Enabled` | The status of a stream of the receiver when it was created: `Enabled`, `Paused` or `Disabled`. |
 | `Receivers:<name>:InactivityTimeout` | | In place of `InactivityTimeout` for this receiver; zero for a stream that does not expire. |
 | `Receivers:<name>:VerifyStreamAfterCreation` | | In place of `VerifyStreamAfterCreation` for this receiver. |
+| `Receivers:<name>:TracePropagation` | `false` | Whether the pushes to the receiver carry the trace context of the transmitter (`traceparent`), see [Tracing](#tracing). |
 | `Receivers:<name>:VerificationRegardlessOfStatus` | `false` | Whether a stream of the receiver gets a verification event while it is paused or disabled as well, see [Stream status](#stream-status). |
 | `OAuth2:Issuer` | | The authorization server whose access tokens receivers call with. |
 | `OAuth2:Audience` | the issuer of the transmitter | What tokens for this transmitter are issued for (`aud`). |
@@ -227,6 +229,7 @@ change it, and sees it only in what its stream configuration says the stream can
 | `InactivityTimeout` | has its stream expire after this long without activity, in place of what the transmitter says; zero for never |
 | `VerifyStreamAfterCreation` | gets a verification event for a stream it just created, or gets none, in place of what the transmitter says |
 | `VerificationRegardlessOfStatus` | gets a verification event for a paused and a disabled stream too, see [Stream status](#stream-status) |
+| `TracePropagation` | gets the trace context of the transmitter with its pushes and can continue the trace of an event; not by default, as it tells the receiver the trace identifiers of the transmitter, see [Tracing](#tracing) |
 | `ClientId` | is known by the access tokens of this client, see `SsfAccessTokenOptions.Registrations` |
 | `Description`, `Attributes` | for whoever operates the transmitter; the transmitter does not look at them |
 
@@ -462,6 +465,47 @@ The check names the issuer and the kind of the failure; what a database said goe
 many SETs wait or were given up is not health, as an instance that is restarted for it delivers
 them no better: that is what `outbox.entries` and `dead.letters` are for.
 
+## Tracing
+
+An event leaves the task that publishes it: its SETs wait in the outbox and are pushed later,
+perhaps by another node. The transmitter traces it all the same, with the activities of
+`System.Diagnostics` on the source `EasySsf.Transmitter` (`SsfTransmitterTracing.ActivitySourceName`)
+and no package of a tracer:
+
+| Activity | When | |
+|---|---|---|
+| `easyssf.transmitter.publish` | around `PublishAsync`: finding the streams, signing and queueing | |
+| `easyssf.transmitter.enqueue` | around the queueing of each SET, in the task that publishes | of kind producer; its `outcome` is `queued`, `duplicate` for a SET the stream had already, or `suppressed` for one its receiver is not to get |
+| `easyssf.transmitter.deliver` | around each push, in the task that pushes | of kind consumer, with the `enqueue` of the SET as its parent; its `outcome` is `delivered`, `retry`, `refused` or `dead` |
+| `easyssf.transmitter.send` | around the request of a push that carries the trace context | of kind client, see below |
+
+They have the names of the observations of the Java library and its tags: `event` (the alias of
+the event type), `issuer`, and, but for `publish`, `receiver`, `stream` and `jti`. A push that
+failed has the status `Error` and no description: why is in the outbox, and what a receiver
+answered is not for a trace to keep.
+
+The transmitter keeps the context of `enqueue` with the SET, as W3C Trace Context writes it
+(`{"trace":{"traceparent":"..."}}` in `EASYSSF_OUTBOX.METADATA`, where the Java library keeps it),
+so a push that is tried again an hour later on another node belongs to the trace of its
+publication. Nothing is traced, and nothing kept with a SET, unless something listens to the
+source, as OpenTelemetry does:
+
+```csharp
+builder.Services.AddOpenTelemetry().WithTracing(tracing => tracing.AddSource(SsfTransmitterTracing.ActivitySourceName));
+```
+
+**A receiver is told nothing of a trace unless its registration says `TracePropagation`.** An
+`HttpClient` puts the context of the current activity on every request (`traceparent`), which
+would tell every receiver the trace identifiers of the transmitter, and of the application if the
+push happens inside an activity of its own. So the pusher is called without a current activity,
+whatever is traced. For a receiver that is registered with `TracePropagation`, one of the same
+organisation, it is called inside `easyssf.transmitter.send`, the request carries `traceparent`
+and `tracestate`, and what the receiver does with the SET shows in the trace of its publication.
+A pusher of the application finds that activity as `Activity.Current`.
+
+Not traced: a poll request, the requests of stream management, and a SET that is fetched by poll
+after it was queued.
+
 ## Operating the outbox
 
 `transmitter.OutboxAdministration` is the outbox as whoever operates the transmitter sees it: how
@@ -636,8 +680,7 @@ Compared with the transmitter of easyssf for Java, this version leaves out:
 
 - several transmitters behind one set of endpoints, added and removed while the application runs
   (`SsfTransmitters` there): an application has one transmitter;
-- of a registration: the profile of a receiver, and with it the legacy SSE profile, and the
-  propagation of a trace;
+- of a registration: the profile of a receiver, and with it the legacy SSE profile;
 - an authorizer of its own for what whoever operates a transmitter does: who may operate the
   outbox is the authorization of ASP.NET Core here, and who may operate the streams is for what
   calls `StreamAdministration` to decide;
@@ -648,7 +691,9 @@ Compared with the transmitter of easyssf for Java, this version leaves out:
 - parts an application replaces there: the delivery of SETs as a whole, the poll service (long
   polling), how a push is authorized beyond the header the receiver names, a filter for the events
   of a stream, the paths of the endpoints, the threads;
-- rotation of the signing key beyond `SsfSetSigner.Retiring`, and tracing;
+- rotation of the signing key beyond `SsfSetSigner.Retiring`, and an interface for a tracer of
+  its own (`SsfTransmitterObservations` there): the activities of .NET are what a tracer listens
+  to here;
 - Oracle Database and SQL Server: the scripts and the dialect are there, the stores were not run
   on either.
 

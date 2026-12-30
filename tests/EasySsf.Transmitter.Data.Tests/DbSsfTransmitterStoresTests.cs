@@ -9,6 +9,7 @@ using EasySsf.Core.Support;
 using EasySsf.Receiver.Data;
 using EasySsf.Receiver.Data.Tests;
 using EasySsf.Transmitter.Delivery;
+using EasySsf.Transmitter.Metrics;
 using EasySsf.Transmitter.Outbox;
 using EasySsf.Transmitter.Registration;
 using EasySsf.Transmitter.Set;
@@ -143,6 +144,38 @@ public sealed class DbSsfTransmitterStoresTests
         Assert.Empty(await other.WaitingAsync("stream-2", int.MaxValue));
         await other.DiscardAsync("stream-1", true);
         Assert.Equal(3, (await outbox.ListAsync()).Count);
+    }
+
+    /// <summary>
+    /// What links the push of a SET to its publication waits with the SET, in memory and in the
+    /// database, where it is kept as the Java library keeps it.
+    /// </summary>
+    [Theory]
+    [MemberData(nameof(Databases))]
+    public async Task TraceOfASetIsKeptWithItUntilItIsPushed(string kind)
+    {
+        await using TestDatabase database = await OpenAsync(kind);
+        SsfTraceContext trace = new("00-0af7651916cd43dd8448eb211c80319c-b7ad6b7169203331-01", "vendor=value");
+        foreach (ISsfOutboxStore outbox in new ISsfOutboxStore[] { new InMemorySsfOutboxStore(), new DbSsfOutboxStore(database.Db, Issuer) })
+        {
+            Assert.True(await outbox.AddAsync(Entry("stream-1", "untraced")));
+            Assert.True(await outbox.AddAsync(Entry("stream-1", "traced") with { Trace = trace }));
+            Assert.True(await outbox.AddAsync(Entry("stream-1", "without-state") with { Trace = trace with { TraceState = null } }));
+            Assert.Equal([null, trace, trace with { TraceState = null }], (await outbox.WaitingAsync("stream-1", int.MaxValue)).Select(entry => entry.Trace));
+            // still there after an attempt that failed, for the next
+            SsfOutboxEntry tried = (await outbox.FindAsync("stream-1", "traced"))!;
+            await outbox.UpdateAsync(tried with { Attempts = 1, LastError = "The receiver answered with status 503" });
+            Assert.Equal((1, trace), ((await outbox.FindAsync("stream-1", "traced"))!.Attempts, (await outbox.FindAsync("stream-1", "traced"))!.Trace));
+            Assert.True(trace.TryParse(out System.Diagnostics.ActivityContext context));
+            Assert.Equal(("0af7651916cd43dd8448eb211c80319c", "b7ad6b7169203331", true), (context.TraceId.ToString(), context.SpanId.ToString(), context.IsRemote));
+        }
+        // a tracer of the Java library may have kept other headers, and what is no trace context is none
+        await database.ExecuteAsync("UPDATE EASYSSF_OUTBOX SET METADATA = '{\"generation\":0,\"trace\":{\"b3\":\"1-2-3\"}}' WHERE CORRELATION_ID = 'untraced'");
+        await database.ExecuteAsync("UPDATE EASYSSF_OUTBOX SET METADATA = '{\"generation\":0,\"trace\":{\"traceparent\":\"nonsense\"}}'"
+            + " WHERE CORRELATION_ID = 'without-state'");
+        DbSsfOutboxStore stored = new(database.Db, Issuer);
+        Assert.Null((await stored.FindAsync("stream-1", "untraced"))!.Trace);
+        Assert.False((await stored.FindAsync("stream-1", "without-state"))!.Trace!.TryParse(out _));
     }
 
     [Theory]

@@ -33,7 +33,7 @@ order:
 | `src/EasySsf.Receiver.Hosting` | Options bound from `EasySsf:Receiver`, `AddSsfReceiver()`, `SsfTransmitterFactory`, options validation, the hosted service and the health check | Receiver, `Microsoft.Extensions.Hosting.Abstractions`, `.Http`, `.Options.ConfigurationExtensions`, `.Diagnostics.HealthChecks` |
 | `src/EasySsf.Receiver.AspNetCore` | `MapSsfPush()`, the push endpoints, shared and per transmitter; `AddSsfTokenRevocation()` and `AddSsfSessionRevocation()`, the JwtBearer and cookie hooks | Hosting, `Microsoft.AspNetCore.App`, `Microsoft.AspNetCore.Authentication.JwtBearer` |
 | `src/EasySsf.Receiver.Data` | The database stores (processed SETs, revocations, poll acknowledgements) in plain SQL over `ISsfDbOperations`, `DbSsfSchema` with the SQL and the numbered migrations, `AddDatabaseStores()`, the cleanup hosted service | Hosting, `System.Data.Common` |
-| `src/EasySsf.Transmitter` | EXPERIMENTAL, a proof of concept as in the Java repository, `IsPackable=false`: a minimal transmitter in memory (metadata, stream management, fixed token and RFC 9068 access tokens, signing, outbox with push and poll, stream generations, subject registrations asked from the subject, receiver registrations, secret store, metrics, outbox and stream administration, inactivity timeouts), its own `README.md` says what it does and does not; neither the receiver nor the core may depend on it | Core, `Microsoft.Extensions.Logging.Abstractions` |
+| `src/EasySsf.Transmitter` | EXPERIMENTAL, a proof of concept as in the Java repository, `IsPackable=false`: a minimal transmitter in memory (metadata, stream management, fixed token and RFC 9068 access tokens, signing, outbox with push and poll, stream generations, subject registrations asked from the subject, receiver registrations, secret store, metrics, tracing, outbox and stream administration, inactivity timeouts), its own `README.md` says what it does and does not; neither the receiver nor the core may depend on it | Core, `Microsoft.Extensions.Logging.Abstractions` |
 | `src/EasySsf.Transmitter.Hosting` | EXPERIMENTAL, `IsPackable=false`: options bound from `EasySsf:Transmitter`, `AddSsfTransmitter()`, options validation, the hosted service that delivers and registers the receivers of the configuration, metrics, the health check; no web stack, for a worker as well | Transmitter, `Microsoft.Extensions.Hosting.Abstractions`, `.Http`, `.Options.ConfigurationExtensions`, `.Diagnostics.HealthChecks` |
 | `src/EasySsf.Transmitter.AspNetCore` | EXPERIMENTAL, `IsPackable=false`: `MapSsfTransmitter()`, `MapSsfTransmitterOutbox()` for operators, the secret store on Data Protection | Transmitter.Hosting, `Microsoft.AspNetCore.App` |
 | `src/EasySsf.Transmitter.Data` | EXPERIMENTAL, `IsPackable=false`: the stores of the transmitter in plain SQL (`DbSsfStreamStore`, `DbSsfStreamSubjectStore`, `DbSsfReceiverRegistrationStore`, `DbSsfOutboxStore`, `DbSsfTransmitterLock`), every statement a member of `SsfTransmitterDbStatements` with what differs between databases in `SsfDbDialect`, `DbSsfTransmitterSchema` with the scripts of the Java `easyssf-transmitter-jdbc` and their migrations in `schema/` | Transmitter (Core has `ISsfDbOperations` and the migrator) |
@@ -175,6 +175,15 @@ dotnet format --verify-no-changes               # formatting per .editorconfig
   a stream and a poll of its receiver at the same moment must not undo each other. What counts
   as activity goes through `SsfTransmitter.StreamOfAsync`, which every call of a receiver for its
   stream passes; what the application does with a stream (`StreamAdministration`) is none.
+- **A push tells its receiver nothing of a trace.** `HttpClient` puts `traceparent` of
+  `Activity.Current` on every request, so `SsfTransmitter.SendAsync` calls the pusher with no
+  current activity unless the registration of the receiver says `TracePropagation`. A new call
+  out of the transmitter to a receiver goes the same way. The activities are those of
+  `SsfTransmitterTracing`; a test that listens (`ActivityListener`) listens for the whole process,
+  so it looks at the activities of an issuer of its own, and the tests that listen are in one
+  class.
+- **A test class disposes with `IAsyncLifetime`.** xUnit 2 does not call `DisposeAsync` of a
+  class that is only `IAsyncDisposable`.
 - **The transmitter is a proof of concept** (`src/EasySsf.Transmitter`, `IsPackable=false`).
   Nothing in `EasySsf.Core`, the receiver packages or `EasySsf.Testing` references it; its tests
   may reference the receiver. Keep its README's "Limits" true when it changes.

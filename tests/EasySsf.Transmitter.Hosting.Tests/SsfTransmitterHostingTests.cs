@@ -145,7 +145,8 @@ public sealed class SsfTransmitterHostingTests
             ("EasySsf:Transmitter:VerifyStreamAfterCreation", "true"), ("EasySsf:Transmitter:VerifyStreamAfterCreationDelay", "00:00:00"),
             ("EasySsf:Transmitter:Receivers:receiver:InactivityTimeout", "00:00:00"),
             ("EasySsf:Transmitter:Receivers:receiver:VerifyStreamAfterCreation", "false"),
-            ("EasySsf:Transmitter:Receivers:receiver:VerificationRegardlessOfStatus", "true"));
+            ("EasySsf:Transmitter:Receivers:receiver:VerificationRegardlessOfStatus", "true"),
+            ("EasySsf:Transmitter:Receivers:receiver:TracePropagation", "true"));
         SsfTransmitter transmitter = host.Services.GetRequiredService<SsfTransmitter>();
         Assert.Equal((TimeSpan.FromDays(1), SsfInactivityAction.Delete, true, TimeSpan.Zero), (transmitter.Settings.InactivityTimeout,
             transmitter.Settings.InactivityAction, transmitter.Settings.VerifyStreamAfterCreation, transmitter.Settings.VerifyStreamAfterCreationDelay));
@@ -153,6 +154,7 @@ public sealed class SsfTransmitterHostingTests
         // the receiver of the configuration is registered with what it says of it: zero is never
         EasySsf.Transmitter.Registration.SsfReceiverRegistration registration = (await transmitter.Registrations.FindByNameAsync("receiver"))!;
         Assert.Equal((TimeSpan.Zero, false, true), (registration.InactivityTimeout, registration.VerifyStreamAfterCreation, registration.VerificationRegardlessOfStatus));
+        Assert.True(registration.TracePropagation);
         await host.StopAsync();
     }
 

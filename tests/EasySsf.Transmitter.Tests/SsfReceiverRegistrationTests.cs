@@ -178,6 +178,7 @@ public sealed class SsfReceiverRegistrationTests : IAsyncLifetime
             InactivityTimeout = TimeSpan.FromHours(1),
             VerifyStreamAfterCreation = true,
             VerificationRegardlessOfStatus = false,
+            TracePropagation = true,
             Attributes = SsfJson.Parse("{\"tenant\":\"acme\",\"plan\":{\"seats\":5}}"),
         };
         // an alias and its URI are one event type
@@ -189,14 +190,16 @@ public sealed class SsfReceiverRegistrationTests : IAsyncLifetime
         Assert.Equal(SsfReceiverAccess.Read, read.Access);
         Assert.Equal(SsfStreamState.Disabled, read.DefaultStreamStatus);
         Assert.Equal((TimeSpan.FromHours(1), true, false), (read.InactivityTimeout, read.VerifyStreamAfterCreation, read.VerificationRegardlessOfStatus));
+        Assert.True(read.TracePropagation);
         Assert.Equal(5, read.Attributes.GetProperty("plan").GetProperty("seats").GetInt32());
         // what says nothing is nothing, and members this library does not have are passed over
         SsfReceiverRegistration plain = SsfReceiverRegistration.Parse(SsfJson.Parse(
-            "{\"name\":\"r\",\"profile\":\"SSF_1_0\",\"trace_propagation\":true,\"inactivity_timeout\":60,\"verify_stream_after_creation\":\"yes\"}"));
+            "{\"name\":\"r\",\"profile\":\"SSF_1_0\",\"trace_propagation\":1,\"inactivity_timeout\":60,\"verify_stream_after_creation\":\"yes\"}"));
         // as the Java library writes it, in seconds
         Assert.Equal(TimeSpan.FromSeconds(60), plain.InactivityTimeout);
         Assert.Null(plain.VerifyStreamAfterCreation);
         Assert.Null(plain.VerificationRegardlessOfStatus);
+        Assert.Null(plain.TracePropagation);
         Assert.Null(plain.Events);
         Assert.Null(plain.DeliveryMethods);
         Assert.Null(plain.MinVerificationInterval);

@@ -1,4 +1,5 @@
 using EasySsf.Core.Event;
+using EasySsf.Transmitter.Metrics;
 
 namespace EasySsf.Transmitter.Outbox;
 
@@ -53,9 +54,13 @@ public enum SsfOutboxStatus
 /// whether the SET is pushed, as its stream was when it was queued or changed last; one that is
 /// not waits for the poll of its receiver and is no work for the delivery
 /// </param>
+/// <param name="Trace">
+/// what links a push of the SET to its publication, <see langword="null"/> if nothing was traced
+/// when it was queued; see <see cref="SsfTransmitterTracing"/>
+/// </param>
 public sealed record SsfOutboxEntry(string StreamId, string Jti, string Set, string EventType, bool AboutStream, long Generation,
         SsfOutboxStatus Status, int Attempts, DateTimeOffset NextAttemptAt, string? LastError, DateTimeOffset CreatedAt, DateTimeOffset? SettledAt,
-        bool Pushed = false)
+        bool Pushed = false, SsfTraceContext? Trace = null)
 {
     /// <summary>
     /// The entry without its SET, which is signed and may hold personal data: what a log or

@@ -6,6 +6,7 @@ using System.Text.Json.Nodes;
 using EasySsf.Core.Data;
 using EasySsf.Core.Event;
 using EasySsf.Core.Support;
+using EasySsf.Transmitter.Metrics;
 using EasySsf.Transmitter.Outbox;
 
 namespace EasySsf.Transmitter.Data;
@@ -343,7 +344,10 @@ public sealed class DbSsfOutboxStore : ISsfOutboxStore
             (metadata.Member("generation") is { ValueKind: JsonValueKind.Number } generation && generation.TryGetInt64(out long value)) ? value : 0,
             Status(reader.GetString(at + 5)), reader.GetInt32(at + 6), DateTimeOffset.FromUnixTimeMilliseconds(reader.GetInt64(at + 7)),
             reader.IsDBNull(at + 8) ? null : reader.GetString(at + 8), DateTimeOffset.FromUnixTimeMilliseconds(reader.GetInt64(at + 9)),
-            reader.IsDBNull(at + 10) ? null : DateTimeOffset.FromUnixTimeMilliseconds(reader.GetInt64(at + 10)), reader.GetString(at + 11) == PushKind);
+            reader.IsDBNull(at + 10) ? null : DateTimeOffset.FromUnixTimeMilliseconds(reader.GetInt64(at + 10)), reader.GetString(at + 11) == PushKind,
+            // as the Java library keeps it: the headers a tracer handed over, of which this one reads the two of W3C Trace Context
+            (metadata.Member("trace") is { ValueKind: JsonValueKind.Object } trace && trace.StringMember("traceparent") is { Length: > 0 } traceParent)
+                ? new SsfTraceContext(traceParent, trace.StringMember("tracestate")) : null);
     }
 
     private static object?[] WithTime(object?[] args, DateTimeOffset? time)
@@ -358,7 +362,17 @@ public sealed class DbSsfOutboxStore : ISsfOutboxStore
 
     private static string Metadata(SsfOutboxEntry entry)
     {
-        return new JsonObject { ["generation"] = entry.Generation, ["about_stream"] = entry.AboutStream }.ToJsonString();
+        JsonObject metadata = new() { ["generation"] = entry.Generation, ["about_stream"] = entry.AboutStream };
+        if (entry.Trace is { } trace)
+        {
+            JsonObject carried = new() { ["traceparent"] = trace.TraceParent };
+            if (trace.TraceState is not null)
+            {
+                carried["tracestate"] = trace.TraceState;
+            }
+            metadata["trace"] = carried;
+        }
+        return metadata.ToJsonString();
     }
 
     private static string Status(SsfOutboxStatus status)

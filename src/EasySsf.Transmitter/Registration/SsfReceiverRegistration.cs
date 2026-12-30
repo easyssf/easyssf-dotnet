@@ -178,6 +178,16 @@ public sealed class SsfReceiverRegistration
     public bool? VerificationRegardlessOfStatus { get; init; }
 
     /// <summary>
+    /// Whether the pushes to this receiver carry the trace context of the transmitter (W3C Trace
+    /// Context, <c>traceparent</c> and <c>tracestate</c>), so that what the receiver does with a
+    /// SET shows in the same trace as its publication. It tells the receiver the identifiers of
+    /// the traces of the transmitter, which is why it is said here, for a receiver of the same
+    /// organisation, and not for all of them: without it, <see langword="null"/> or
+    /// <see langword="false"/>, a push carries nothing of a trace, whatever is traced.
+    /// </summary>
+    public bool? TracePropagation { get; init; }
+
+    /// <summary>
     /// The status a stream of this receiver has when it was created. A stream is enabled then, so
     /// that it delivers from the start, unless this says otherwise: paused for a receiver whose
     /// stream is looked at before it is delivered to, which keeps what is published meanwhile, or
@@ -273,6 +283,10 @@ public sealed class SsfReceiverRegistration
         {
             json["verification_regardless_of_status"] = regardless;
         }
+        if (TracePropagation is { } propagated)
+        {
+            json["trace_propagation"] = propagated;
+        }
         json["attributes"] = JsonObject.Create(Attributes);
         return json;
     }
@@ -289,7 +303,7 @@ public sealed class SsfReceiverRegistration
 
     /// <summary>
     /// A registration from the JSON of <see cref="ToJsonObject"/>. What this library does not have,
-    /// a profile or the trace propagation of the Java library for instance, is passed over.
+    /// the profile of the Java library for instance, is passed over.
     /// </summary>
     /// <exception cref="ArgumentException">if it is no registration: no object, or without a name</exception>
     public static SsfReceiverRegistration Parse(JsonElement json)
@@ -320,6 +334,7 @@ public sealed class SsfReceiverRegistration
                 ? TimeSpan.FromSeconds(quiet) : null,
             DefaultStreamStatus = SsfStreamStates.From(json.StringMember("default_stream_status")),
             VerificationRegardlessOfStatus = Flag(json, "verification_regardless_of_status"),
+            TracePropagation = Flag(json, "trace_propagation"),
             Attributes = (json.Member("attributes") is { ValueKind: JsonValueKind.Object } attributes) ? attributes : SsfJson.EmptyObject,
         };
     }
