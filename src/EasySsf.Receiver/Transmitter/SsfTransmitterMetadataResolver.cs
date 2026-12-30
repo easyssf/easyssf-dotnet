@@ -180,7 +180,7 @@ public sealed class SsfTransmitterMetadataResolver : IDisposable
         UriPolicy.CheckEndpoint(endpoint, "SSF transmitter metadata " + name);
         if (SsfTransmitterUriPolicy.IsInsecure(endpoint) && !SsfTransmitterUriPolicy.IsLoopback(endpoint))
         {
-            insecure.Add(name + " " + endpoint);
+            insecure.Add(name + " " + SsfUris.ForMessage(endpoint));
         }
     }
 

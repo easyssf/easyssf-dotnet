@@ -378,14 +378,15 @@ public sealed class SsfStreamClient
         }
         catch (Exception ex) when (ex is HttpRequestException or SsfTransmitterUnavailableException or OperationCanceledException)
         {
-            throw new SsfStreamException($"{method} {uri} failed: {ex.Message}", 0, ex);
+            // without the query of the endpoint, which may hold a token of the transmitter
+            throw new SsfStreamException($"{method} {SsfUris.ForMessage(uri)} failed: {ex.Message}", 0, ex);
         }
         using (response)
         {
             string text = await response.Content.ReadAsStringAsync(cancellationToken).ConfigureAwait(false);
             if (!response.IsSuccessStatusCode)
             {
-                throw new SsfStreamException($"{method} {uri} failed with status {(int)response.StatusCode}{ErrorOf(text, body)}",
+                throw new SsfStreamException($"{method} {SsfUris.ForMessage(uri)} failed with status {(int)response.StatusCode}{ErrorOf(text, body)}",
                     (int)response.StatusCode, null);
             }
             if (string.IsNullOrWhiteSpace(text))

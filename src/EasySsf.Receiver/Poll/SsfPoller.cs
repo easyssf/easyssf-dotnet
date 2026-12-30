@@ -693,7 +693,7 @@ public sealed class SsfPoller : IDisposable
     /// </summary>
     private static string ForLog(string key)
     {
-        return key.Contains("://", StringComparison.Ordinal) ? SsfUris.ForMessage(key) : key;
+        return SsfUris.ForMessage(key);
     }
 
     /// <summary>

@@ -24,36 +24,54 @@ public static class SsfUris
     /// A URL for a message, a log line or a detail of the health of an application: where it
     /// leads, without what may be a secret in it. A URL a peer chose, the poll endpoint of a
     /// stream for instance, may hold a token in its query or a password before its host; a message
-    /// has the scheme, the host, the port and the path, and says that there was more.
+    /// has the scheme, the host, the port and the path, and says when there was more.
     /// </summary>
     /// <param name="url">the URL, may be <see langword="null"/></param>
-    /// <returns>the URL without user information, query and fragment; what cannot be read as a URL is not shown at all</returns>
+    /// <returns>the URL without user information, query and fragment; of what is no URL with a host only its scheme</returns>
     public static string ForMessage(Uri? url)
     {
         if (url is null)
         {
             return "(none)";
         }
-        return ForMessage(url.OriginalString);
+        if (!url.IsAbsoluteUri)
+        {
+            return LeftOut;
+        }
+        if (string.IsNullOrEmpty(url.Host))
+        {
+            // not a URL with a host: only what says of what kind it is
+            return url.Scheme + ":" + LeftOut;
+        }
+        string shown = url.Scheme + "://" + url.Host + (url.IsDefaultPort ? "" : ":" + url.Port.ToString(System.Globalization.CultureInfo.InvariantCulture));
+        string given = url.OriginalString;
+        int rest = given.AsSpan().IndexOfAny('?', '#');
+        // a URL without a path is shown without one, as it was given
+        if (url.AbsolutePath != "/" || ((rest < 0) ? given : given[..rest]).TrimEnd().EndsWith('/'))
+        {
+            shown += url.AbsolutePath;
+        }
+        bool cut = url.UserInfo.Length > 0 || rest >= 0;
+        return cut ? shown + " (the rest of the URL is left out)" : shown;
     }
 
     /// <summary>
-    /// The same for a URL as text.
+    /// The same for text that may be a URL, the key of a poller for instance: text without
+    /// <c>://</c> is none and stays as it is, and what has it and cannot be read is not shown.
     /// </summary>
-    public static string ForMessage(string? url)
+    /// <param name="text">the text, may be <see langword="null"/></param>
+    public static string ForMessage(string? text)
     {
-        if (url is null)
+        if (text is null)
         {
             return "(none)";
         }
-        if (!Uri.TryCreate(url, UriKind.Absolute, out Uri? parsed) || string.IsNullOrEmpty(parsed.Host))
+        if (!text.Contains("://", StringComparison.Ordinal))
         {
-            // not shown: what is no URL may be anything
-            return "(not a URL with a host, " + url.Length.ToString(System.Globalization.CultureInfo.InvariantCulture) + " characters)";
+            return text;
         }
-        string shown = parsed.Scheme + "://" + parsed.Host + (parsed.IsDefaultPort ? "" : ":" + parsed.Port.ToString(System.Globalization.CultureInfo.InvariantCulture))
-            + parsed.AbsolutePath;
-        bool more = parsed.UserInfo.Length > 0 || parsed.Query.Length > 0 || parsed.Fragment.Length > 0 || url.Contains('#');
-        return more ? shown + " (without its user information, query and fragment)" : shown;
+        return Uri.TryCreate(text, UriKind.Absolute, out Uri? parsed) ? ForMessage(parsed) : LeftOut;
     }
+
+    private const string LeftOut = "(left out)";
 }

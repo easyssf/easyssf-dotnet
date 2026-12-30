@@ -90,4 +90,23 @@ public class SsfTransmitterMetadataResolverTests
         using SsfTransmitterMetadataResolver insecure = new(transmitter.Issuer, null, http, SsfTransmitterUriPolicy.Insecure);
         Assert.Equal(new Uri("http://keys.example/jwks"), (await insecure.ResolveAsync()).JwksUri);
     }
+
+    /// <summary>
+    /// The warning about endpoints without TLS names them without what their URLs may hold of a
+    /// secret.
+    /// </summary>
+    [Fact]
+    public async Task WarningAboutInsecureEndpointsDoesNotTellWhatTheyHaveInTheirQuery()
+    {
+        using TestTransmitter transmitter = TestTransmitter.WithMetadata(TestTransmitter.MetadataLocation.None);
+        transmitter.PublishDocument("/.well-known/ssf-configuration/realms/test",
+            $$$"""{"issuer":"{{{transmitter.Issuer}}}","jwks_uri":"http://keys.example/jwks?token=s3cr3t"}""");
+        using HttpClient http = transmitter.CreateHttpClient();
+        RecordingLogger<SsfTransmitterMetadataResolver> logger = new();
+        using SsfTransmitterMetadataResolver insecure = new(transmitter.Issuer, null, http, SsfTransmitterUriPolicy.Insecure, logger);
+        await insecure.ResolveAsync();
+        string warning = Assert.Single(logger.Warnings);
+        Assert.Contains("jwks_uri http://keys.example/jwks (the rest of the URL is left out)", warning);
+        Assert.DoesNotContain("s3cr3t", warning);
+    }
 }

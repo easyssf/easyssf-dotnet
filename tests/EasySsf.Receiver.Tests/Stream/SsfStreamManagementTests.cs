@@ -53,6 +53,35 @@ public sealed class SsfStreamManagementTests : IClassFixture<TestTransmitter>, I
         _http.Dispose();
     }
 
+    /// <summary>
+    /// A transmitter may put a token into the URL of its stream endpoints. What says that a
+    /// request for a stream failed is logged by the registrar and shown as a detail of the health
+    /// of the application, and has the URL without its query.
+    /// </summary>
+    [Fact]
+    public async Task FailedStreamRequestDoesNotTellWhatTheEndpointHasInItsQuery()
+    {
+        using TestTransmitter transmitter = TestTransmitter.WithMetadata(TestTransmitter.MetadataLocation.None);
+        string streams = transmitter.Issuer + "/streams";
+        transmitter.PublishDocument("/.well-known/ssf-configuration/realms/test",
+            $$$"""{"issuer":"{{{transmitter.Issuer}}}","jwks_uri":"{{{transmitter.Issuer}}}/jwks","configuration_endpoint":"{{{streams}}}?token=s3cr3t"}""");
+        using HttpClient metadataHttp = transmitter.CreateHttpClient();
+        using SsfTransmitterMetadataResolver metadataResolver = new(transmitter.Issuer, null, metadataHttp);
+        foreach (HttpMessageHandler failing in new HttpMessageHandler[]
+        {
+            new ScriptedHttpMessageHandler().Respond(HttpStatusCode.InternalServerError, "down"),
+            new InterceptingHandler(new ScriptedHttpMessageHandler(), (_, _) => throw new HttpRequestException("no route")),
+        })
+        {
+            using HttpClient http = new(failing);
+            SsfStreamClient client = new(http, SsfTransmitterTokenProviders.Fixed("token"), metadataResolver);
+            SsfStreamException ex = await Assert.ThrowsAsync<SsfStreamException>(() => client.GetStreamsAsync());
+            Assert.DoesNotContain("s3cr3t", ex.Message);
+            // where it went is still said
+            Assert.Contains(streams + " (the rest of the URL is left out)", ex.Message);
+        }
+    }
+
     private SsfStreamClient StreamClient(string accessToken)
     {
         return new SsfStreamClient(_http, SsfTransmitterTokenProviders.Fixed(accessToken),
