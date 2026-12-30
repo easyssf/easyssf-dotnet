@@ -350,6 +350,11 @@ prereleases follow the Java development line (`0.7.0-alpha.N` alongside `0.7.0-S
   transaction that is still open; what waited too long is found by a query and given up entry by
   entry, so that a look does not wait for such a SET on MySQL and MariaDB either. As in easyssf
   for Java.
+- `SsfReceiverDbStatements` in `EasySsf.Receiver.Data` has the SQL of the stores of the receiver,
+  a virtual member for every statement, as `SsfReceiverJdbcStatements` of easyssf for Java: an
+  installation that needs another statement, for a hint or a table with columns of its own,
+  overrides its member and gives the statements to the stores, or registers them as a service
+  before `AddDatabaseStores()`. The stores have no SQL of their own any more.
 - A database that is compatible with another and that the stores do not know by its provider can
   be taken for that other one. `SsfDbDatabase` in `EasySsf.Core.Data` names the databases the
   stores have tables and statements for (`Sqlite`, `PostgreSql`, `MySql`, `MariaDb`, `Oracle`,

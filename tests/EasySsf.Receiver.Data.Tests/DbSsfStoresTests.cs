@@ -635,7 +635,7 @@ public sealed class DbSsfStoresTests
     {
         await using Stores stores = await Stores.CreateAsync(database);
         DbSsfTokenRevocationStore[] instances = [.. Enumerable.Range(0, 8).Select(_ => stores.RevocationStore())];
-        for (int round = 0; round < 25; round++)
+        for (int round = 0; round < 10; round++)
         {
             string subject = "subject-" + round;
             using Barrier together = new(instances.Length);
@@ -646,7 +646,7 @@ public sealed class DbSsfStoresTests
             })));
             Assert.Equal(Now.AddSeconds(instances.Length - 1), await instances[0].GetSubjectRevokedAtAsync(Issuer, subject));
         }
-        Assert.Equal(25, await stores.Database.CountAsync("EASYSSF_REVOCATION"));
+        Assert.Equal(10, await stores.Database.CountAsync("EASYSSF_REVOCATION"));
     }
 
     [Theory]

@@ -417,7 +417,12 @@ builder.AddSsfReceiver().AddDatabaseStores(() => new SqliteConnection(connection
   then remove its row from the version table. The stores use plain SQL (`VARCHAR`, `BIGINT`,
   timestamps as milliseconds since the epoch; a result limit is applied by reading no further) and
   are tested on SQLite, PostgreSQL, MySQL and MariaDB. They have tables for Oracle Database and
-  Microsoft SQL Server as well, see below.
+  Microsoft SQL Server as well, see below. Every statement the stores run is a member of
+  `SsfReceiverDbStatements`: an installation that needs another one, for a hint to the optimizer
+  or a table with columns of its own, overrides the member and registers its statements as a
+  service before `AddDatabaseStores()`, or gives them to the stores it makes itself. A statement
+  keeps its parameters in their order and the conditions of its `WHERE`, which the stores tell a
+  second delivery and the more recent of two revocations by.
 - **Oracle Database and Microsoft SQL Server** have types of their own: migration 1 has a variant
   for each (`V1__baseline.oracle.sql`, `V1__baseline.sqlserver.sql`), and
   [`schema-oracle.sql`](src/EasySsf.Receiver.Data/schema-oracle.sql) and

@@ -105,6 +105,11 @@ dotnet format --verify-no-changes               # formatting per .editorconfig
   Data project, uses `SsfReceiverBuilder.ReplaceDefaultStore`, which replaces only the stores the
   receiver registered by default. The parts of a transmitter are not services; replace them with
   an `ISsfTransmitterCustomizer`.
+- **No store has SQL of its own.** Every statement of the stores of the receiver is a virtual
+  member of `SsfReceiverDbStatements`, with its parameters documented in order, as
+  `SsfReceiverJdbcStatements` of the Java library; a store is given the statements and runs
+  nothing else (`StoresRunTheStatementsOfAnInstallationAndNoOther`). A new statement is a new
+  member there, never a string in a store. What creates and checks the tables is `DbSsfSchema`.
 - **The database stores are plain SQL** over `ISsfDbOperations`: `?` placeholders in the order of
   the arguments, `VARCHAR`/`BIGINT`, timestamps as milliseconds since the epoch, no vendor syntax;
   a result limit goes through `QueryAsync(sql, maxRows, ...)` (the reader stops), never `LIMIT`,

@@ -34,15 +34,7 @@ public sealed class DbSsfPollAckStore : ISsfPollAckStore, IDbSsfExpiringStore
 
     private readonly string _tablePrefix;
 
-    private readonly string _insert;
-
-    private readonly string _select;
-
-    private readonly string _deletePrefix;
-
-    private readonly string _count;
-
-    private readonly string _deleteExpired;
+    private readonly SsfReceiverDbStatements _sql;
 
     private readonly TimeProvider _timeProvider;
 
@@ -56,18 +48,22 @@ public sealed class DbSsfPollAckStore : ISsfPollAckStore, IDbSsfExpiringStore
     /// <param name="tablePrefix">the prefix of the table name, see <see cref="DbSsfSchema.DefaultTablePrefix"/></param>
     /// <param name="timeProvider">the clock, the system clock if <see langword="null"/></param>
     public DbSsfPollAckStore(ISsfDbOperations db, string tablePrefix = DbSsfSchema.DefaultTablePrefix, TimeProvider? timeProvider = null)
+        : this(db, new SsfReceiverDbStatements(tablePrefix), timeProvider)
+    {
+    }
+
+    /// <param name="db">runs the statements</param>
+    /// <param name="statements">the SQL the store runs, in the place of the statements of the library</param>
+    /// <param name="timeProvider">the clock, the system clock if <see langword="null"/></param>
+    public DbSsfPollAckStore(ISsfDbOperations db, SsfReceiverDbStatements statements, TimeProvider? timeProvider = null)
     {
         ArgumentNullException.ThrowIfNull(db);
-        Table = DbSsfSchema.PollAckTable(tablePrefix);
+        ArgumentNullException.ThrowIfNull(statements);
         _db = db;
-        _tablePrefix = tablePrefix;
+        _sql = statements;
+        _tablePrefix = statements.TablePrefix;
+        Table = statements.PollAckTable;
         _timeProvider = timeProvider ?? TimeProvider.System;
-        _insert = "INSERT INTO " + Table + " (ISSUER, JTI, ERROR_CODE, ERROR_DESCRIPTION, RECORDED_AT) VALUES (?, ?, ?, ?, ?)";
-        // the limit is applied by reading no further, the SQL for it differs between databases
-        _select = "SELECT JTI, ERROR_CODE, ERROR_DESCRIPTION FROM " + Table + " WHERE ISSUER = ? ORDER BY RECORDED_AT, JTI";
-        _deletePrefix = "DELETE FROM " + Table + " WHERE ISSUER = ? AND JTI IN (";
-        _count = "SELECT COUNT(*) FROM " + Table + " WHERE ISSUER = ?";
-        _deleteExpired = "DELETE FROM " + Table + " WHERE RECORDED_AT < ?";
     }
 
     /// <summary>
@@ -151,7 +147,7 @@ public sealed class DbSsfPollAckStore : ISsfPollAckStore, IDbSsfExpiringStore
         try
         {
             DbSsfIdentifiers ids = await IdentifiersAsync(cancellationToken).ConfigureAwait(false);
-            await _db.UpdateAsync(_insert, [ids.Stored(issuer), ids.Stored(ack.Jti), ack.ErrorCode, description, now.ToUnixTimeMilliseconds()], cancellationToken)
+            await _db.UpdateAsync(_sql.PollAckInsert, [ids.Stored(issuer), ids.Stored(ack.Jti), ack.ErrorCode, description, now.ToUnixTimeMilliseconds()], cancellationToken)
                 .ConfigureAwait(false);
         }
         catch (SsfDbDuplicateKeyException)
@@ -165,7 +161,7 @@ public sealed class DbSsfPollAckStore : ISsfPollAckStore, IDbSsfExpiringStore
         ArgumentException.ThrowIfNullOrWhiteSpace(issuer);
         await RequireStorableIssuerAsync(issuer, cancellationToken).ConfigureAwait(false);
         DbSsfIdentifiers ids = await IdentifiersAsync(cancellationToken).ConfigureAwait(false);
-        return await _db.QueryAsync(_select, limit,
+        return await _db.QueryAsync(_sql.PollAckSelect, limit,
             reader => new SsfPendingAck(ids.Read(reader.GetString(0)), reader.IsDBNull(1) ? null : reader.GetString(1),
                 reader.IsDBNull(2) ? null : reader.GetString(2)),
             [ids.Stored(issuer)], cancellationToken).ConfigureAwait(false);
@@ -187,8 +183,7 @@ public sealed class DbSsfPollAckStore : ISsfPollAckStore, IDbSsfExpiringStore
             {
                 args[i + 1] = ids.Stored(chunk[i]);
             }
-            string placeholders = string.Join(", ", Enumerable.Repeat("?", chunk.Count));
-            await _db.UpdateAsync(_deletePrefix + placeholders + ")", args, cancellationToken).ConfigureAwait(false);
+            await _db.UpdateAsync(_sql.PollAckDelete(chunk.Count), args, cancellationToken).ConfigureAwait(false);
         }
     }
 
@@ -197,7 +192,7 @@ public sealed class DbSsfPollAckStore : ISsfPollAckStore, IDbSsfExpiringStore
         ArgumentException.ThrowIfNullOrWhiteSpace(issuer);
         await RequireStorableIssuerAsync(issuer, cancellationToken).ConfigureAwait(false);
         DbSsfIdentifiers ids = await IdentifiersAsync(cancellationToken).ConfigureAwait(false);
-        IReadOnlyList<long> count = await _db.QueryAsync(_count, reader => DbSsfJtiDedupStore.Int64(reader, 0), [ids.Stored(issuer)], cancellationToken)
+        IReadOnlyList<long> count = await _db.QueryAsync(_sql.PollAckCount, reader => DbSsfJtiDedupStore.Int64(reader, 0), [ids.Stored(issuer)], cancellationToken)
             .ConfigureAwait(false);
         return (int)count[0];
     }
@@ -216,7 +211,7 @@ public sealed class DbSsfPollAckStore : ISsfPollAckStore, IDbSsfExpiringStore
     {
         DateTimeOffset now = _timeProvider.GetUtcNow();
         Volatile.Write(ref _nextCleanupTicks, (now + CleanupInterval).UtcTicks);
-        return _db.UpdateAsync(_deleteExpired, [(now - Retention).ToUnixTimeMilliseconds()], cancellationToken);
+        return _db.UpdateAsync(_sql.PollAckDeleteExpired, [(now - Retention).ToUnixTimeMilliseconds()], cancellationToken);
     }
 
     private async ValueTask RemoveExpiredAsync(DateTimeOffset now, CancellationToken cancellationToken)

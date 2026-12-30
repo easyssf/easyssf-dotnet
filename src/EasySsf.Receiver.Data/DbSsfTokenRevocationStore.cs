@@ -50,6 +50,8 @@ public sealed class DbSsfTokenRevocationStore : ISsfTokenRevocationStore, IDbSsf
 
     private readonly string _tablePrefix;
 
+    private readonly SsfReceiverDbStatements _sql;
+
     private readonly TimeSpan _ttl;
 
     private readonly TimeProvider _timeProvider;
@@ -62,13 +64,26 @@ public sealed class DbSsfTokenRevocationStore : ISsfTokenRevocationStore, IDbSsf
     /// <param name="timeProvider">the clock, the system clock if <see langword="null"/></param>
     public DbSsfTokenRevocationStore(ISsfDbOperations db, TimeSpan ttl, string tablePrefix = DbSsfSchema.DefaultTablePrefix,
             TimeProvider? timeProvider = null)
+        : this(db, ttl, new SsfReceiverDbStatements(tablePrefix), timeProvider)
+    {
+    }
+
+    /// <param name="db">runs the statements</param>
+    /// <param name="ttl">
+    /// how long a revocation is kept, at least the maximum token or cookie lifetime
+    /// </param>
+    /// <param name="statements">the SQL the store runs, in the place of the statements of the library</param>
+    /// <param name="timeProvider">the clock, the system clock if <see langword="null"/></param>
+    public DbSsfTokenRevocationStore(ISsfDbOperations db, TimeSpan ttl, SsfReceiverDbStatements statements, TimeProvider? timeProvider = null)
     {
         ArgumentNullException.ThrowIfNull(db);
+        ArgumentNullException.ThrowIfNull(statements);
         ArgumentOutOfRangeException.ThrowIfLessThanOrEqual(ttl, TimeSpan.Zero);
         _db = db;
         _ttl = ttl;
-        _tablePrefix = tablePrefix;
-        Table = DbSsfSchema.RevocationTable(tablePrefix);
+        _sql = statements;
+        _tablePrefix = statements.TablePrefix;
+        Table = statements.RevocationTable;
         _timeProvider = timeProvider ?? TimeProvider.System;
     }
 
@@ -111,7 +126,7 @@ public sealed class DbSsfTokenRevocationStore : ISsfTokenRevocationStore, IDbSsf
 
     public ValueTask<int> PurgeExpiredAsync(CancellationToken cancellationToken = default)
     {
-        return _db.UpdateAsync("DELETE FROM " + Table + " WHERE EXPIRES_AT <= ?", [_timeProvider.GetUtcNow().ToUnixTimeMilliseconds()], cancellationToken);
+        return _db.UpdateAsync(_sql.RevocationDeleteExpired, [_timeProvider.GetUtcNow().ToUnixTimeMilliseconds()], cancellationToken);
     }
 
     public ValueTask<bool> IsSessionRevokedAsync(string issuer, string sessionId, CancellationToken cancellationToken = default)
@@ -129,7 +144,7 @@ public sealed class DbSsfTokenRevocationStore : ISsfTokenRevocationStore, IDbSsf
         Kept keptSubject = Kept.Of(subject);
         DbSsfIdentifiers ids = await IdentifiersAsync(cancellationToken).ConfigureAwait(false);
         IReadOnlyList<long> revokedAt = await _db.QueryAsync(
-            "SELECT REVOKED_AT FROM " + Table + " WHERE KIND = ? AND ISSUER = ? AND ID = ? AND EXPIRES_AT > ?",
+            _sql.RevocationSelectRevokedAt,
             reader => DbSsfJtiDedupStore.Int64(reader, 0),
             [Kind(Subject, keptIssuer, keptSubject), ids.Stored(keptIssuer.Text), ids.Stored(keptSubject.Text), _timeProvider.GetUtcNow().ToUnixTimeMilliseconds()],
             cancellationToken).ConfigureAwait(false);
@@ -146,25 +161,25 @@ public sealed class DbSsfTokenRevocationStore : ISsfTokenRevocationStore, IDbSsf
         {
             return false;
         }
-        List<string> conditions = [];
+        int identifiers = 0;
         Kept keptIssuer = Kept.Of(issuer);
         DbSsfIdentifiers ids = await IdentifiersAsync(cancellationToken).ConfigureAwait(false);
         List<object?> arguments = [_timeProvider.GetUtcNow().ToUnixTimeMilliseconds(), ids.Stored(keptIssuer.Text)];
         if (sessionId is not null)
         {
             Kept keptSession = Kept.Of(sessionId);
-            conditions.Add("(KIND = ? AND ID = ?)");
+            identifiers++;
             arguments.Add(Kind(Session, keptIssuer, keptSession));
             arguments.Add(ids.Stored(keptSession.Text));
         }
         if (subject is not null)
         {
             Kept keptSubject = Kept.Of(subject);
-            conditions.Add("(KIND = ? AND ID = ?)");
+            identifiers++;
             arguments.Add(Kind(Subject, keptIssuer, keptSubject));
             arguments.Add(ids.Stored(keptSubject.Text));
         }
-        string query = "SELECT KIND, REVOKED_AT FROM " + Table + " WHERE EXPIRES_AT > ? AND ISSUER = ? AND (" + string.Join(" OR ", conditions) + ")";
+        string query = _sql.RevocationSelect(identifiers);
         long? issuedAtMillis = issuedAt?.ToUnixTimeMilliseconds();
         IReadOnlyList<bool> revoked = await _db.QueryAsync(query,
             reader => reader.GetString(0).StartsWith(Session, StringComparison.Ordinal) || issuedAtMillis is null || issuedAtMillis <= DbSsfJtiDedupStore.Int64(reader, 1),
@@ -197,7 +212,7 @@ public sealed class DbSsfTokenRevocationStore : ISsfTokenRevocationStore, IDbSsf
             }
             try
             {
-                await _db.UpdateAsync("INSERT INTO " + Table + " (KIND, ISSUER, ID, REVOKED_AT, EXPIRES_AT) VALUES (?, ?, ?, ?, ?)",
+                await _db.UpdateAsync(_sql.RevocationInsert,
                     [kind, issuer, id, revokedAtMillis, expiresAt], cancellationToken).ConfigureAwait(false);
                 return;
             }
@@ -233,14 +248,11 @@ public sealed class DbSsfTokenRevocationStore : ISsfTokenRevocationStore, IDbSsf
     /// <returns>whether there was a row, which has the revocation now</returns>
     private async ValueTask<bool> UpdateAsync(string kind, string issuer, string id, long revokedAt, long expiresAt, CancellationToken cancellationToken)
     {
-        int updated = await _db.UpdateAsync(
-            "UPDATE " + Table + " SET REVOKED_AT = ?, EXPIRES_AT = ? WHERE KIND = ? AND ISSUER = ? AND ID = ? AND REVOKED_AT <= ?",
-            [revokedAt, expiresAt, kind, issuer, id, revokedAt], cancellationToken).ConfigureAwait(false);
+        int updated = await _db.UpdateAsync(_sql.RevocationUpdate, [revokedAt, expiresAt, kind, issuer, id, revokedAt], cancellationToken).ConfigureAwait(false);
         if (updated == 0)
         {
             // an event delivered late must not shorten a more recent revocation
-            updated = await _db.UpdateAsync("UPDATE " + Table + " SET EXPIRES_AT = ? WHERE KIND = ? AND ISSUER = ? AND ID = ? AND REVOKED_AT > ?",
-                [expiresAt, kind, issuer, id, revokedAt], cancellationToken).ConfigureAwait(false);
+            updated = await _db.UpdateAsync(_sql.RevocationExtend, [expiresAt, kind, issuer, id, revokedAt], cancellationToken).ConfigureAwait(false);
         }
         return updated > 0;
     }

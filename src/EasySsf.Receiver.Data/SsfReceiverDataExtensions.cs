@@ -58,7 +58,8 @@ public static class SsfReceiverDataExtensions
     /// in-memory stores unless the application registered a store of its own, the tables are checked
     /// or created when the host starts (<c>Data:InitializeSchema</c>), and the expired rows are
     /// purged every <c>Data:CleanupInterval</c>. With <c>Data:Enabled=false</c> the in-memory stores
-    /// stay.
+    /// stay. The stores run the statements of a <see cref="SsfReceiverDbStatements"/> the
+    /// application registered as a service, if it did.
     /// </summary>
     /// <param name="builder">the receiver</param>
     /// <param name="operations">
@@ -81,9 +82,19 @@ public static class SsfReceiverDataExtensions
             // under the name the configuration gives it, where it is to be taken for a database it is compatible with
             ISsfDbOperations given = operations(provider);
             ISsfDbOperations db = given.WithDatabase(data.Database);
-            DbSsfJtiDedupStore dedupStore = new(db, data.TablePrefix) { Retention = options.Dedup.Retention, Lease = options.Dedup.Lease };
-            DbSsfTokenRevocationStore revocationStore = new(db, options.Revocation.Ttl, data.TablePrefix);
-            DbSsfPollAckStore ackStore = new(db, data.TablePrefix) { Retention = data.AckRetention, DeleteBatchSize = data.AckDeleteBatchSize };
+            // the statements of the application if it has a service of them, else the ones of the
+            // library for the tables of the configuration
+            SsfReceiverDbStatements statements = provider.GetService<SsfReceiverDbStatements>() ?? new SsfReceiverDbStatements(data.TablePrefix);
+            if (statements.TablePrefix != data.TablePrefix)
+            {
+                // the tables are created and checked by the prefix of the configuration
+                throw new SsfReceiverConfigurationException(SsfReceiverDefaults.ConfigurationSection + ":Data:TablePrefix", data.TablePrefix,
+                    $"The statements of the application ({statements.GetType().Name}) are for the table prefix '{statements.TablePrefix}', the"
+                        + " configuration names another: give both the same prefix");
+            }
+            DbSsfJtiDedupStore dedupStore = new(db, statements) { Retention = options.Dedup.Retention, Lease = options.Dedup.Lease };
+            DbSsfTokenRevocationStore revocationStore = new(db, options.Revocation.Ttl, statements);
+            DbSsfPollAckStore ackStore = new(db, statements) { Retention = data.AckRetention, DeleteBatchSize = data.AckDeleteBatchSize };
             // asked of the operations as they are: what they are taken for does not make a database embedded
             return new DbSsfStores(db, dedupStore, revocationStore, ackStore)
             {
