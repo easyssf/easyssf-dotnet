@@ -98,8 +98,8 @@ public sealed record SsfGenericEvent : ISsfEvent
         /// <param name="name">the name of a member of the event</param>
         /// <param name="value">
         /// its value as JSON has it: a string, a number, a boolean, an array or an object of
-        /// these; <see langword="null"/> to take the member out. A node that is part of another is
-        /// copied
+        /// these; <see langword="null"/> to take the member out. It is copied: what the caller
+        /// gave stays the caller's, unchanged by what is added to the event later
         /// </param>
         public Builder Member(string name, JsonNode? value)
         {
@@ -107,8 +107,9 @@ public sealed record SsfGenericEvent : ISsfEvent
             _payload.Remove(name);
             if (value is not null)
             {
-                // a node has one parent
-                _payload[name] = (value.Parent is null) ? value : value.DeepClone();
+                // a copy: a node has one parent, and a reason that is added later must not change
+                // the object of the caller
+                _payload[name] = value.DeepClone();
             }
             return this;
         }
@@ -120,7 +121,7 @@ public sealed record SsfGenericEvent : ISsfEvent
             {
                 foreach ((string name, JsonNode? value) in members.ToArray())
                 {
-                    Member(name, value?.DeepClone());
+                    Member(name, value);
                 }
             }
             return this;

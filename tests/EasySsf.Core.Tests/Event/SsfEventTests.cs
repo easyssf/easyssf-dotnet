@@ -96,6 +96,24 @@ public class SsfEventTests
     }
 
     [Fact]
+    public void AddingALanguageKeepsTheReasonsOfTheCallerUnchanged()
+    {
+        System.Text.Json.Nodes.JsonObject original = new() { ["en"] = "Hello" };
+        System.Text.Json.Nodes.JsonObject given = new() { ["en"] = "Done" };
+        SsfGenericEvent built = SsfGenericEvent.CreateBuilder("urn:example:localized")
+            .Member("reason_user", original)
+            .Members(new System.Text.Json.Nodes.JsonObject { ["reason_admin"] = given })
+            .ReasonUser("fr", "Bonjour")
+            .ReasonAdmin("fr", "Fini")
+            .Build();
+        Assert.Equal("""{"en":"Hello"}""", original.ToJsonString());
+        Assert.Equal("""{"en":"Done"}""", given.ToJsonString());
+        // and is still the caller's to use elsewhere
+        Assert.Null(original.Parent);
+        Assert.Equal("""{"reason_user":{"en":"Hello","fr":"Bonjour"},"reason_admin":{"en":"Done","fr":"Fini"}}""", built.Payload.GetRawText());
+    }
+
+    [Fact]
     public void EventWithoutAModelIsBuiltMemberByMember()
     {
         SsfGenericEvent built = SsfGenericEvent.CreateBuilder("urn:example:built:thing-happened")
