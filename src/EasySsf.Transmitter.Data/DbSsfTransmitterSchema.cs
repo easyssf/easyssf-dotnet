@@ -8,7 +8,8 @@ namespace EasySsf.Transmitter.Data;
 /// <c>easyssf-transmitter-jdbc</c> of the Java library. The schema has versions, numbered scripts
 /// under <c>migration/</c>, which <see cref="MigrateAsync"/> applies and notes in the version table
 /// of <see cref="DbSsfMigrator"/> as the component <c>transmitter</c>; a receiver in the same
-/// database keeps its versions there as <c>receiver</c>.
+/// database keeps its versions there as <c>receiver</c>. In the project the scripts are in the
+/// folder <c>schema/</c>; in the assembly a script is known without it, see <see cref="Resource"/>.
 /// </summary>
 public static class DbSsfTransmitterSchema
 {

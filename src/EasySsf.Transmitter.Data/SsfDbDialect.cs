@@ -1,0 +1,170 @@
+namespace EasySsf.Transmitter.Data;
+
+/// <summary>
+/// What differs between databases in the SQL of the stores: two statements, of which only one is
+/// needed.
+/// <para>
+/// <b>The insert that does nothing when the row is there already.</b> Most databases need nothing
+/// special for it. They refuse a duplicate and undo that one statement, which the stores take for
+/// "there already": MySQL, MariaDB, Oracle Database, SQL Server and SQLite do, and
+/// <see cref="Standard"/> is for them. PostgreSQL gives up the whole transaction of the caller on a
+/// refused statement and has <see cref="PostgreSql"/>.
+/// </para>
+/// <para>
+/// <b>The claim that passes over locked rows</b> (<c>SKIP LOCKED</c>), for nodes that look through
+/// the outbox at the same time. A dialect without it makes the outbox claim in two steps, which is
+/// as safe and slower when many nodes go for the same entries. PostgreSQL and SQL Server have it.
+/// MySQL and MariaDB do not, on purpose, as in the Java library: InnoDB locks the rows an update
+/// reads, and such claims ran into deadlocks with the statements that record a delivery.
+/// </para>
+/// <para>
+/// An application with another database, or other wishes, derives from this and gives it to the
+/// stores, or hands out statements of its own from <see cref="Statements"/>.
+/// </para>
+/// </summary>
+public abstract class SsfDbDialect
+{
+    /// <summary>
+    /// A plain <c>INSERT</c>. A duplicate makes the database refuse the statement, which the
+    /// stores take for "there already". Not for a database that gives up the transaction of the
+    /// caller on a refused statement, as PostgreSQL does. No claim that passes over locked rows.
+    /// <para>
+    /// Also the dialect for MySQL and MariaDB. Their <c>INSERT IGNORE</c> ignores more than
+    /// duplicates: it turns a value that does not fit its column into a warning and stores it cut
+    /// off, and a SET that is cut off must not be stored.
+    /// </para>
+    /// </summary>
+    public static SsfDbDialect Standard { get; } = new StandardDialect();
+
+    /// <summary>
+    /// <c>INSERT ... ON CONFLICT DO NOTHING</c>: a duplicate is no error, so a transaction of the
+    /// caller goes on. Claims with
+    /// <c>UPDATE ... WHERE ID IN (SELECT ... FOR UPDATE SKIP LOCKED)</c>.
+    /// </summary>
+    public static SsfDbDialect PostgreSql { get; } = new PostgreSqlDialect();
+
+    /// <summary>
+    /// Microsoft SQL Server. A plain <c>INSERT</c>; a refused duplicate does not end the
+    /// transaction of the caller. Claims with the hints of a queue: the rows to take are locked
+    /// for the update and rows another claim has locked are passed over
+    /// (<c>UPDLOCK, READPAST</c>). As the Java library has it; the stores of this library were
+    /// not run on SQL Server.
+    /// </summary>
+    public static SsfDbDialect SqlServer { get; } = new SqlServerDialect();
+
+    /// <summary>
+    /// The dialect for a database, <see cref="Standard"/> for one without a dialect of its own.
+    /// </summary>
+    /// <param name="databaseProductName">the name of the database as its provider reports it, may be <see langword="null"/></param>
+    public static SsfDbDialect Of(string? databaseProductName)
+    {
+        string name = databaseProductName ?? "";
+        if (name.Contains("postgres", StringComparison.OrdinalIgnoreCase))
+        {
+            return PostgreSql;
+        }
+        if (name.Contains("sql server", StringComparison.OrdinalIgnoreCase))
+        {
+            return SqlServer;
+        }
+        return Standard;
+    }
+
+    /// <summary>
+    /// An insert that affects no row, or is refused as a duplicate, when a row with that key
+    /// exists.
+    /// </summary>
+    /// <param name="table">the table</param>
+    /// <param name="columns">the columns of the row, each of which gets a <c>?</c></param>
+    /// <param name="keyColumns">the columns of the unique key a duplicate violates</param>
+    public abstract string InsertIgnoringDuplicates(string table, IReadOnlyList<string> columns, IReadOnlyList<string> keyColumns);
+
+    /// <summary>
+    /// The statement that claims entries of the outbox and passes over the rows another claim is
+    /// taking.
+    /// </summary>
+    /// <param name="table">the table of the outbox</param>
+    /// <param name="candidates">
+    /// a query for the identifiers of the entries to claim, the first to take first:
+    /// <c>SELECT o.ID FROM &lt;table&gt; o WHERE ... ORDER BY ...</c>, with <c>?</c> placeholders
+    /// of its own
+    /// </param>
+    /// <param name="limit">how many entries to claim at most</param>
+    /// <returns>
+    /// an update that sets <c>CLAIM_TOKEN</c> and <c>CLAIMED_UNTIL</c>, in that order and before
+    /// the placeholders of the query, on the first <paramref name="limit"/> entries of the query
+    /// that no other statement has locked; <see langword="null"/> if the database cannot do that
+    /// in one statement, which is the default
+    /// </returns>
+    public virtual string? ClaimSkippingLocked(string table, string candidates, int limit)
+    {
+        return null;
+    }
+
+    /// <summary>
+    /// The statements of the stores for this dialect: every statement the stores run, by name. By
+    /// default the statements of the library, which ask this dialect for the two that differ
+    /// between databases. A dialect of an installation overrides this to hand out statements of
+    /// its own, and so is the one place where its SQL is decided.
+    /// </summary>
+    /// <param name="tablePrefix">the prefix of the table names</param>
+    public virtual SsfTransmitterDbStatements Statements(string tablePrefix = DbSsfTransmitterSchema.DefaultTablePrefix)
+    {
+        return new SsfTransmitterDbStatements(this, tablePrefix);
+    }
+
+    /// <summary>
+    /// <c>INSERT INTO table (columns) VALUES (?, ...)</c> and what follows it.
+    /// </summary>
+    protected static string Insert(string table, IReadOnlyList<string> columns, string suffix = "")
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(table);
+        ArgumentNullException.ThrowIfNull(columns);
+        return "INSERT INTO " + table + " (" + string.Join(", ", columns) + ") VALUES (" + string.Join(", ", Enumerable.Repeat("?", columns.Count)) + ")"
+            + suffix;
+    }
+
+    private sealed class StandardDialect : SsfDbDialect
+    {
+        public override string InsertIgnoringDuplicates(string table, IReadOnlyList<string> columns, IReadOnlyList<string> keyColumns)
+        {
+            return Insert(table, columns);
+        }
+    }
+
+    private sealed class PostgreSqlDialect : SsfDbDialect
+    {
+        public override string InsertIgnoringDuplicates(string table, IReadOnlyList<string> columns, IReadOnlyList<string> keyColumns)
+        {
+            ArgumentNullException.ThrowIfNull(keyColumns);
+            return Insert(table, columns, " ON CONFLICT (" + string.Join(", ", keyColumns) + ") DO NOTHING");
+        }
+
+        public override string? ClaimSkippingLocked(string table, string candidates, int limit)
+        {
+            return "UPDATE " + table + " SET CLAIM_TOKEN = ?, CLAIMED_UNTIL = ? WHERE ID IN (" + candidates + " LIMIT "
+                + limit.ToString(System.Globalization.CultureInfo.InvariantCulture) + " FOR UPDATE OF o SKIP LOCKED)";
+        }
+    }
+
+    private sealed class SqlServerDialect : SsfDbDialect
+    {
+        public override string InsertIgnoringDuplicates(string table, IReadOnlyList<string> columns, IReadOnlyList<string> keyColumns)
+        {
+            return Insert(table, columns);
+        }
+
+        public override string? ClaimSkippingLocked(string table, string candidates, int limit)
+        {
+            ArgumentNullException.ThrowIfNull(candidates);
+            string from = "SELECT o.ID FROM " + table + " o";
+            if (!candidates.StartsWith(from, StringComparison.Ordinal))
+            {
+                return null;
+            }
+            return "UPDATE " + table + " WITH (READPAST) SET CLAIM_TOKEN = ?, CLAIMED_UNTIL = ? WHERE ID IN (SELECT TOP ("
+                + limit.ToString(System.Globalization.CultureInfo.InvariantCulture) + ") o.ID FROM " + table + " o WITH (UPDLOCK, READPAST, ROWLOCK)"
+                + candidates[from.Length..] + ")";
+        }
+    }
+}

@@ -1,0 +1,339 @@
+using EasySsf.Core.Data;
+
+namespace EasySsf.Transmitter.Data;
+
+/// <summary>
+/// The SQL of the stores of the transmitter, a member for every statement, each with the statement
+/// the stores run when nobody says otherwise. An installation that needs another statement
+/// overrides its member: a hint for the optimizer, another way to lock, a table that is
+/// partitioned or has columns of its own. The stores are given the statements, and
+/// <c>AddSsfTransmitter()</c> stores an application registers are built with whatever statements
+/// the application gives them.
+/// <para>
+/// <b>What a statement has to keep.</b> The stores bind the parameters by position, in the order
+/// the member names them, and read the rows of a query by position, in the order of the columns
+/// the statement of the library selects (<see cref="OutboxColumns"/>, <see cref="StreamColumns"/>).
+/// A statement that changes rows names the state a row has to be in, in its <c>WHERE</c>: the
+/// stores go by the number of rows that were changed to tell whether they won against another
+/// node. Leave those conditions in.
+/// </para>
+/// <para>
+/// <b>What differs between databases</b> is in the <see cref="Dialect"/>: the insert that does
+/// nothing for a row that is there, and the claim that passes over locked rows. The statements of
+/// this type ask the dialect for those two; everything else is SQL every database the library is
+/// tested with runs. A dialect in turn hands out its statements
+/// (<see cref="SsfDbDialect.Statements"/>), so that a dialect of an installation can bring
+/// statements of its own.
+/// </para>
+/// </summary>
+public class SsfTransmitterDbStatements
+{
+    /// <summary>
+    /// The columns an entry of the outbox is read from, in the order the stores read them.
+    /// </summary>
+    public const string OutboxColumns = "OWNER_NAME, CORRELATION_ID, PAYLOAD, ENTRY_TYPE, METADATA, STATUS, ATTEMPTS, NEXT_ATTEMPT_AT, LAST_ERROR, CREATED_AT,"
+        + " SETTLED_AT, KIND";
+
+    /// <summary>
+    /// The columns a stream is read from, in the order the stores read them.
+    /// </summary>
+    public const string StreamColumns = "STREAM_ID, RECEIVER, STATUS, STATUS_REASON, CONFIGURATION, REQUEST, ATTRIBUTES, CREATED_AT, UPDATED_AT, GENERATION";
+
+    private static readonly string[] OutboxInsertColumns =
+    [
+        "ID", "KIND", "ISSUER_KEY", "ISSUER", "OWNER_KEY", "OWNER_NAME", "DEDUP_KEY", "CORRELATION_ID", "ENTRY_TYPE", "STATUS", "PAYLOAD", "METADATA",
+        "ATTEMPTS", "NEXT_ATTEMPT_AT", "LAST_ERROR", "CREATED_AT",
+    ];
+
+    private static readonly string[] StreamInsertColumns =
+    [
+        "RECEIVER", "RECEIVER_KEY", "STATUS", "STATUS_REASON", "CONFIGURATION", "REQUEST", "ATTRIBUTES", "CREATED_AT", "UPDATED_AT", "GENERATION",
+        "ISSUER_KEY", "STREAM_ID", "ISSUER",
+    ];
+
+    /// <param name="dialect">the SQL that differs between databases, <see cref="SsfDbDialect.Standard"/> if <see langword="null"/></param>
+    /// <param name="tablePrefix">the prefix of the table names</param>
+    /// <exception cref="ArgumentException">if the prefix is no part of a name</exception>
+    public SsfTransmitterDbStatements(SsfDbDialect? dialect = null, string tablePrefix = DbSsfTransmitterSchema.DefaultTablePrefix)
+    {
+        Dialect = dialect ?? SsfDbDialect.Standard;
+        // refused here if it is not a name, and not with the first statement
+        _ = DbSsfTransmitterSchema.Table(tablePrefix, "OUTBOX");
+        TablePrefix = tablePrefix;
+    }
+
+    /// <summary>
+    /// The statements for a database: those of its dialect, see <see cref="SsfDbDialect.Of"/>.
+    /// </summary>
+    /// <param name="db">tells which database it is</param>
+    /// <param name="tablePrefix">the prefix of the table names</param>
+    /// <param name="cancellationToken">cancels the call</param>
+    public static async ValueTask<SsfTransmitterDbStatements> OfAsync(ISsfDbOperations db, string tablePrefix = DbSsfTransmitterSchema.DefaultTablePrefix,
+            CancellationToken cancellationToken = default)
+    {
+        ArgumentNullException.ThrowIfNull(db);
+        return SsfDbDialect.Of(await db.DatabaseProductNameAsync(cancellationToken).ConfigureAwait(false)).Statements(tablePrefix);
+    }
+
+    /// <summary>
+    /// The SQL that differs between databases.
+    /// </summary>
+    public SsfDbDialect Dialect { get; }
+
+    /// <summary>
+    /// The prefix of the table names, <c>EASYSSF_</c> by default.
+    /// </summary>
+    public string TablePrefix { get; }
+
+    /// <summary>
+    /// The name of the outbox table.
+    /// </summary>
+    public virtual string OutboxTable => DbSsfTransmitterSchema.Table(TablePrefix, "OUTBOX");
+
+    /// <summary>
+    /// The name of the stream table.
+    /// </summary>
+    public virtual string StreamTable => DbSsfTransmitterSchema.Table(TablePrefix, "STREAM");
+
+    /// <summary>
+    /// The name of the table of the subjects of the streams.
+    /// </summary>
+    public virtual string StreamSubjectTable => DbSsfTransmitterSchema.Table(TablePrefix, "STREAM_SUBJECT");
+
+    /// <summary>
+    /// The name of the lock table.
+    /// </summary>
+    public virtual string LockTable => DbSsfTransmitterSchema.Table(TablePrefix, "LOCK");
+
+    // ---- the outbox
+
+    /// <summary>
+    /// Queues an entry; does nothing, or is refused by the unique key, when the stream has an
+    /// entry with that <c>jti</c> already.
+    /// <para>
+    /// Parameters: ID, KIND, ISSUER_KEY, ISSUER, OWNER_KEY, OWNER_NAME, DEDUP_KEY, CORRELATION_ID,
+    /// ENTRY_TYPE, STATUS, PAYLOAD, METADATA, ATTEMPTS, NEXT_ATTEMPT_AT, LAST_ERROR, CREATED_AT,
+    /// and SETTLED_AT if the entry is settled.
+    /// </para>
+    /// </summary>
+    /// <param name="settled">
+    /// whether the entry has a time it was settled at; one that has none gets no parameter for it,
+    /// as a parameter that is <c>NULL</c> has no type, which PostgreSQL does not take for a number
+    /// </param>
+    public virtual string OutboxInsert(bool settled)
+    {
+        return Dialect.InsertIgnoringDuplicates(OutboxTable, settled ? [.. OutboxInsertColumns, "SETTLED_AT"] : OutboxInsertColumns, ["DEDUP_KEY"]);
+    }
+
+    /// <summary>
+    /// Whether a stream has an entry with a <c>jti</c>: one column, a row if it has.
+    /// <para>Parameters: DEDUP_KEY.</para>
+    /// </summary>
+    public virtual string OutboxSelectByDedupKey => "SELECT ATTEMPTS FROM " + OutboxTable + " WHERE DEDUP_KEY = ?";
+
+    /// <summary>
+    /// The entries that are due and not claimed, the first to try first: <c>ID</c>, then
+    /// <see cref="OutboxColumns"/>.
+    /// <para>Parameters: KIND, STATUS, the time they are due by, ISSUER_KEY, now.</para>
+    /// </summary>
+    public virtual string OutboxSelectDue => "SELECT ID, " + OutboxColumns + " FROM " + OutboxTable
+        + " WHERE KIND = ? AND STATUS = ? AND NEXT_ATTEMPT_AT <= ? AND ISSUER_KEY = ? AND (CLAIMED_UNTIL IS NULL OR CLAIMED_UNTIL <= ?)"
+        + " ORDER BY NEXT_ATTEMPT_AT, ID";
+
+    /// <summary>
+    /// Takes one entry for a node if it is still due and unclaimed; of two that try, one changes a
+    /// row.
+    /// <para>Parameters: CLAIM_TOKEN, CLAIMED_UNTIL, ID, STATUS, now.</para>
+    /// </summary>
+    public virtual string OutboxClaim => "UPDATE " + OutboxTable
+        + " SET CLAIM_TOKEN = ?, CLAIMED_UNTIL = ? WHERE ID = ? AND STATUS = ? AND (CLAIMED_UNTIL IS NULL OR CLAIMED_UNTIL <= ?)";
+
+    /// <summary>
+    /// The identifiers of the entries that are due and not claimed, the first to try first: one
+    /// column, <c>ID</c>, of the table under the alias <c>o</c>. What <see cref="OutboxClaimDue"/>
+    /// claims from.
+    /// <para>Parameters: KIND, STATUS, the time they are due by, ISSUER_KEY, now.</para>
+    /// </summary>
+    public virtual string OutboxSelectDueIds => "SELECT o.ID FROM " + OutboxTable
+        + " o WHERE o.KIND = ? AND o.STATUS = ? AND o.NEXT_ATTEMPT_AT <= ? AND o.ISSUER_KEY = ? AND (o.CLAIMED_UNTIL IS NULL OR o.CLAIMED_UNTIL <= ?)"
+        + " ORDER BY o.NEXT_ATTEMPT_AT, o.ID";
+
+    /// <summary>
+    /// Takes the entries of <see cref="OutboxSelectDueIds"/> in one statement that passes over rows
+    /// another claim is taking. <see langword="null"/>, which is what a database without such a
+    /// statement answers, makes the store read the candidates with <see cref="OutboxSelectDue"/>
+    /// and take them one by one with <see cref="OutboxClaim"/>.
+    /// <para>Parameters: CLAIM_TOKEN, CLAIMED_UNTIL, then those of <see cref="OutboxSelectDueIds"/>.</para>
+    /// </summary>
+    /// <param name="limit">how many entries to claim at most</param>
+    public virtual string? OutboxClaimDue(int limit)
+    {
+        return Dialect.ClaimSkippingLocked(OutboxTable, OutboxSelectDueIds, limit);
+    }
+
+    /// <summary>
+    /// What one claim took, the first to try first: <see cref="OutboxColumns"/>.
+    /// <para>Parameters: CLAIM_TOKEN, CLAIMED_UNTIL, ISSUER_KEY.</para>
+    /// </summary>
+    public virtual string OutboxSelectClaimedBy => "SELECT " + OutboxColumns + " FROM " + OutboxTable
+        + " WHERE CLAIM_TOKEN = ? AND CLAIMED_UNTIL = ? AND ISSUER_KEY = ? ORDER BY NEXT_ATTEMPT_AT, ID";
+
+    /// <summary>
+    /// The entries of a stream that wait, the oldest first: <see cref="OutboxColumns"/>.
+    /// <para>Parameters: ISSUER_KEY, OWNER_KEY, the two statuses of an entry that waits.</para>
+    /// </summary>
+    public virtual string OutboxSelectWaiting => "SELECT " + OutboxColumns + " FROM " + OutboxTable
+        + " WHERE ISSUER_KEY = ? AND OWNER_KEY = ? AND STATUS IN (?, ?) ORDER BY CREATED_AT, ID";
+
+    /// <summary>
+    /// Records what became of an entry, which is nobody's any more.
+    /// <para>
+    /// Parameters: KIND, STATUS, ATTEMPTS, NEXT_ATTEMPT_AT, LAST_ERROR, METADATA, SETTLED_AT if
+    /// the entry is settled, DEDUP_KEY.
+    /// </para>
+    /// </summary>
+    /// <param name="settled">whether the entry has a time it was settled at, see <see cref="OutboxInsert"/></param>
+    public virtual string OutboxUpdate(bool settled)
+    {
+        return "UPDATE " + OutboxTable + " SET KIND = ?, STATUS = ?, ATTEMPTS = ?, NEXT_ATTEMPT_AT = ?, LAST_ERROR = ?, METADATA = ?,"
+            + " CLAIM_TOKEN = NULL, CLAIMED_UNTIL = NULL, SETTLED_AT = " + (settled ? "?" : "NULL") + " WHERE DEDUP_KEY = ?";
+    }
+
+    /// <summary>
+    /// Removes one entry.
+    /// <para>Parameters: DEDUP_KEY.</para>
+    /// </summary>
+    public virtual string OutboxDelete => "DELETE FROM " + OutboxTable + " WHERE DEDUP_KEY = ?";
+
+    /// <summary>
+    /// Has what waits for a stream pushed or fetched, as the stream is delivered now.
+    /// <para>Parameters: KIND, ISSUER_KEY, OWNER_KEY, the two statuses of an entry that waits.</para>
+    /// </summary>
+    public virtual string OutboxRetarget => "UPDATE " + OutboxTable + " SET KIND = ? WHERE ISSUER_KEY = ? AND OWNER_KEY = ? AND STATUS IN (?, ?)";
+
+    /// <summary>
+    /// Holds what waits for a stream, or lets it go again, but for the events of one type.
+    /// <para>Parameters: the new STATUS, ISSUER_KEY, OWNER_KEY, the STATUS it has, the ENTRY_TYPE that is left alone.</para>
+    /// </summary>
+    public virtual string OutboxChangeStatus => "UPDATE " + OutboxTable + " SET STATUS = ? WHERE ISSUER_KEY = ? AND OWNER_KEY = ? AND STATUS = ? AND ENTRY_TYPE <> ?";
+
+    /// <summary>
+    /// Removes every entry of a stream.
+    /// <para>Parameters: ISSUER_KEY, OWNER_KEY.</para>
+    /// </summary>
+    public virtual string OutboxDeleteOfStream => "DELETE FROM " + OutboxTable + " WHERE ISSUER_KEY = ? AND OWNER_KEY = ?";
+
+    /// <summary>
+    /// Removes what waits for a stream, but for the events of one type.
+    /// <para>Parameters: ISSUER_KEY, OWNER_KEY, the two statuses of an entry that waits, the ENTRY_TYPE that is left alone.</para>
+    /// </summary>
+    public virtual string OutboxDeleteWaitingOfStream => "DELETE FROM " + OutboxTable
+        + " WHERE ISSUER_KEY = ? AND OWNER_KEY = ? AND STATUS IN (?, ?) AND ENTRY_TYPE <> ?";
+
+    /// <summary>
+    /// Removes the entries of a status that were settled long enough ago.
+    /// <para>Parameters: ISSUER_KEY, STATUS, the time before which they were settled.</para>
+    /// </summary>
+    public virtual string OutboxPurge => "DELETE FROM " + OutboxTable + " WHERE ISSUER_KEY = ? AND STATUS = ? AND SETTLED_AT < ?";
+
+    /// <summary>
+    /// Every entry of a transmitter, the oldest first: <see cref="OutboxColumns"/>.
+    /// <para>Parameters: ISSUER_KEY.</para>
+    /// </summary>
+    public virtual string OutboxSelectAll => "SELECT " + OutboxColumns + " FROM " + OutboxTable + " WHERE ISSUER_KEY = ? ORDER BY CREATED_AT, ID";
+
+    // ---- the streams
+
+    /// <summary>
+    /// One stream: <see cref="StreamColumns"/>.
+    /// <para>Parameters: ISSUER_KEY, STREAM_ID.</para>
+    /// </summary>
+    public virtual string StreamSelect => "SELECT " + StreamColumns + " FROM " + StreamTable + " WHERE ISSUER_KEY = ? AND STREAM_ID = ?";
+
+    /// <summary>
+    /// The streams of a transmitter, the oldest first: <see cref="StreamColumns"/>.
+    /// <para>Parameters: ISSUER_KEY.</para>
+    /// </summary>
+    public virtual string StreamSelectAll => "SELECT " + StreamColumns + " FROM " + StreamTable + " WHERE ISSUER_KEY = ? ORDER BY CREATED_AT, STREAM_ID";
+
+    /// <summary>
+    /// The streams of a receiver, the oldest first: <see cref="StreamColumns"/>.
+    /// <para>Parameters: ISSUER_KEY, RECEIVER_KEY.</para>
+    /// </summary>
+    public virtual string StreamSelectOfReceiver => "SELECT " + StreamColumns + " FROM " + StreamTable
+        + " WHERE ISSUER_KEY = ? AND RECEIVER_KEY = ? ORDER BY CREATED_AT, STREAM_ID";
+
+    /// <summary>
+    /// Stores a stream that is there.
+    /// <para>
+    /// Parameters: RECEIVER, RECEIVER_KEY, STATUS, STATUS_REASON, CONFIGURATION, REQUEST,
+    /// ATTRIBUTES, CREATED_AT, UPDATED_AT, GENERATION, ISSUER_KEY, STREAM_ID.
+    /// </para>
+    /// </summary>
+    public virtual string StreamUpdate => "UPDATE " + StreamTable
+        + " SET RECEIVER = ?, RECEIVER_KEY = ?, STATUS = ?, STATUS_REASON = ?, CONFIGURATION = ?, REQUEST = ?, ATTRIBUTES = ?,"
+        + " CREATED_AT = ?, UPDATED_AT = ?, GENERATION = ? WHERE ISSUER_KEY = ? AND STREAM_ID = ?";
+
+    /// <summary>
+    /// Stores a stream that is new; does nothing, or is refused by the key, when another node
+    /// stored it in between.
+    /// <para>Parameters: those of <see cref="StreamUpdate"/>, then ISSUER.</para>
+    /// </summary>
+    public virtual string StreamInsert => Dialect.InsertIgnoringDuplicates(StreamTable, StreamInsertColumns, ["ISSUER_KEY", "STREAM_ID"]);
+
+    /// <summary>
+    /// Removes a stream.
+    /// <para>Parameters: ISSUER_KEY, STREAM_ID.</para>
+    /// </summary>
+    public virtual string StreamDelete => "DELETE FROM " + StreamTable + " WHERE ISSUER_KEY = ? AND STREAM_ID = ?";
+
+    // ---- the subjects of the streams
+
+    /// <summary>
+    /// Removes the subjects of a stream.
+    /// <para>Parameters: ISSUER_KEY, STREAM_ID.</para>
+    /// </summary>
+    public virtual string SubjectDeleteOfStream => "DELETE FROM " + StreamSubjectTable + " WHERE ISSUER_KEY = ? AND STREAM_ID = ?";
+
+    /// <summary>
+    /// Says of a subject a stream knows whether it is followed or left out.
+    /// <para>Parameters: KIND, ISSUER_KEY, SUBJECT_KEY, STREAM_ID.</para>
+    /// </summary>
+    public virtual string SubjectUpdate => "UPDATE " + StreamSubjectTable + " SET KIND = ? WHERE ISSUER_KEY = ? AND SUBJECT_KEY = ? AND STREAM_ID = ?";
+
+    /// <summary>
+    /// Stores a subject a stream did not know; does nothing, or is refused by the key, when
+    /// another node stored it in between.
+    /// <para>Parameters: ISSUER_KEY, SUBJECT_KEY, STREAM_ID, KIND, SUBJECT.</para>
+    /// </summary>
+    public virtual string SubjectInsert => Dialect.InsertIgnoringDuplicates(StreamSubjectTable, ["ISSUER_KEY", "SUBJECT_KEY", "STREAM_ID", "KIND", "SUBJECT"],
+        ["ISSUER_KEY", "SUBJECT_KEY", "STREAM_ID"]);
+
+    /// <summary>
+    /// The subjects of a stream: <c>KIND</c> and <c>SUBJECT</c>.
+    /// <para>Parameters: ISSUER_KEY, STREAM_ID.</para>
+    /// </summary>
+    public virtual string SubjectSelectOfStream => "SELECT KIND, SUBJECT FROM " + StreamSubjectTable + " WHERE ISSUER_KEY = ? AND STREAM_ID = ?";
+
+    // ---- the lock
+
+    /// <summary>
+    /// Takes a lock that is free, has run out, or is the holder's own; of two that try, one
+    /// changes a row.
+    /// <para>Parameters: HOLDER, LOCKED_UNTIL, NAME_KEY, HOLDER, now.</para>
+    /// </summary>
+    public virtual string LockTake => "UPDATE " + LockTable + " SET HOLDER = ?, LOCKED_UNTIL = ? WHERE NAME_KEY = ? AND (HOLDER = ? OR LOCKED_UNTIL <= ?)";
+
+    /// <summary>
+    /// Takes a lock nobody ever had; does nothing, or is refused by the key, when another node
+    /// took it in between.
+    /// <para>Parameters: NAME_KEY, NAME, HOLDER, LOCKED_UNTIL.</para>
+    /// </summary>
+    public virtual string LockInsert => Dialect.InsertIgnoringDuplicates(LockTable, ["NAME_KEY", "NAME", "HOLDER", "LOCKED_UNTIL"], ["NAME_KEY"]);
+
+    /// <summary>
+    /// Gives a lock back: free from now on, and still the row of the lock.
+    /// <para>Parameters: NAME_KEY, HOLDER.</para>
+    /// </summary>
+    public virtual string LockRelease => "UPDATE " + LockTable + " SET LOCKED_UNTIL = 0 WHERE NAME_KEY = ? AND HOLDER = ?";
+}

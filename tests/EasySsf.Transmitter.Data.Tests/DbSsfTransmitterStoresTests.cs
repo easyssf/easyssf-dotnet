@@ -517,6 +517,45 @@ public sealed class DbSsfTransmitterStoresTests
         Assert.Single(pusher.Sets);
     }
 
+    /// <summary>
+    /// An event that is published a second time under its key is no error, and must not be one for
+    /// the database either: PostgreSQL gives up the whole transaction of the caller on a statement
+    /// it refuses, and with it what the application did in that transaction.
+    /// </summary>
+    [Theory]
+    [MemberData(nameof(Databases))]
+    public async Task EventPublishedAgainUnderItsKeyInATransactionLeavesTheTransactionAlone(string kind)
+    {
+        if (kind == TestDatabase.Sqlite)
+        {
+            return;
+        }
+        await using TestDatabase database = await OpenAsync(kind);
+        using SsfSetSigner signer = SsfSetSigner.Generate();
+        await using SsfTransmitter transmitter = Transmitter(database, signer);
+        string streamId = (await transmitter.CreateStreamAsync("receiver", SsfJson.Parse("{}"))).StreamId!;
+        Assert.Equal(1, await transmitter.PublishAsync(SsfCaepEvent.Of("CaepSessionRevoked", null)!, Alice, new SsfPublication(IdempotencyKey: "logout-1")));
+        using (TransactionScope scope = new(TransactionScopeAsyncFlowOption.Enabled))
+        {
+            Assert.Equal(0, await transmitter.PublishAsync(SsfCaepEvent.Of("CaepSessionRevoked", null)!, Alice, new SsfPublication(IdempotencyKey: "logout-1")));
+            // the transaction goes on: what the application does next is done
+            Assert.Equal(1, await transmitter.PublishAsync(SsfCaepEvent.Of("CaepSessionRevoked", null)!, Alice, new SsfPublication(IdempotencyKey: "logout-2")));
+            // and so is a subject that is added a second time, and a stream that is saved again
+            DbSsfStreamStore streams = new(database.Db, Issuer);
+            await streams.AddSubjectAsync(streamId, Alice);
+            await streams.AddSubjectAsync(streamId, Alice);
+            await streams.SaveAsync((await streams.FindAsync(streamId))!);
+            // another node may queue the SET between the look and the insert: the insert itself
+            // finds the row there, which is no statement the database refuses
+            DbSsfOutboxStore outbox = new(database.Db, Issuer);
+            Assert.True(await outbox.AddAsync(Entry(streamId, "raced")));
+            Assert.False(await outbox.AddAsync(Entry(streamId, "raced")));
+            Assert.True(await outbox.AddAsync(Entry(streamId, "after")));
+            scope.Complete();
+        }
+        Assert.Equal(4, (await transmitter.Outbox.ListAsync()).Count);
+    }
+
     private sealed class CountingPusher : ISsfSetPusher
     {
         public System.Collections.Concurrent.ConcurrentBag<string> Sets { get; } = [];

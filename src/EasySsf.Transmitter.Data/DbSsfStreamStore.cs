@@ -24,8 +24,6 @@ namespace EasySsf.Transmitter.Data;
 /// </summary>
 public sealed class DbSsfStreamStore : ISsfStreamStore
 {
-    private const string Columns = "STREAM_ID, RECEIVER, STATUS, STATUS_REASON, CONFIGURATION, REQUEST, ATTRIBUTES, CREATED_AT, UPDATED_AT, GENERATION";
-
     private const string Added = "ADDED";
 
     private const string Removed = "REMOVED";
@@ -36,9 +34,9 @@ public sealed class DbSsfStreamStore : ISsfStreamStore
 
     private readonly string _issuerKey;
 
-    private readonly string _streams;
+    private readonly string _tablePrefix;
 
-    private readonly string _subjects;
+    private SsfTransmitterDbStatements? _statements;
 
     /// <param name="db">runs the statements; one that is bound to a transaction of the application makes the store part of it</param>
     /// <param name="issuer">the issuer of the transmitter the streams are of</param>
@@ -50,27 +48,44 @@ public sealed class DbSsfStreamStore : ISsfStreamStore
         _db = db;
         _issuer = issuer;
         _issuerKey = DbSsfKeys.OfText(issuer);
-        _streams = DbSsfTransmitterSchema.Table(tablePrefix, "STREAM");
-        _subjects = DbSsfTransmitterSchema.Table(tablePrefix, "STREAM_SUBJECT");
+        // refused here if it is no part of a name
+        _ = DbSsfTransmitterSchema.Table(tablePrefix, "STREAM");
+        _tablePrefix = tablePrefix;
+    }
+
+    /// <param name="db">runs the statements; one that is bound to a transaction of the application makes the store part of it</param>
+    /// <param name="issuer">the issuer of the transmitter the streams are of</param>
+    /// <param name="statements">the SQL the store runs, in the place of the statements of the library for the database</param>
+    public DbSsfStreamStore(ISsfDbOperations db, string issuer, SsfTransmitterDbStatements statements)
+        : this(db, issuer, (statements ?? throw new ArgumentNullException(nameof(statements))).TablePrefix)
+    {
+        _statements = statements;
+    }
+
+    private async ValueTask<SsfTransmitterDbStatements> StatementsAsync(CancellationToken cancellationToken)
+    {
+        // those of the database the store is on, asked once
+        return _statements ??= await SsfTransmitterDbStatements.OfAsync(_db, _tablePrefix, cancellationToken).ConfigureAwait(false);
     }
 
     /// <inheritdoc/>
     public async ValueTask<SsfEventStream?> FindAsync(string streamId, CancellationToken cancellationToken = default)
     {
         ArgumentNullException.ThrowIfNull(streamId);
-        IReadOnlyList<SsfEventStream> found = await _db.QueryAsync($"SELECT {Columns} FROM {_streams} WHERE ISSUER_KEY = ? AND STREAM_ID = ?",
-            Read, [_issuerKey, streamId], cancellationToken).ConfigureAwait(false);
+        SsfTransmitterDbStatements statements = await StatementsAsync(cancellationToken).ConfigureAwait(false);
+        IReadOnlyList<SsfEventStream> found = await _db.QueryAsync(statements.StreamSelect, Read, [_issuerKey, streamId], cancellationToken)
+            .ConfigureAwait(false);
         // compared here as well: a collation may take two identifiers for one
         return found.FirstOrDefault(stream => stream.StreamId == streamId);
     }
 
     /// <inheritdoc/>
-    public ValueTask<IReadOnlyList<SsfEventStream>> ListAsync(string? receiver = null, CancellationToken cancellationToken = default)
+    public async ValueTask<IReadOnlyList<SsfEventStream>> ListAsync(string? receiver = null, CancellationToken cancellationToken = default)
     {
+        SsfTransmitterDbStatements statements = await StatementsAsync(cancellationToken).ConfigureAwait(false);
         return (receiver is null)
-            ? _db.QueryAsync($"SELECT {Columns} FROM {_streams} WHERE ISSUER_KEY = ? ORDER BY CREATED_AT, STREAM_ID", Read, [_issuerKey], cancellationToken)
-            : _db.QueryAsync($"SELECT {Columns} FROM {_streams} WHERE ISSUER_KEY = ? AND RECEIVER_KEY = ? ORDER BY CREATED_AT, STREAM_ID", Read,
-                [_issuerKey, DbSsfKeys.OfText(receiver)], cancellationToken);
+            ? await _db.QueryAsync(statements.StreamSelectAll, Read, [_issuerKey], cancellationToken).ConfigureAwait(false)
+            : await _db.QueryAsync(statements.StreamSelectOfReceiver, Read, [_issuerKey, DbSsfKeys.OfText(receiver)], cancellationToken).ConfigureAwait(false);
     }
 
     /// <inheritdoc/>
@@ -90,23 +105,26 @@ public sealed class DbSsfStreamStore : ISsfStreamStore
             stream.Receiver, DbSsfKeys.OfText(stream.Receiver), stream.Status.Value(), SsfUnicode.Storable(stream.Reason), configuration.ToJsonString(),
             stream.Request.ToJsonObject().ToJsonString(), attributes, stream.CreatedAt.ToUnixTimeSeconds(), stream.UpdatedAt.ToUnixTimeSeconds(), stream.Generation,
         ];
-        string update = $"UPDATE {_streams} SET RECEIVER = ?, RECEIVER_KEY = ?, STATUS = ?, STATUS_REASON = ?, CONFIGURATION = ?, REQUEST = ?, ATTRIBUTES = ?,"
-            + " CREATED_AT = ?, UPDATED_AT = ?, GENERATION = ? WHERE ISSUER_KEY = ? AND STREAM_ID = ?";
+        SsfTransmitterDbStatements statements = await StatementsAsync(cancellationToken).ConfigureAwait(false);
         object?[] updateArgs = [.. values, _issuerKey, stream.StreamId];
-        if (await _db.UpdateAsync(update, updateArgs, cancellationToken).ConfigureAwait(false) > 0)
+        if (await _db.UpdateAsync(statements.StreamUpdate, updateArgs, cancellationToken).ConfigureAwait(false) > 0)
         {
             return;
         }
+        bool inserted;
         try
         {
-            await _db.UpdateAsync($"INSERT INTO {_streams} (RECEIVER, RECEIVER_KEY, STATUS, STATUS_REASON, CONFIGURATION, REQUEST, ATTRIBUTES, CREATED_AT,"
-                + " UPDATED_AT, GENERATION, ISSUER_KEY, STREAM_ID, ISSUER) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
-                [.. values, _issuerKey, stream.StreamId, _issuer], cancellationToken).ConfigureAwait(false);
+            inserted = await _db.UpdateAsync(statements.StreamInsert, [.. values, _issuerKey, stream.StreamId, _issuer], cancellationToken)
+                .ConfigureAwait(false) > 0;
         }
         catch (SsfDbDuplicateKeyException)
         {
+            inserted = false;
+        }
+        if (!inserted)
+        {
             // another node stored it in between
-            await _db.UpdateAsync(update, updateArgs, cancellationToken).ConfigureAwait(false);
+            await _db.UpdateAsync(statements.StreamUpdate, updateArgs, cancellationToken).ConfigureAwait(false);
         }
     }
 
@@ -114,9 +132,9 @@ public sealed class DbSsfStreamStore : ISsfStreamStore
     public async ValueTask<bool> DeleteAsync(string streamId, CancellationToken cancellationToken = default)
     {
         ArgumentNullException.ThrowIfNull(streamId);
-        await _db.UpdateAsync($"DELETE FROM {_subjects} WHERE ISSUER_KEY = ? AND STREAM_ID = ?", [_issuerKey, streamId], cancellationToken).ConfigureAwait(false);
-        return await _db.UpdateAsync($"DELETE FROM {_streams} WHERE ISSUER_KEY = ? AND STREAM_ID = ?", [_issuerKey, streamId], cancellationToken)
-            .ConfigureAwait(false) > 0;
+        SsfTransmitterDbStatements statements = await StatementsAsync(cancellationToken).ConfigureAwait(false);
+        await _db.UpdateAsync(statements.SubjectDeleteOfStream, [_issuerKey, streamId], cancellationToken).ConfigureAwait(false);
+        return await _db.UpdateAsync(statements.StreamDelete, [_issuerKey, streamId], cancellationToken).ConfigureAwait(false) > 0;
     }
 
     /// <inheritdoc/>
@@ -137,21 +155,26 @@ public sealed class DbSsfStreamStore : ISsfStreamStore
         ArgumentNullException.ThrowIfNull(subject);
         string json = Canonical(subject.Raw);
         string key = DbSsfKeys.OfText(json);
+        SsfTransmitterDbStatements statements = await StatementsAsync(cancellationToken).ConfigureAwait(false);
         // a subject is followed or left out, the last that was said
-        if (await _db.UpdateAsync($"UPDATE {_subjects} SET KIND = ? WHERE ISSUER_KEY = ? AND SUBJECT_KEY = ? AND STREAM_ID = ?",
-                [kind, _issuerKey, key, streamId], cancellationToken).ConfigureAwait(false) > 0)
+        object?[] update = [kind, _issuerKey, key, streamId];
+        if (await _db.UpdateAsync(statements.SubjectUpdate, update, cancellationToken).ConfigureAwait(false) > 0)
         {
             return;
         }
+        bool inserted;
         try
         {
-            await _db.UpdateAsync($"INSERT INTO {_subjects} (ISSUER_KEY, SUBJECT_KEY, STREAM_ID, KIND, SUBJECT) VALUES (?, ?, ?, ?, ?)",
-                [_issuerKey, key, streamId, kind, json], cancellationToken).ConfigureAwait(false);
+            inserted = await _db.UpdateAsync(statements.SubjectInsert, [_issuerKey, key, streamId, kind, json], cancellationToken).ConfigureAwait(false) > 0;
         }
         catch (SsfDbDuplicateKeyException)
         {
-            await _db.UpdateAsync($"UPDATE {_subjects} SET KIND = ? WHERE ISSUER_KEY = ? AND SUBJECT_KEY = ? AND STREAM_ID = ?",
-                [kind, _issuerKey, key, streamId], cancellationToken).ConfigureAwait(false);
+            inserted = false;
+        }
+        if (!inserted)
+        {
+            // another node stored it in between, perhaps as the other kind
+            await _db.UpdateAsync(statements.SubjectUpdate, update, cancellationToken).ConfigureAwait(false);
         }
     }
 
@@ -164,8 +187,8 @@ public sealed class DbSsfStreamStore : ISsfStreamStore
     {
         ArgumentNullException.ThrowIfNull(streamId);
         ArgumentNullException.ThrowIfNull(subject);
-        IReadOnlyList<(string Kind, SsfSubject Subject)> registered = await _db.QueryAsync(
-            $"SELECT KIND, SUBJECT FROM {_subjects} WHERE ISSUER_KEY = ? AND STREAM_ID = ?",
+        SsfTransmitterDbStatements statements = await StatementsAsync(cancellationToken).ConfigureAwait(false);
+        IReadOnlyList<(string Kind, SsfSubject Subject)> registered = await _db.QueryAsync(statements.SubjectSelectOfStream,
             reader => (reader.GetString(0), SsfSubject.From(SsfJson.Parse(reader.GetString(1)))), [_issuerKey, streamId], cancellationToken).ConfigureAwait(false);
         if (registered.Any(one => one.Kind == Removed && SsfSubjectMatching.StandsFor(one.Subject, subject)))
         {

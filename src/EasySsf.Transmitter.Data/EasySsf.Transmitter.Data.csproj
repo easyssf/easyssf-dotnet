@@ -11,11 +11,10 @@
   </ItemGroup>
 
   <ItemGroup>
-    <!-- the SQL of the tables, the same scripts as in easyssf-transmitter-jdbc of the Java library -->
-    <EmbeddedResource Include="schema.sql" LogicalName="schema.sql" />
-    <EmbeddedResource Include="schema-oracle.sql" LogicalName="schema-oracle.sql" />
-    <EmbeddedResource Include="schema-sqlserver.sql" LogicalName="schema-sqlserver.sql" />
-    <EmbeddedResource Include="migration\*.sql" LogicalName="migration/%(Filename)%(Extension)" />
+    <!-- the SQL of the tables in schema/, the same scripts as in easyssf-transmitter-jdbc of the Java library; a script is
+         known by its name without the folder: schema.sql, migration/V1__baseline.sql -->
+    <EmbeddedResource Include="schema\*.sql" LogicalName="%(Filename)%(Extension)" />
+    <EmbeddedResource Include="schema\migration\*.sql" LogicalName="migration/%(Filename)%(Extension)" />
   </ItemGroup>
 
 </Project>

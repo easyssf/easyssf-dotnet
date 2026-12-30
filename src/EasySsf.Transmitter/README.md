@@ -270,8 +270,10 @@ In an ASP.NET Core application the stores and the lock are registered as `ISsfSt
 | | `EASYSSF_STREAM_SUBJECT` | A row for every subject a stream follows or leaves out |
 | `DbSsfTransmitterLock` | `EASYSSF_LOCK` | Which node changes the streams of a transmitter right now |
 
-The tables are those of `easyssf-transmitter-jdbc` of the Java library, from the same scripts:
-`schema.sql` for a database that is new, and numbered migrations (`V1__baseline`,
+The tables are those of `easyssf-transmitter-jdbc` of the Java library, from the same scripts, in
+[`EasySsf.Transmitter.Data/schema/`](../EasySsf.Transmitter.Data/schema): `schema.sql` for a
+database that is new, with `schema-oracle.sql` and `schema-sqlserver.sql` for the two whose types
+have other names, and numbered migrations in `schema/migration/` (`V1__baseline`,
 `V2__stream_generation`) that `DbSsfTransmitterSchema.MigrateAsync` applies and notes in
 `EASYSSF_SCHEMA_VERSION` as the component `transmitter`, next to the versions of a receiver in the
 same database. `MismatchAsync` says whether the tables are where the release needs them without
@@ -280,6 +282,32 @@ JSON in them is this library's. `EASYSSF_RECEIVER` is created and not used.
 Everything that is looked up is looked up by a column ending in `_KEY`, a SHA-256, so identifiers
 are compared exactly under every collation. Tested on SQLite, PostgreSQL, MySQL and MariaDB.
 
+- **The SQL is the installation's to change.** Every statement the stores run is a member of
+  `SsfTransmitterDbStatements`, with the statement of the library as its default: an installation
+  that needs a hint for the optimizer, another way to lock, or a table with columns of its own
+  overrides the member and gives the statements to the stores. The parameters are bound by
+  position, as the member documents them, and a statement that changes rows keeps the conditions
+  of its `WHERE`, by which the stores tell whether they won against another node.
+
+  ```csharp
+  sealed class AcmeStatements(SsfDbDialect dialect) : SsfTransmitterDbStatements(dialect, "ACME_")
+  {
+      public override string OutboxSelectDue => base.OutboxSelectDue.Replace("SELECT ", "SELECT /*+ INDEX(...) */ ");
+  }
+
+  SsfTransmitterDbStatements statements = new AcmeStatements(SsfDbDialect.Of(await db.DatabaseProductNameAsync()));
+  new DbSsfOutboxStore(db, settings.Issuer, statements);   // and DbSsfStreamStore, DbSsfTransmitterLock
+  ```
+
+  What differs between databases is the `SsfDbDialect`, two statements. The insert that does
+  nothing for a row that is there: a plain `INSERT` whose refusal the stores take for "there
+  already" (`SsfDbDialect.Standard`: MySQL, MariaDB, SQLite), and `ON CONFLICT DO NOTHING` on
+  PostgreSQL (`SsfDbDialect.PostgreSql`), which gives up the whole transaction of the caller on a
+  statement it refuses. And the claim of due SETs that passes over the rows another node is
+  taking (`FOR UPDATE SKIP LOCKED`), which PostgreSQL has; the others claim in two steps, a query
+  and an update for each row, which is as safe and slower. Without statements a store asks the
+  database what it is and takes the dialect for it. `SsfDbDialect.SqlServer` is there as the Java
+  library has it; the stores were not run on SQL Server or Oracle.
 - **Several transmitters** share the tables: every row has its issuer, and a store is made for one.
 - **Several nodes.** `DbSsfOutboxStore.DueAsync` hands a SET to one node at a time: a node claims
   the rows it was handed for `ClaimLease`, five minutes, and writes back what became of them. A

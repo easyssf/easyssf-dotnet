@@ -15,7 +15,9 @@ public sealed class DbSsfTransmitterLock : ISsfTransmitterLock
 {
     private readonly ISsfDbOperations _db;
 
-    private readonly string _table;
+    private readonly string _tablePrefix;
+
+    private SsfTransmitterDbStatements? _statements;
 
     private readonly TimeProvider _timeProvider;
 
@@ -26,8 +28,25 @@ public sealed class DbSsfTransmitterLock : ISsfTransmitterLock
     {
         ArgumentNullException.ThrowIfNull(db);
         _db = db;
-        _table = DbSsfTransmitterSchema.Table(tablePrefix, "LOCK");
+        // refused here if it is no part of a name
+        _ = DbSsfTransmitterSchema.Table(tablePrefix, "LOCK");
+        _tablePrefix = tablePrefix;
         _timeProvider = timeProvider ?? TimeProvider.System;
+    }
+
+    /// <param name="db">runs the statements; not one that is bound to a transaction of the application, which would keep the lock to itself until its commit</param>
+    /// <param name="statements">the SQL the lock runs, in the place of the statements of the library for the database</param>
+    /// <param name="timeProvider">tells the time, for a test that lets it pass</param>
+    public DbSsfTransmitterLock(ISsfDbOperations db, SsfTransmitterDbStatements statements, TimeProvider? timeProvider = null)
+        : this(db, (statements ?? throw new ArgumentNullException(nameof(statements))).TablePrefix, timeProvider)
+    {
+        _statements = statements;
+    }
+
+    private async ValueTask<SsfTransmitterDbStatements> StatementsAsync(CancellationToken cancellationToken)
+    {
+        // those of the database the store is on, asked once
+        return _statements ??= await SsfTransmitterDbStatements.OfAsync(_db, _tablePrefix, cancellationToken).ConfigureAwait(false);
     }
 
     /// <inheritdoc/>
@@ -43,16 +62,15 @@ public sealed class DbSsfTransmitterLock : ISsfTransmitterLock
         long until = now + (long)lease.TotalMilliseconds;
         string key = DbSsfKeys.Of(name);
         // free, run out, or the holder's own: one statement, which only one node wins
-        if (await _db.UpdateAsync($"UPDATE {_table} SET HOLDER = ?, LOCKED_UNTIL = ? WHERE NAME_KEY = ? AND (HOLDER = ? OR LOCKED_UNTIL <= ?)",
-                [holder, until, key, holder, now], cancellationToken).ConfigureAwait(false) == 1)
+        SsfTransmitterDbStatements statements = await StatementsAsync(cancellationToken).ConfigureAwait(false);
+        if (await _db.UpdateAsync(statements.LockTake, [holder, until, key, holder, now], cancellationToken).ConfigureAwait(false) == 1)
         {
             return true;
         }
         // nobody ever had it
         try
         {
-            return await _db.UpdateAsync($"INSERT INTO {_table} (NAME_KEY, NAME, HOLDER, LOCKED_UNTIL) VALUES (?, ?, ?, ?)",
-                [key, name, holder, until], cancellationToken).ConfigureAwait(false) == 1;
+            return await _db.UpdateAsync(statements.LockInsert, [key, name, holder, until], cancellationToken).ConfigureAwait(false) == 1;
         }
         catch (SsfDbDuplicateKeyException)
         {
@@ -66,7 +84,8 @@ public sealed class DbSsfTransmitterLock : ISsfTransmitterLock
         ArgumentException.ThrowIfNullOrWhiteSpace(name);
         ArgumentException.ThrowIfNullOrWhiteSpace(holder);
         // free from now on, and still the row of the lock
-        await _db.UpdateAsync($"UPDATE {_table} SET LOCKED_UNTIL = 0 WHERE NAME_KEY = ? AND HOLDER = ?", [DbSsfKeys.Of(name), holder], cancellationToken)
+        SsfTransmitterDbStatements statements = await StatementsAsync(cancellationToken).ConfigureAwait(false);
+        await _db.UpdateAsync(statements.LockRelease, [DbSsfKeys.Of(name), holder], cancellationToken)
             .ConfigureAwait(false);
     }
 }

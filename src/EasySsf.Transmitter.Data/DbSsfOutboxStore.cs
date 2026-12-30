@@ -30,8 +30,6 @@ namespace EasySsf.Transmitter.Data;
 /// </summary>
 public sealed class DbSsfOutboxStore : ISsfOutboxStore
 {
-    private const string Columns = "OWNER_NAME, CORRELATION_ID, PAYLOAD, ENTRY_TYPE, METADATA, STATUS, ATTEMPTS, NEXT_ATTEMPT_AT, LAST_ERROR, CREATED_AT, SETTLED_AT, KIND";
-
     private const string PushKind = "SET_PUSH";
 
     private const string PollKind = "SET_POLL";
@@ -46,7 +44,9 @@ public sealed class DbSsfOutboxStore : ISsfOutboxStore
 
     private readonly string _issuerKey;
 
-    private readonly string _table;
+    private readonly string _tablePrefix;
+
+    private SsfTransmitterDbStatements? _statements;
 
     private readonly TimeProvider _timeProvider;
 
@@ -61,8 +61,26 @@ public sealed class DbSsfOutboxStore : ISsfOutboxStore
         _db = db;
         _issuer = issuer;
         _issuerKey = DbSsfKeys.OfText(issuer);
-        _table = DbSsfTransmitterSchema.Table(tablePrefix, "OUTBOX");
+        // refused here if it is no part of a name
+        _ = DbSsfTransmitterSchema.Table(tablePrefix, "OUTBOX");
+        _tablePrefix = tablePrefix;
         _timeProvider = timeProvider ?? TimeProvider.System;
+    }
+
+    /// <param name="db">runs the statements; one that is bound to a transaction of the application makes a SET part of it</param>
+    /// <param name="issuer">the issuer of the transmitter the SETs are of</param>
+    /// <param name="statements">the SQL the store runs, in the place of the statements of the library for the database</param>
+    /// <param name="timeProvider">the clock claims are made by, the system clock if <see langword="null"/></param>
+    public DbSsfOutboxStore(ISsfDbOperations db, string issuer, SsfTransmitterDbStatements statements, TimeProvider? timeProvider = null)
+        : this(db, issuer, (statements ?? throw new ArgumentNullException(nameof(statements))).TablePrefix, timeProvider)
+    {
+        _statements = statements;
+    }
+
+    private async ValueTask<SsfTransmitterDbStatements> StatementsAsync(CancellationToken cancellationToken)
+    {
+        // those of the database the store is on, asked once
+        return _statements ??= await SsfTransmitterDbStatements.OfAsync(_db, _tablePrefix, cancellationToken).ConfigureAwait(false);
     }
 
     /// <summary>
@@ -84,20 +102,17 @@ public sealed class DbSsfOutboxStore : ISsfOutboxStore
         // ordered by the time and, within a millisecond, by the order of this node
         string id = created.ToString("x12", CultureInfo.InvariantCulture) + "-" + (Interlocked.Increment(ref _sequence) & 0xFFFFFFFF).ToString("x8", CultureInfo.InvariantCulture)
             + "-" + Guid.NewGuid().ToString("N")[..14];
+        SsfTransmitterDbStatements statements = await StatementsAsync(cancellationToken).ConfigureAwait(false);
         try
         {
-            // a time that is not known is written as NULL in the statement: as a parameter it has no
-            // type, which PostgreSQL does not take for a number
-            await _db.UpdateAsync($"INSERT INTO {_table} (ID, KIND, ISSUER_KEY, ISSUER, OWNER_KEY, OWNER_NAME, DEDUP_KEY, CORRELATION_ID, ENTRY_TYPE, STATUS, PAYLOAD,"
-                + " METADATA, ATTEMPTS, NEXT_ATTEMPT_AT, LAST_ERROR, CREATED_AT, SETTLED_AT) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, "
-                + ((entry.SettledAt is null) ? "NULL" : "?") + ")",
+            // no row for a SET the stream has, whether the database says so or refuses the statement
+            return await _db.UpdateAsync(statements.OutboxInsert(entry.SettledAt is not null),
                 WithTime(
                 [
                     id, Kind(entry), _issuerKey, _issuer, DbSsfKeys.OfText(entry.StreamId), entry.StreamId, DedupKey(entry.StreamId, entry.Jti), entry.Jti,
                     entry.EventType, Status(entry.Status), entry.Set, Metadata(entry), entry.Attempts, entry.NextAttemptAt.ToUnixTimeMilliseconds(),
                     Error(entry.LastError), created,
-                ], entry.SettledAt), cancellationToken).ConfigureAwait(false);
-            return true;
+                ], entry.SettledAt), cancellationToken).ConfigureAwait(false) > 0;
         }
         catch (SsfDbDuplicateKeyException)
         {
@@ -109,7 +124,8 @@ public sealed class DbSsfOutboxStore : ISsfOutboxStore
     /// <inheritdoc/>
     public async ValueTask<bool> ContainsAsync(string streamId, string jti, CancellationToken cancellationToken = default)
     {
-        return (await _db.QueryAsync($"SELECT ATTEMPTS FROM {_table} WHERE DEDUP_KEY = ?", 1, reader => reader.GetInt32(0), [DedupKey(streamId, jti)],
+        SsfTransmitterDbStatements statements = await StatementsAsync(cancellationToken).ConfigureAwait(false);
+        return (await _db.QueryAsync(statements.OutboxSelectByDedupKey, 1, reader => reader.GetInt32(0), [DedupKey(streamId, jti)],
             cancellationToken).ConfigureAwait(false)).Count > 0;
     }
 
@@ -119,17 +135,27 @@ public sealed class DbSsfOutboxStore : ISsfOutboxStore
         // claims are made by the clock of the store: the caller's may be one a test moves
         long due = now.ToUnixTimeMilliseconds();
         long clock = _timeProvider.GetUtcNow().ToUnixTimeMilliseconds();
-        IReadOnlyList<(string Id, SsfOutboxEntry Entry)> candidates = await _db.QueryAsync(
-            $"SELECT ID, {Columns} FROM {_table} WHERE KIND = ? AND STATUS = ? AND NEXT_ATTEMPT_AT <= ? AND ISSUER_KEY = ?"
-            + " AND (CLAIMED_UNTIL IS NULL OR CLAIMED_UNTIL <= ?) ORDER BY NEXT_ATTEMPT_AT, ID", limit,
-            reader => (reader.GetString(0), Read(reader, 1)), [PushKind, Status(SsfOutboxStatus.Pending), due, _issuerKey, clock], cancellationToken).ConfigureAwait(false);
+        long until = clock + (long)ClaimLease.TotalMilliseconds;
+        string pending = Status(SsfOutboxStatus.Pending);
         string token = Guid.NewGuid().ToString();
+        SsfTransmitterDbStatements statements = await StatementsAsync(cancellationToken).ConfigureAwait(false);
+        if (limit > 0 && limit < int.MaxValue && statements.OutboxClaimDue(limit) is { } claimDue)
+        {
+            // in one statement, which passes over what another node is taking right now
+            if (await _db.UpdateAsync(claimDue, [token, until, PushKind, pending, due, _issuerKey, clock], cancellationToken).ConfigureAwait(false) == 0)
+            {
+                return [];
+            }
+            return await _db.QueryAsync(statements.OutboxSelectClaimedBy, reader => Read(reader, 0), [token, until, _issuerKey], cancellationToken)
+                .ConfigureAwait(false);
+        }
+        IReadOnlyList<(string Id, SsfOutboxEntry Entry)> candidates = await _db.QueryAsync(statements.OutboxSelectDue, limit,
+            reader => (reader.GetString(0), Read(reader, 1)), [PushKind, pending, due, _issuerKey, clock], cancellationToken).ConfigureAwait(false);
         List<SsfOutboxEntry> claimed = [];
         foreach ((string id, SsfOutboxEntry entry) in candidates)
         {
             // one node gets the row: the others find it claimed
-            if (await _db.UpdateAsync($"UPDATE {_table} SET CLAIM_TOKEN = ?, CLAIMED_UNTIL = ? WHERE ID = ? AND STATUS = ? AND (CLAIMED_UNTIL IS NULL OR CLAIMED_UNTIL <= ?)",
-                    [token, clock + (long)ClaimLease.TotalMilliseconds, id, Status(SsfOutboxStatus.Pending), clock], cancellationToken).ConfigureAwait(false) == 1)
+            if (await _db.UpdateAsync(statements.OutboxClaim, [token, until, id, pending, clock], cancellationToken).ConfigureAwait(false) == 1)
             {
                 claimed.Add(entry);
             }
@@ -138,11 +164,11 @@ public sealed class DbSsfOutboxStore : ISsfOutboxStore
     }
 
     /// <inheritdoc/>
-    public ValueTask<IReadOnlyList<SsfOutboxEntry>> WaitingAsync(string streamId, int limit, CancellationToken cancellationToken = default)
+    public async ValueTask<IReadOnlyList<SsfOutboxEntry>> WaitingAsync(string streamId, int limit, CancellationToken cancellationToken = default)
     {
-        return _db.QueryAsync($"SELECT {Columns} FROM {_table} WHERE ISSUER_KEY = ? AND OWNER_KEY = ? AND STATUS IN (?, ?) ORDER BY CREATED_AT, ID",
-            (limit == int.MaxValue) ? 0 : limit, reader => Read(reader, 0),
-            [_issuerKey, DbSsfKeys.OfText(streamId), Status(SsfOutboxStatus.Pending), Status(SsfOutboxStatus.Held)], cancellationToken);
+        SsfTransmitterDbStatements statements = await StatementsAsync(cancellationToken).ConfigureAwait(false);
+        return await _db.QueryAsync(statements.OutboxSelectWaiting, (limit == int.MaxValue) ? 0 : limit, reader => Read(reader, 0),
+            [_issuerKey, DbSsfKeys.OfText(streamId), Status(SsfOutboxStatus.Pending), Status(SsfOutboxStatus.Held)], cancellationToken).ConfigureAwait(false);
     }
 
     /// <inheritdoc/>
@@ -150,8 +176,8 @@ public sealed class DbSsfOutboxStore : ISsfOutboxStore
     {
         ArgumentNullException.ThrowIfNull(entry);
         // what became of it, and it is nobody's any more
-        await _db.UpdateAsync($"UPDATE {_table} SET KIND = ?, STATUS = ?, ATTEMPTS = ?, NEXT_ATTEMPT_AT = ?, LAST_ERROR = ?, METADATA = ?,"
-            + " CLAIM_TOKEN = NULL, CLAIMED_UNTIL = NULL, SETTLED_AT = " + ((entry.SettledAt is null) ? "NULL" : "?") + " WHERE DEDUP_KEY = ?",
+        SsfTransmitterDbStatements statements = await StatementsAsync(cancellationToken).ConfigureAwait(false);
+        await _db.UpdateAsync(statements.OutboxUpdate(entry.SettledAt is not null),
             [
                 .. WithTime(
                 [
@@ -164,13 +190,15 @@ public sealed class DbSsfOutboxStore : ISsfOutboxStore
     /// <inheritdoc/>
     public async ValueTask RemoveAsync(string streamId, string jti, CancellationToken cancellationToken = default)
     {
-        await _db.UpdateAsync($"DELETE FROM {_table} WHERE DEDUP_KEY = ?", [DedupKey(streamId, jti)], cancellationToken).ConfigureAwait(false);
+        SsfTransmitterDbStatements statements = await StatementsAsync(cancellationToken).ConfigureAwait(false);
+        await _db.UpdateAsync(statements.OutboxDelete, [DedupKey(streamId, jti)], cancellationToken).ConfigureAwait(false);
     }
 
     /// <inheritdoc/>
     public async ValueTask RetargetAsync(string streamId, bool pushed, CancellationToken cancellationToken = default)
     {
-        await _db.UpdateAsync($"UPDATE {_table} SET KIND = ? WHERE ISSUER_KEY = ? AND OWNER_KEY = ? AND STATUS IN (?, ?)",
+        SsfTransmitterDbStatements statements = await StatementsAsync(cancellationToken).ConfigureAwait(false);
+        await _db.UpdateAsync(statements.OutboxRetarget,
             [pushed ? PushKind : PollKind, _issuerKey, DbSsfKeys.OfText(streamId), Status(SsfOutboxStatus.Pending), Status(SsfOutboxStatus.Held)], cancellationToken)
             .ConfigureAwait(false);
     }
@@ -193,20 +221,22 @@ public sealed class DbSsfOutboxStore : ISsfOutboxStore
     /// </summary>
     private async ValueTask ChangeAsync(string streamId, SsfOutboxStatus from, SsfOutboxStatus to, CancellationToken cancellationToken)
     {
-        await _db.UpdateAsync($"UPDATE {_table} SET STATUS = ? WHERE ISSUER_KEY = ? AND OWNER_KEY = ? AND STATUS = ? AND ENTRY_TYPE <> ?",
+        SsfTransmitterDbStatements statements = await StatementsAsync(cancellationToken).ConfigureAwait(false);
+        await _db.UpdateAsync(statements.OutboxChangeStatus,
             [Status(to), _issuerKey, DbSsfKeys.OfText(streamId), Status(from), SsfEventTypes.SsfStreamUpdated], cancellationToken).ConfigureAwait(false);
     }
 
     /// <inheritdoc/>
     public async ValueTask DiscardAsync(string streamId, bool everything, CancellationToken cancellationToken = default)
     {
+        SsfTransmitterDbStatements statements = await StatementsAsync(cancellationToken).ConfigureAwait(false);
         if (everything)
         {
-            await _db.UpdateAsync($"DELETE FROM {_table} WHERE ISSUER_KEY = ? AND OWNER_KEY = ?", [_issuerKey, DbSsfKeys.OfText(streamId)], cancellationToken)
+            await _db.UpdateAsync(statements.OutboxDeleteOfStream, [_issuerKey, DbSsfKeys.OfText(streamId)], cancellationToken)
                 .ConfigureAwait(false);
             return;
         }
-        await _db.UpdateAsync($"DELETE FROM {_table} WHERE ISSUER_KEY = ? AND OWNER_KEY = ? AND STATUS IN (?, ?) AND ENTRY_TYPE <> ?",
+        await _db.UpdateAsync(statements.OutboxDeleteWaitingOfStream,
             [_issuerKey, DbSsfKeys.OfText(streamId), Status(SsfOutboxStatus.Pending), Status(SsfOutboxStatus.Held), SsfEventTypes.SsfStreamUpdated], cancellationToken)
             .ConfigureAwait(false);
     }
@@ -214,16 +244,18 @@ public sealed class DbSsfOutboxStore : ISsfOutboxStore
     /// <inheritdoc/>
     public async ValueTask PurgeAsync(DateTimeOffset deliveredBefore, DateTimeOffset deadBefore, CancellationToken cancellationToken = default)
     {
-        await _db.UpdateAsync($"DELETE FROM {_table} WHERE ISSUER_KEY = ? AND STATUS = ? AND SETTLED_AT < ?",
+        SsfTransmitterDbStatements statements = await StatementsAsync(cancellationToken).ConfigureAwait(false);
+        await _db.UpdateAsync(statements.OutboxPurge,
             [_issuerKey, Status(SsfOutboxStatus.Delivered), deliveredBefore.ToUnixTimeMilliseconds()], cancellationToken).ConfigureAwait(false);
-        await _db.UpdateAsync($"DELETE FROM {_table} WHERE ISSUER_KEY = ? AND STATUS = ? AND SETTLED_AT < ?",
+        await _db.UpdateAsync(statements.OutboxPurge,
             [_issuerKey, Status(SsfOutboxStatus.Dead), deadBefore.ToUnixTimeMilliseconds()], cancellationToken).ConfigureAwait(false);
     }
 
     /// <inheritdoc/>
-    public ValueTask<IReadOnlyList<SsfOutboxEntry>> ListAsync(CancellationToken cancellationToken = default)
+    public async ValueTask<IReadOnlyList<SsfOutboxEntry>> ListAsync(CancellationToken cancellationToken = default)
     {
-        return _db.QueryAsync($"SELECT {Columns} FROM {_table} WHERE ISSUER_KEY = ? ORDER BY CREATED_AT, ID", reader => Read(reader, 0), [_issuerKey], cancellationToken);
+        SsfTransmitterDbStatements statements = await StatementsAsync(cancellationToken).ConfigureAwait(false);
+        return await _db.QueryAsync(statements.OutboxSelectAll, reader => Read(reader, 0), [_issuerKey], cancellationToken).ConfigureAwait(false);
     }
 
     private static SsfOutboxEntry Read(DbDataReader reader, int at)
