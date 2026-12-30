@@ -6,7 +6,8 @@ use the types of `EasySsf.Core` from the producing side before 1.0 fixes them, a
 the receiver can be tested against without Keycloak. It follows the transmitter of
 [easyssf for Java](https://github.com/easyssf/easyssf/tree/main/easyssf-transmitter), which is a
 proof of concept on the same terms. By default everything is in memory;
-[`EasySsf.Transmitter.Data`](../EasySsf.Transmitter.Data) keeps it in a database and
+[`EasySsf.Transmitter.Data`](../EasySsf.Transmitter.Data) keeps it in a database,
+[`EasySsf.Transmitter.Hosting`](../EasySsf.Transmitter.Hosting) makes it part of any .NET host and
 [`EasySsf.Transmitter.AspNetCore`](../EasySsf.Transmitter.AspNetCore) serves it from an ASP.NET Core
 application.
 
@@ -51,10 +52,20 @@ request below the issuer and the one for `/.well-known/ssf-configuration`, or as
 which is how the tests run the receiver of this repository against it
 (`SsfTransmitterReceiverTests`).
 
-### In an ASP.NET Core application
+### In a host
 
-[`EasySsf.Transmitter.AspNetCore`](../EasySsf.Transmitter.AspNetCore), not published either, makes
-an application a transmitter from its configuration:
+Two packages, not published either, make an application a transmitter from its configuration, as
+the receiver has them:
+
+| | |
+|---|---|
+| [`EasySsf.Transmitter.Hosting`](../EasySsf.Transmitter.Hosting) | For any .NET host, a worker as well: the options bound from `EasySsf:Transmitter`, `AddSsfTransmitter()`, the background service that delivers, the metrics and the health check. No web stack. |
+| [`EasySsf.Transmitter.AspNetCore`](../EasySsf.Transmitter.AspNetCore) | On top of it, for an ASP.NET Core application: `MapSsfTransmitter()` for the endpoints, `MapSsfTransmitterOutbox()` for whoever operates the transmitter, and `AddSsfTransmitterSecretProtection()`. |
+
+A worker that only publishes and pushes needs the first: `AddSsfTransmitter()` gives it an
+`SsfTransmitter` to publish with and delivers from the outbox in the background. The endpoints are
+a service of it as well, `SsfTransmitterEndpoints`, for whatever serves HTTP if it is not ASP.NET
+Core. In an ASP.NET Core application:
 
 ```csharp
 builder.Services.AddSsfTransmitter(builder.Configuration.GetSection("EasySsf:Transmitter"));

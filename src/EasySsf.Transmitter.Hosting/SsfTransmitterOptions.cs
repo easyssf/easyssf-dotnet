@@ -3,7 +3,7 @@ using EasySsf.Core.Stream;
 using EasySsf.Transmitter.Auth;
 using EasySsf.Transmitter.Registration;
 
-namespace EasySsf.Transmitter.AspNetCore;
+namespace EasySsf.Transmitter.Hosting;
 
 /// <summary>
 /// The transmitter of an application, bound from the configuration section

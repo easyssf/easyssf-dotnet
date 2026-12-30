@@ -8,6 +8,7 @@
     <Project Path="src/EasySsf.Testing/EasySsf.Testing.csproj" />
     <Project Path="src/EasySsf.Testing.Conformance/EasySsf.Testing.Conformance.csproj" />
     <Project Path="src/EasySsf.Transmitter/EasySsf.Transmitter.csproj" />
+    <Project Path="src/EasySsf.Transmitter.Hosting/EasySsf.Transmitter.Hosting.csproj" />
     <Project Path="src/EasySsf.Transmitter.AspNetCore/EasySsf.Transmitter.AspNetCore.csproj" />
     <Project Path="src/EasySsf.Transmitter.Data/EasySsf.Transmitter.Data.csproj" />
   </Folder>
@@ -31,6 +32,7 @@
     <Project Path="tests/EasySsf.Examples.ScimProvisioning.Tests/EasySsf.Examples.ScimProvisioning.Tests.csproj" />
     <Project Path="tests/EasySsf.Examples.Transmitter.Tests/EasySsf.Examples.Transmitter.Tests.csproj" />
     <Project Path="tests/EasySsf.Transmitter.Tests/EasySsf.Transmitter.Tests.csproj" />
+    <Project Path="tests/EasySsf.Transmitter.Hosting.Tests/EasySsf.Transmitter.Hosting.Tests.csproj" />
     <Project Path="tests/EasySsf.Transmitter.AspNetCore.Tests/EasySsf.Transmitter.AspNetCore.Tests.csproj" />
     <Project Path="tests/EasySsf.Transmitter.Data.Tests/EasySsf.Transmitter.Data.Tests.csproj" />
   </Folder>

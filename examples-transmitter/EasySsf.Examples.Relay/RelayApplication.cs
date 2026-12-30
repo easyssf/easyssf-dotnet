@@ -1,8 +1,9 @@
 using EasySsf.Receiver.Hosting;
 using EasySsf.Transmitter.AspNetCore;
+using EasySsf.Transmitter.Hosting;
 
 // the receiver has options for each of its transmitters under the same name
-using SsfTransmitterOptions = EasySsf.Transmitter.AspNetCore.SsfTransmitterOptions;
+using SsfTransmitterOptions = EasySsf.Transmitter.Hosting.SsfTransmitterOptions;
 
 namespace EasySsf.Examples.Relay;
 

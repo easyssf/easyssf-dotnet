@@ -1,8 +1,7 @@
 <Project Sdk="Microsoft.NET.Sdk">
 
   <PropertyGroup>
-    <EnableConfigurationBindingGenerator>true</EnableConfigurationBindingGenerator>
-    <Description>EXPERIMENTAL, a proof of concept: makes an ASP.NET Core application the minimal SSF transmitter of EasySsf.Transmitter, from the configuration section EasySsf:Transmitter: AddSsfTransmitter() and MapSsfTransmitter().</Description>
+    <Description>EXPERIMENTAL, a proof of concept: ASP.NET Core integration of the minimal SSF transmitter of EasySsf.Transmitter: MapSsfTransmitter() for its endpoints, MapSsfTransmitterOutbox() for whoever operates it, and the header of a push kept with Data Protection.</Description>
     <!-- built and tested with the solution, not published, as EasySsf.Transmitter -->
     <IsPackable>false</IsPackable>
   </PropertyGroup>
@@ -12,7 +11,7 @@
   </ItemGroup>
 
   <ItemGroup>
-    <ProjectReference Include="..\EasySsf.Transmitter\EasySsf.Transmitter.csproj" />
+    <ProjectReference Include="..\EasySsf.Transmitter.Hosting\EasySsf.Transmitter.Hosting.csproj" />
   </ItemGroup>
 
 </Project>

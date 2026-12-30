@@ -5,7 +5,7 @@ using Microsoft.Extensions.Diagnostics.HealthChecks;
 using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Options;
 
-namespace EasySsf.Transmitter.AspNetCore;
+namespace EasySsf.Transmitter.Hosting;
 
 /// <summary>
 /// Health of the SSF transmitter: whether its outbox can be read. Without it nothing can be queued

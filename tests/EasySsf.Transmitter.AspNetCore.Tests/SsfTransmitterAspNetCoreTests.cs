@@ -15,6 +15,7 @@ using EasySsf.Receiver.Stream;
 using EasySsf.Receiver.Transmitter;
 using EasySsf.Transmitter.AspNetCore;
 using EasySsf.Transmitter.Auth;
+using EasySsf.Transmitter.Hosting;
 using EasySsf.Transmitter.Metrics;
 using EasySsf.Transmitter.Outbox;
 using EasySsf.Transmitter.Registration;

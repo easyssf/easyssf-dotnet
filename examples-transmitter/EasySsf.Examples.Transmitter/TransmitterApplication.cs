@@ -4,6 +4,7 @@ using EasySsf.Core.Data;
 using EasySsf.Transmitter;
 using EasySsf.Transmitter.AspNetCore;
 using EasySsf.Transmitter.Data;
+using EasySsf.Transmitter.Hosting;
 using EasySsf.Transmitter.Outbox;
 using EasySsf.Transmitter.Registration;
 using EasySsf.Transmitter.Stream;

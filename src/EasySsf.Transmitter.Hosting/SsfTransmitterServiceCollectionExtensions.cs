@@ -17,7 +17,7 @@ using Microsoft.Extensions.Hosting;
 using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Options;
 
-namespace EasySsf.Transmitter.AspNetCore;
+namespace EasySsf.Transmitter.Hosting;
 
 /// <summary>
 /// Makes an application a transmitter.

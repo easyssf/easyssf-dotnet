@@ -208,9 +208,11 @@ prereleases follow the Java development line (`0.7.0-alpha.N` alongside `0.7.0-S
   A receiver can also be known by asking its authorization server about its token (RFC 7662), and
   access tokens bound to a client certificate (RFC 8705) or to a key (DPoP, RFC 9449) are accepted
   from their holder only.
-  [`EasySsf.Transmitter.AspNetCore`](src/EasySsf.Transmitter.AspNetCore), not published either,
-  makes an ASP.NET Core application a transmitter from the configuration section
-  `EasySsf:Transmitter` with `AddSsfTransmitter()` and `MapSsfTransmitter()`.
+  [`EasySsf.Transmitter.Hosting`](src/EasySsf.Transmitter.Hosting), not published either, makes
+  any .NET host a transmitter from the configuration section `EasySsf:Transmitter` with
+  `AddSsfTransmitter()`, a worker without a web stack as well, and
+  [`EasySsf.Transmitter.AspNetCore`](src/EasySsf.Transmitter.AspNetCore) serves its endpoints in an
+  ASP.NET Core application with `MapSsfTransmitter()`: the split the receiver has.
   [`EasySsf.Transmitter.Data`](src/EasySsf.Transmitter.Data), not published either, keeps the
   outbox, the streams and their subjects in a database, on the tables of the Java library's
   `easyssf-transmitter-jdbc`, so that a transmitter survives a restart, runs on several nodes, and

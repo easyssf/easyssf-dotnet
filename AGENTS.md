@@ -34,7 +34,8 @@ order:
 | `src/EasySsf.Receiver.AspNetCore` | `MapSsfPush()`, the push endpoints, shared and per transmitter; `AddSsfTokenRevocation()` and `AddSsfSessionRevocation()`, the JwtBearer and cookie hooks | Hosting, `Microsoft.AspNetCore.App`, `Microsoft.AspNetCore.Authentication.JwtBearer` |
 | `src/EasySsf.Receiver.Data` | The database stores (processed SETs, revocations, poll acknowledgements) in plain SQL over `ISsfDbOperations`, `DbSsfSchema` with the SQL and the numbered migrations, `AddDatabaseStores()`, the cleanup hosted service | Hosting, `System.Data.Common` |
 | `src/EasySsf.Transmitter` | EXPERIMENTAL, a proof of concept as in the Java repository, `IsPackable=false`: a minimal transmitter in memory (metadata, stream management, fixed token and RFC 9068 access tokens, signing, outbox with push and poll, stream generations, subject registrations asked from the subject, receiver registrations, secret store, metrics, outbox administration), its own `README.md` says what it does and does not; neither the receiver nor the core may depend on it | Core, `Microsoft.Extensions.Logging.Abstractions` |
-| `src/EasySsf.Transmitter.AspNetCore` | EXPERIMENTAL, `IsPackable=false`: options bound from `EasySsf:Transmitter`, `AddSsfTransmitter()`, `MapSsfTransmitter()`, the hosted service that delivers, the health check, `MapSsfTransmitterOutbox()` for operators, the secret store on Data Protection | Transmitter, `Microsoft.AspNetCore.App` |
+| `src/EasySsf.Transmitter.Hosting` | EXPERIMENTAL, `IsPackable=false`: options bound from `EasySsf:Transmitter`, `AddSsfTransmitter()`, options validation, the hosted service that delivers and registers the receivers of the configuration, metrics, the health check; no web stack, for a worker as well | Transmitter, `Microsoft.Extensions.Hosting.Abstractions`, `.Http`, `.Options.ConfigurationExtensions`, `.Diagnostics.HealthChecks` |
+| `src/EasySsf.Transmitter.AspNetCore` | EXPERIMENTAL, `IsPackable=false`: `MapSsfTransmitter()`, `MapSsfTransmitterOutbox()` for operators, the secret store on Data Protection | Transmitter.Hosting, `Microsoft.AspNetCore.App` |
 | `src/EasySsf.Transmitter.Data` | EXPERIMENTAL, `IsPackable=false`: the stores of the transmitter in plain SQL (`DbSsfStreamStore`, `DbSsfStreamSubjectStore`, `DbSsfReceiverRegistrationStore`, `DbSsfOutboxStore`, `DbSsfTransmitterLock`), every statement a member of `SsfTransmitterDbStatements` with what differs between databases in `SsfDbDialect`, `DbSsfTransmitterSchema` with the scripts of the Java `easyssf-transmitter-jdbc` and their migrations in `schema/` | Transmitter (Core has `ISsfDbOperations` and the migrator) |
 | `src/EasySsf.Testing.Conformance` | The conformance harness: the suite in Testcontainers, its API client, the receiver plans, the scenarios a receiver plays (`ConformanceRun`), the expected outcome per module and `ConformancePlanRunner` | Receiver, Testcontainers |
 | `tests/EasySsf.Conformance.Receiver` | The receiver under test for the suite, an ASP.NET Core application (`CtsApplication`) with the `/cts/*` control endpoints and `/ssf/push`; also runs by hand against a local suite | Testing.Conformance, ASP.NET Core |
@@ -43,7 +44,10 @@ order:
 | `tests/EasySsf.*.Tests` | xUnit tests, ported from the Java modules; the AspNetCore tests start Kestrel on a random port, the Data tests run on SQLite files and, opted in, PostgreSQL, MySQL and MariaDB in Docker | the project under test, Testing |
 
 New protocol behaviour goes into `EasySsf.Receiver`, new vocabulary into `EasySsf.Core`, framework
-code only into the Hosting, AspNetCore and Data projects.
+code only into the Hosting, AspNetCore and Data projects. The transmitter is split the same way:
+what a host needs without a web stack goes into `EasySsf.Transmitter.Hosting`, which must not
+reference ASP.NET Core (`HostingPackageBringsNoWebStack`), and only what maps endpoints or needs
+the framework into `EasySsf.Transmitter.AspNetCore`.
 
 ## Porting
 
