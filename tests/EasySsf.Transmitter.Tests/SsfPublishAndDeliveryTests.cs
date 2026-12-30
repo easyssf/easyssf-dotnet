@@ -236,6 +236,42 @@ public sealed class SsfPublishAndDeliveryTests : IAsyncLifetime
     }
 
     /// <summary>
+    /// A publication looks at the SET it queued, not at everything that waits for the stream: the
+    /// stream may have changed since the publisher read it, and only that SET can be wrong for it.
+    /// </summary>
+    [Fact]
+    public async Task PublicationPutsItsOwnSetRightAgainstTheStreamAndReadsNoOther()
+    {
+        ChangingOutbox outbox = new();
+        await using SsfTransmitter transmitter = new(new SsfTransmitterSettings(TransmitterFixture.Issuer) { EventsSupported = ["CaepSessionRevoked"] },
+            _fixture.Signer, new SsfTransmitterParts { OutboxStore = outbox });
+        string streamId = (await transmitter.CreateStreamAsync("receiver", EasySsf.Core.Support.SsfJson.Parse("{}"))).StreamId!;
+        for (int i = 0; i < 20; i++)
+        {
+            await transmitter.PublishAsync(SessionRevoked(), Alice);
+        }
+        outbox.EntriesRead = 0;
+        await transmitter.PublishAsync(SessionRevoked(), Alice);
+        Assert.InRange(outbox.EntriesRead, 0, 1);
+        HashSet<string> before = [.. (await outbox.ListAsync()).Select(entry => entry.Jti)];
+
+        // the stream is paused after the publisher read it and before its SET is queued: held with the others
+        outbox.BeforeNextAdd(() => transmitter.UpdateStatusAsync("receiver",
+            EasySsf.Core.Support.SsfJson.Parse("{\"stream_id\":\"" + streamId + "\",\"status\":\"paused\"}")));
+        await transmitter.PublishAsync(SessionRevoked(), Alice);
+        SsfOutboxEntry late = Assert.Single(await outbox.ListAsync(), entry => !before.Contains(entry.Jti) && !entry.AboutStream);
+        Assert.Equal(SsfOutboxStatus.Held, late.Status);
+
+        // and disabled: the SET of the stream as it was is dropped
+        await transmitter.UpdateStatusAsync("receiver", EasySsf.Core.Support.SsfJson.Parse("{\"stream_id\":\"" + streamId + "\",\"status\":\"enabled\"}"));
+        before = [.. (await outbox.ListAsync()).Select(entry => entry.Jti)];
+        outbox.BeforeNextAdd(() => transmitter.UpdateStatusAsync("receiver",
+            EasySsf.Core.Support.SsfJson.Parse("{\"stream_id\":\"" + streamId + "\",\"status\":\"disabled\"}")));
+        await transmitter.PublishAsync(SessionRevoked(), Alice);
+        Assert.DoesNotContain(await outbox.ListAsync(), entry => !entry.AboutStream);
+    }
+
+    /// <summary>
     /// An outbox that lets a test do something right after one of its reads, and counts what a
     /// poll read of it.
     /// </summary>
@@ -291,7 +327,24 @@ public sealed class SsfPublishAndDeliveryTests : IAsyncLifetime
             return entry;
         }
 
-        public ValueTask<bool> AddAsync(SsfOutboxEntry entry, CancellationToken cancellationToken = default) => _store.AddAsync(entry, cancellationToken);
+        private Func<Task>? _beforeAdd;
+
+        /// <summary>
+        /// Does something once, after a publisher read its stream and before its SET is queued.
+        /// </summary>
+        public void BeforeNextAdd(Func<Task> first)
+        {
+            _beforeAdd = first;
+        }
+
+        public async ValueTask<bool> AddAsync(SsfOutboxEntry entry, CancellationToken cancellationToken = default)
+        {
+            if (!entry.AboutStream && Interlocked.Exchange(ref _beforeAdd, null) is { } first)
+            {
+                await first();
+            }
+            return await _store.AddAsync(entry, cancellationToken);
+        }
 
         public ValueTask<bool> ContainsAsync(string streamId, string jti, CancellationToken cancellationToken = default) => _store.ContainsAsync(streamId, jti, cancellationToken);
 

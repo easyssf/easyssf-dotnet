@@ -290,7 +290,7 @@ public sealed class SsfTransmitter : IAsyncDisposable
         }
         // without a state, which only a receiver that asks has; not counted for the interval a receiver has to keep
         bool queued = await QueueAsync(stream, registration, SsfStreamEvent.Verification(null), StreamSubject(stream), null, null, regardless,
-            cancellationToken).ConfigureAwait(false);
+            cancellationToken).ConfigureAwait(false) is not null;
         WakeUp();
         return queued;
     }
@@ -1228,7 +1228,7 @@ public sealed class SsfTransmitter : IAsyncDisposable
     {
         // the events of one occurrence have one txn (RFC 8417, section 2.2)
         string txn = publication?.Txn ?? Guid.NewGuid().ToString("N");
-        List<string> queued = [];
+        List<(string StreamId, string Jti)> queued = [];
         // SSF 1.0, section 7.1: a stream gets the events of the subjects it follows, or of all but
         // the ones its receiver removed; either is found from the subject, in one look-up
         List<SsfSubject> matching = [.. SsfSubjects.Matching(subject), .. _subjectMatcher.StandingFor(subject) ?? []];
@@ -1259,20 +1259,21 @@ public sealed class SsfTransmitter : IAsyncDisposable
                 _metrics.EventSuppressed(Settings.Issuer, stream.Receiver, reason);
                 continue;
             }
-            if (await QueueAsync(stream, registration, ssfEvent, subject, txn, publication?.IdempotencyKey, false, cancellationToken).ConfigureAwait(false))
+            if (await QueueAsync(stream, registration, ssfEvent, subject, txn, publication?.IdempotencyKey, false, cancellationToken).ConfigureAwait(false) is { } jti)
             {
-                queued.Add(stream.StreamId);
+                queued.Add((stream.StreamId, jti));
             }
         }
         if (queued.Count > 0)
         {
             AfterCommit(async () =>
             {
-                // the stream may have changed since the publisher read it: what waits is put right
-                // against the stream as it is now, which reads what is committed
-                foreach (string streamId in queued)
+                // the stream may have changed since the publisher read it: the SET is put right
+                // against the stream as it is now, which reads what is committed. That SET alone:
+                // what else waits for the stream was put right by whoever queued it
+                foreach ((string streamId, string jti) in queued)
                 {
-                    await ReconcileAsync(streamId, CancellationToken.None).ConfigureAwait(false);
+                    await ReconcileQueuedAsync(streamId, jti, CancellationToken.None).ConfigureAwait(false);
                 }
                 WakeUp();
             });
@@ -1283,8 +1284,8 @@ public sealed class SsfTransmitter : IAsyncDisposable
     /// <summary>
     /// Signs a SET for a stream and queues it, with the generation of the stream as it was read.
     /// </summary>
-    /// <returns>whether it was queued; not a SET the stream has under its idempotency key</returns>
-    private async Task<bool> QueueAsync(SsfEventStream stream, SsfReceiverRegistration? registration, ISsfEvent ssfEvent, SsfSubject subject, string? txn, string? idempotencyKey,
+    /// <returns>the <c>jti</c> of the SET that was queued; <see langword="null"/> if none was, as for a SET the stream has under its idempotency key</returns>
+    private async Task<string?> QueueAsync(SsfEventStream stream, SsfReceiverRegistration? registration, ISsfEvent ssfEvent, SsfSubject subject, string? txn, string? idempotencyKey,
             bool aboutStream, CancellationToken cancellationToken, TimeSpan delay = default)
     {
         // the same event under the same key is the same SET for a stream, however often it is published
@@ -1297,7 +1298,7 @@ public sealed class SsfTransmitter : IAsyncDisposable
             string outcome = await QueueAsync(stream, registration, ssfEvent, subject, txn, idempotencyKey, aboutStream, jti, SsfTraceContext.Of(queueing), delay,
                 cancellationToken).ConfigureAwait(false);
             queueing?.SetTag("outcome", outcome);
-            return outcome == Queued;
+            return (outcome == Queued) ? jti : null;
         }
         catch (Exception ex) when (Failed(queueing, ex))
         {
@@ -1408,6 +1409,54 @@ public sealed class SsfTransmitter : IAsyncDisposable
                 _ = Task.Run(RunAsync);
             }
         };
+    }
+
+    /// <summary>
+    /// Puts a SET that was just queued right against its stream as it is now, which may be another
+    /// than the one its publisher read: dropped if the stream was disabled or is gone, held if it
+    /// was paused, and what waits for the stream is pushed or polled as the stream says. It reads
+    /// that one SET, however much waits for the stream.
+    /// </summary>
+    private async Task ReconcileQueuedAsync(string streamId, string jti, CancellationToken cancellationToken)
+    {
+        await LockStreamsAsync(cancellationToken).ConfigureAwait(false);
+        try
+        {
+            SsfEventStream? stream = await _streams.FindAsync(streamId, cancellationToken).ConfigureAwait(false);
+            if (stream is null)
+            {
+                await _outbox.DiscardAsync(streamId, true, cancellationToken).ConfigureAwait(false);
+                return;
+            }
+            if (await _outbox.FindAsync(streamId, jti, cancellationToken).ConfigureAwait(false) is not
+                { Status: SsfOutboxStatus.Pending or SsfOutboxStatus.Held } entry)
+            {
+                // settled or dropped already
+                return;
+            }
+            if (IsOutdated(entry, stream))
+            {
+                await _outbox.RemoveAsync(streamId, jti, cancellationToken).ConfigureAwait(false);
+                return;
+            }
+            if (entry.Pushed != stream.Delivery.IsPush)
+            {
+                // queued by a publisher that read the stream before its delivery was changed
+                await _outbox.RetargetAsync(streamId, stream.Delivery.IsPush, cancellationToken).ConfigureAwait(false);
+            }
+            if (stream.Status == SsfStreamState.Paused && entry.Status == SsfOutboxStatus.Pending && !entry.AboutStream)
+            {
+                await _outbox.HoldAsync(streamId, cancellationToken).ConfigureAwait(false);
+            }
+            else if (stream.Status == SsfStreamState.Enabled && entry.Status == SsfOutboxStatus.Held)
+            {
+                await _outbox.ReleaseAsync(streamId, cancellationToken).ConfigureAwait(false);
+            }
+        }
+        finally
+        {
+            await UnlockStreamsAsync().ConfigureAwait(false);
+        }
     }
 
     /// <summary>

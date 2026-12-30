@@ -424,6 +424,9 @@ prereleases follow the Java development line (`0.7.0-alpha.N` alongside `0.7.0-S
   which answers whether it wrote now, writes such an entry back only while it is pending and the
   claim is still the row's (`SsfTransmitterDbStatements.OutboxSettle`). An implementation of
   `ISsfOutboxStore` returns `ValueTask<bool>` from `UpdateAsync` now.
+- Experimental transmitter: every publication read everything that waited for each stream it
+  queued a SET for, to put it right against the stream as it is by then. It looks at the SET it
+  queued, which is the only one that can be wrong for the stream.
 - Experimental transmitter: a poll read everything that waited for its stream twice, also for a
   request that only acknowledged. It looks up the SETs the request names one by one and reads as
   many pending SETs as it answers with and one more (`ISsfOutboxStore.PendingAsync`,
