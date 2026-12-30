@@ -51,20 +51,27 @@ public sealed class SsfEventActionHandler : ISsfEventHandler
         ArgumentNullException.ThrowIfNull(configured);
         OrderedDictionary<string, string> resolved = new(StringComparer.Ordinal);
         // what is written in another case came from where the case is not kept, the environment,
-        // which is to win over a file and over the defaults
-        OrderedDictionary<string, string> inAnotherCase = new(StringComparer.Ordinal);
+        // which is to win over a file and over the defaults. An event type keeps the place of its
+        // first entry, whichever entry says what it does
+        HashSet<string> inAnotherCase = new(StringComparer.Ordinal);
         foreach ((string eventType, string action) in configured)
         {
             string uri = SsfEventTypes.ResolveName(eventType) ?? throw new SsfUnknownEventTypeException(eventType, action);
-            if (!string.IsNullOrWhiteSpace(action))
+            if (string.IsNullOrWhiteSpace(action))
             {
-                bool asWritten = uri == SsfEventTypes.Resolve(eventType);
-                (asWritten ? resolved : inAnotherCase)[uri] = SsfEventActions.Normalize(action);
+                continue;
             }
-        }
-        foreach ((string uri, string action) in inAnotherCase)
-        {
-            resolved[uri] = action;
+            bool asWritten = uri == SsfEventTypes.Resolve(eventType);
+            if (asWritten && inAnotherCase.Contains(uri))
+            {
+                continue;
+            }
+            if (!asWritten)
+            {
+                inAnotherCase.Add(uri);
+            }
+            // set in its place if the event type has one already
+            resolved[uri] = SsfEventActions.Normalize(action);
         }
         return resolved;
     }

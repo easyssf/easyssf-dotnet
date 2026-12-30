@@ -78,6 +78,27 @@ public class SsfEventActionHandlerTests
             [new("CaepSessionRevoked", "ignore"), new(SsfEventTypes.CaepSessionRevoked, "log")])).Value);
     }
 
+    [Fact]
+    public void EventTypeKeepsThePlaceOfItsFirstEntryWhicheverEntrySaysWhatItDoes()
+    {
+        IReadOnlyDictionary<string, string> resolved = SsfEventActionHandler.ResolveActionNames(
+        [
+            new("caepsessionrevoked", "ignore"), new("RiscAccountDisabled", "logout-user"), new("urn:example:custom", "log"),
+            new("CaepSessionRevoked", "terminate-session"),
+        ]);
+        Assert.Equal(new KeyValuePair<string, string>[]
+        {
+            new(SsfEventTypes.CaepSessionRevoked, "ignore"), new(SsfEventTypes.RiscAccountDisabled, "logout-user"), new("urn:example:custom", "log"),
+        }, resolved);
+        // and where the entry in another case comes later, as with a default before it
+        resolved = SsfEventActionHandler.ResolveActionNames(
+            [new("CaepSessionRevoked", "terminate-session"), new("RiscAccountDisabled", "logout-user"), new("caepsessionrevoked", "ignore")]);
+        Assert.Equal(new KeyValuePair<string, string>[]
+        {
+            new(SsfEventTypes.CaepSessionRevoked, "ignore"), new(SsfEventTypes.RiscAccountDisabled, "logout-user"),
+        }, resolved);
+    }
+
     [Theory]
     [InlineData("TerminateSession", "terminate-session")]
     [InlineData("TERMINATE_SESSION", "terminate-session")]
