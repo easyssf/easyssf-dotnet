@@ -82,6 +82,26 @@ public sealed class SsfStreamManagementTests : IClassFixture<TestTransmitter>, I
         }
     }
 
+    /// <summary>
+    /// A transmitter may quote the URL it was called with in what it says about an error, or
+    /// another URL of its own.
+    /// </summary>
+    [Fact]
+    public async Task ErrorOfTheTransmitterIsQuotedWithoutTheQueryOfAUrl()
+    {
+        string quoting = "{\"error\":\"invalid_request\",\"error_description\":\"no stream at "
+            + "https://idp.example/streams?stream_id=1&access_token=s3cr3t, see https://user:pw0rd@idp.example/docs\"}";
+        using HttpClient scriptedHttp = new(new ScriptedHttpMessageHandler().Respond(HttpStatusCode.BadRequest, quoting));
+        using SsfTransmitterMetadataResolver metadataResolver = new(_transmitter.Issuer, null, _http);
+        SsfStreamClient client = new(scriptedHttp, SsfTransmitterTokenProviders.Fixed("token"), metadataResolver);
+        SsfStreamException ex = await Assert.ThrowsAsync<SsfStreamException>(() => client.CreateStreamAsync(SsfStreamRequest.Poll(["CaepSessionRevoked"], null)));
+        Assert.DoesNotContain("s3cr3t", ex.Message);
+        Assert.DoesNotContain("pw0rd", ex.Message);
+        Assert.Contains("invalid_request", ex.Message);
+        Assert.Contains("https://idp.example/streams", ex.Message);
+        Assert.Contains("https://idp.example/docs", ex.Message);
+    }
+
     private SsfStreamClient StreamClient(string accessToken)
     {
         return new SsfStreamClient(_http, SsfTransmitterTokenProviders.Fixed(accessToken),

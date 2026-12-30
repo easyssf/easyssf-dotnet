@@ -339,7 +339,10 @@ public sealed class SsfStreamClient
                 text.Append((text.Length == 0) ? ": " : ", ").Append(value.Trim());
             }
         }
-        string result = (text.Length > MaxErrorLength) ? text.ToString(0, MaxErrorLength) + "..." : text.ToString();
+        // a transmitter may quote the URL it was called with, or another one: before the text is
+        // cut, so that no URL is cut in two and left as it is
+        string said = SsfUris.WithoutUrlSecrets(text.ToString())!;
+        string result = (said.Length > MaxErrorLength) ? said[..MaxErrorLength] + "..." : said;
         // a description may quote the request all the same
         if (requestBody?["delivery"] is JsonObject delivery && delivery["authorization_header"] is JsonValue header
                 && header.TryGetValue(out string? secret) && !string.IsNullOrEmpty(secret))

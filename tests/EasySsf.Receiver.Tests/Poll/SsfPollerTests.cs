@@ -217,6 +217,29 @@ public sealed class SsfPollerTests : IClassFixture<TestTransmitter>, IDisposable
         }
     }
 
+    /// <summary>
+    /// What a poll fails with is kept for the health of the application, and may quote another
+    /// URL than the poll endpoint: the token endpoint, or what a handler of the application says.
+    /// </summary>
+    [Fact]
+    public async Task ErrorOfTheLastPollHasNoSecretsOfTheUrlsItQuotes()
+    {
+        SsfPoller poller = Poller(() => new Uri(_transmitter.PollUri),
+            new FailingTokens("Could not obtain an access token from https://user:pw0rd@auth.example/token?key=s3cr3t"));
+        await Assert.ThrowsAnyAsync<Exception>(() => poller.PollNowAsync());
+        Assert.Contains("https://auth.example/token", poller.LastPollError);
+        Assert.DoesNotContain("s3cr3t", poller.LastPollError);
+        Assert.DoesNotContain("pw0rd", poller.LastPollError);
+    }
+
+    private sealed class FailingTokens(string message) : ISsfTransmitterTokenProvider
+    {
+        public ValueTask<string?> GetAccessTokenAsync(CancellationToken cancellationToken = default)
+        {
+            throw new SsfTransmitterUnavailableException(message);
+        }
+    }
+
     private sealed class ThrowingHandler(Exception failure) : HttpMessageHandler
     {
         protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken)

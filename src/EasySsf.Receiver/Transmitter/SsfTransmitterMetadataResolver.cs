@@ -115,7 +115,9 @@ public sealed class SsfTransmitterMetadataResolver : IDisposable
             }
             catch (Exception ex)
             {
-                _logger.LogDebug(ex, "Could not resolve SSF transmitter metadata from {MetadataUri}", SsfUris.ForMessage(metadataUri));
+                // not the exception itself: a cause may name the URL with its query
+                _logger.LogDebug("Could not resolve SSF transmitter metadata from {MetadataUri}: {Cause}", SsfUris.ForMessage(metadataUri),
+                    SsfUris.Describe(ex));
                 failures.Add(ex);
             }
         }

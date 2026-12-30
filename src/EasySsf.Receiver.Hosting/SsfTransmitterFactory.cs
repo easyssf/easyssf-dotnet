@@ -790,6 +790,7 @@ public static class SsfTransmitterFactory
 
     private static string Describe(string name, string issuer)
     {
-        return (name == SsfTransmitter.DefaultName) ? issuer : $"'{name}' ({issuer})";
+        string shown = SsfUris.ForMessage(issuer);
+        return (name == SsfTransmitter.DefaultName) ? shown : $"'{name}' ({shown})";
     }
 }

@@ -458,7 +458,15 @@ prereleases follow the Java development line (`0.7.0-alpha.N` alongside `0.7.0-S
   refused (`TransmitterIssuer`, `TransmitterJwksUrl`, `Poll:EndpointUrl`, `OAuth2:TokenUri`).
   Text that is refused for being no URL is cut before its query and not shown if it has user
   information, and what another exception says is quoted without what the URL that was called
-  holds (`SsfUris.WithoutSecretsOf`).
+  holds (`SsfUris.WithoutSecretsOf`). And where a message of somebody else is kept for the
+  health of the application or logged, every URL it quotes is cut the same way, whichever URL it
+  is (`SsfUris.WithoutUrlSecrets`): `SsfPoller.LastPollError` and
+  `SsfStreamRegistrar.LastError`, which quoted the failure of a token request with the token
+  endpoint as it is, the warnings of the poller and the registrar, and what a transmitter says
+  about an error of a stream request. The lines at debug level about a failed poll, a failed
+  stream setup and metadata that could not be resolved have the types and messages of the causes
+  and no longer the exception with its stack trace (`SsfUris.Describe`). The health check shows
+  the issuer and the JWK Set URL without what such a URL may hold.
 - `MapSsfPush()` mapped the push endpoints of a receiver that was switched off
   (`EasySsf:Receiver:Enabled=false`), which then verified SETs, ran the handlers and recorded
   revocations. A receiver that is switched off has no push endpoint now.

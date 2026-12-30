@@ -1,4 +1,5 @@
 using EasySsf.Core.Metadata;
+using EasySsf.Core.Support;
 using EasySsf.Receiver.Poll;
 using EasySsf.Receiver.Stream;
 using EasySsf.Receiver.Transmitter;
@@ -76,14 +77,14 @@ public sealed class SsfReceiverHealthCheck(IServiceProvider services, IOptions<S
     private static HealthStatus Status(SsfTransmitter transmitter, Dictionary<string, object> details)
     {
         HealthStatus status = HealthStatus.Degraded;
-        details["transmitter"] = transmitter.Issuer;
+        details["transmitter"] = SsfUris.ForMessage(transmitter.Issuer);
         details["delivery"] = (transmitter.Poller is not null) ? "poll" : "push";
 
         SsfTransmitterMetadata? metadata = transmitter.MetadataResolver.ResolvedMetadata;
         details["metadata"] = (metadata is not null) ? "resolved" : "not retrieved yet";
         if (metadata is not null)
         {
-            Put(details, "jwksUri", metadata.JwksUri?.ToString());
+            Put(details, "jwksUri", (metadata.JwksUri is { } jwksUri) ? SsfUris.ForMessage(jwksUri) : null);
             status = HealthStatus.Healthy;
         }
 

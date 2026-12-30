@@ -3,7 +3,7 @@ namespace EasySsf.Core.Support;
 /// <summary>
 /// What both sides ask of a URI.
 /// </summary>
-public static class SsfUris
+public static partial class SsfUris
 {
     /// <summary>
     /// Whether the host of the URI is a loopback address: <c>localhost</c> or a name under it,
@@ -114,6 +114,52 @@ public static class SsfUris
         }
         return scrubbed;
     }
+
+    /// <summary>
+    /// A text of somebody else, the message of an exception or what a transmitter says about an
+    /// error, without what the URLs in it may hold of a secret: every URL it quotes is replaced by
+    /// <see cref="ForMessage(string)"/>. For a text that is stored, shown by a health check or
+    /// logged, where it is not known which URL it quotes.
+    /// </summary>
+    /// <param name="text">the text, may be <see langword="null"/></param>
+    /// <returns>the text with its URLs cut to scheme, host, port and path</returns>
+    public static string? WithoutUrlSecrets(string? text)
+    {
+        if (text is null || !text.Contains("://", StringComparison.Ordinal))
+        {
+            return text;
+        }
+        return UrlInText().Replace(text, url => ForMessage(url.Value));
+    }
+
+    /// <summary>
+    /// An exception and its causes in a line, each by its type and its message without the secrets
+    /// of URLs: for a log that would otherwise print the exception with its causes as they are. An
+    /// HTTP client, or a handler of the application, may name the URL it called in the message of
+    /// a cause.
+    /// </summary>
+    /// <param name="exception">the exception, may be <see langword="null"/></param>
+    /// <returns>the types and messages of the chain, the outermost first</returns>
+    public static string Describe(Exception? exception)
+    {
+        System.Text.StringBuilder chain = new();
+        int depth = 0;
+        for (Exception? cause = exception; cause is not null && depth < 8; cause = cause.InnerException, depth++)
+        {
+            if (depth > 0)
+            {
+                chain.Append("; caused by ");
+            }
+            chain.Append(cause.GetType().FullName).Append(": ").Append(WithoutUrlSecrets(cause.Message));
+        }
+        return chain.ToString();
+    }
+
+    /// <summary>
+    /// Something that looks like a URL in a text, up to what ends it there.
+    /// </summary>
+    [System.Text.RegularExpressions.GeneratedRegex("[A-Za-z][A-Za-z0-9+.-]*://[^\\s\"'<>\\]\\[,;]+")]
+    private static partial System.Text.RegularExpressions.Regex UrlInText();
 
     private const string LeftOut = "(left out)";
 

@@ -62,6 +62,38 @@ public class SsfUrisTests
         Assert.Null(SsfUris.WithoutSecretsOf(null, called));
     }
 
+    /// <summary>
+    /// What somebody else says may quote a URL: the message of an HTTP client, what a transmitter
+    /// answers. Every URL in it loses what may be a secret, whichever it is.
+    /// </summary>
+    [Fact]
+    public void TextOfSomebodyElseHasNoSecretsOfTheUrlsItQuotes()
+    {
+        string said = SsfUris.WithoutUrlSecrets("I/O error on POST request for \"https://user:pw0rd@idp.example/poll?token=s3cr3t\": timeout, see"
+            + " https://auth.example/token?key=s3cr3t.")!;
+        Assert.DoesNotContain("s3cr3t", said);
+        Assert.DoesNotContain("pw0rd", said);
+        Assert.Contains("https://idp.example/poll", said);
+        Assert.Contains("https://auth.example/token", said);
+        Assert.Contains("timeout", said);
+        Assert.Equal("no URL in here", SsfUris.WithoutUrlSecrets("no URL in here"));
+        Assert.Equal("at https://idp.example/poll, twice", SsfUris.WithoutUrlSecrets("at https://idp.example/poll, twice"));
+        Assert.Null(SsfUris.WithoutUrlSecrets(null));
+    }
+
+    [Fact]
+    public void ExceptionIsDescribedWithItsCausesAndWithoutTheSecretsOfUrls()
+    {
+        Exception ex = new InvalidOperationException("Poll request to https://idp.example/poll failed",
+            new IOException("I/O error on GET request for \"https://idp.example/poll?token=s3cr3t\"", new TimeoutException("Connection refused")));
+        string described = SsfUris.Describe(ex);
+        Assert.DoesNotContain("s3cr3t", described);
+        Assert.Contains("System.InvalidOperationException: Poll request to https://idp.example/poll failed", described);
+        Assert.Contains("caused by System.IO.IOException", described);
+        Assert.Contains("caused by System.TimeoutException: Connection refused", described);
+        Assert.Equal("", SsfUris.Describe(null));
+    }
+
     [Fact]
     public void TextThatIsNoUrlIsLeftAsItIs()
     {

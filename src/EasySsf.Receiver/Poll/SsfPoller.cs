@@ -375,8 +375,9 @@ public sealed class SsfPoller : IDisposable
                     {
                         return;
                     }
-                    _logger.LogWarning("Could not poll the SSF transmitter: {Reason}", ex.Message);
-                    _logger.LogDebug(ex, "Cause of the failed poll");
+                    _logger.LogWarning("Could not poll the SSF transmitter: {Reason}", SsfUris.WithoutUrlSecrets(ex.Message));
+                    // not the exception itself: a cause may name a URL with its query
+                    _logger.LogDebug("Cause of the failed poll: {Cause}", SsfUris.Describe(ex));
                 }
                 if (_running && pause > TimeSpan.Zero)
                 {
@@ -522,7 +523,7 @@ public sealed class SsfPoller : IDisposable
             Volatile.Write(ref _lastSuccessfulPollAtTicks, Now.UtcTicks);
             // the poll itself succeeded; a SET that could not be processed for a reason nobody
             // expected still shows, in the health details for instance
-            _lastPollError = (failures.Count > 0) ? failures[0] : null;
+            _lastPollError = (failures.Count > 0) ? SsfUris.WithoutUrlSecrets(failures[0]) : null;
             return new PollResult(fetched, settled, false, false);
         }
         catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
@@ -531,7 +532,9 @@ public sealed class SsfPoller : IDisposable
         }
         catch (Exception ex)
         {
-            _lastPollError = ex.Message;
+            // shown by health checks: without what a URL in it may hold of a secret, the token
+            // endpoint for instance, which is another URL than the poll endpoint
+            _lastPollError = SsfUris.WithoutUrlSecrets(ex.Message);
             throw;
         }
     }
