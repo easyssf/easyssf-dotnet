@@ -186,6 +186,11 @@ dotnet format --verify-no-changes               # formatting per .editorconfig
   a stream and a poll of its receiver at the same moment must not undo each other. What counts
   as activity goes through `SsfTransmitter.StreamOfAsync`, which every call of a receiver for its
   stream passes; what the application does with a stream (`StreamAdministration`) is none.
+- **The endpoints that need a token permit no other origin.** Only the metadata and the JWK Set
+  answer CORS (`SsfTransmitterEndpoints.PublicDocument`), with `*` and never with credentials. A
+  new endpoint a receiver authenticates for gets no CORS header, and in ASP.NET Core no mark of a
+  public document, so that `IsolateFromApplicationCors()` shuts it off from a policy of the
+  application.
 - **A push tells its receiver nothing of a trace.** `HttpClient` puts `traceparent` of
   `Activity.Current` on every request, so `SsfTransmitter.SendAsync` calls the pusher with no
   current activity unless the registration of the receiver says `TracePropagation`. A new call

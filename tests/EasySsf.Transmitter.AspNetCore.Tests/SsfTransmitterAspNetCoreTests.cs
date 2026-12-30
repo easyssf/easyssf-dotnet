@@ -51,6 +51,8 @@ public sealed class SsfTransmitterAspNetCoreTests : IAsyncLifetime
 
     private Action<WebApplication>? _application;
 
+    private bool _isolateFromApplicationCors;
+
     public Task InitializeAsync()
     {
         return Task.CompletedTask;
@@ -101,7 +103,11 @@ public sealed class SsfTransmitterAspNetCoreTests : IAsyncLifetime
         _services?.Invoke(builder.Services);
         builder.Services.AddSsfTransmitter(builder.Configuration.GetSection(SsfTransmitterOptions.ConfigurationSection));
         WebApplication app = builder.Build();
-        app.MapSsfTransmitter();
+        IEndpointConventionBuilder mapped = app.MapSsfTransmitter();
+        if (_isolateFromApplicationCors)
+        {
+            mapped.IsolateFromApplicationCors();
+        }
         _application?.Invoke(app);
         app.MapPost("/receiver/push", async (HttpRequest request) =>
         {
@@ -129,6 +135,125 @@ public sealed class SsfTransmitterAspNetCoreTests : IAsyncLifetime
         HttpResponseMessage response = await _http.SendAsync(request);
         string text = await response.Content.ReadAsStringAsync();
         return (response.StatusCode, (text.Length > 0) ? JsonDocument.Parse(text).RootElement.Clone() : null, response);
+    }
+
+    private const string Console = "https://console.example";
+
+    private async Task<HttpResponseMessage> FromAnotherOriginAsync(HttpMethod method, string url, string? token = null, string origin = Console)
+    {
+        using HttpRequestMessage request = new(method, url);
+        request.Headers.Add("Origin", origin);
+        if (method == HttpMethod.Options)
+        {
+            request.Headers.Add("Access-Control-Request-Method", "GET");
+            request.Headers.Add("Access-Control-Request-Headers", "authorization");
+        }
+        if (token is not null)
+        {
+            request.Headers.Authorization = new AuthenticationHeaderValue("Bearer", token);
+        }
+        return await _http.SendAsync(request);
+    }
+
+    private static string? Header(HttpResponseMessage response, string name)
+    {
+        return response.Headers.TryGetValues(name, out IEnumerable<string>? values) ? string.Join(",", values) : null;
+    }
+
+    // ---- a page of another origin (CORS)
+
+    [Fact]
+    public async Task EndpointsThatNeedATokenPermitNoOtherOriginAndThePublicDocumentsAny()
+    {
+        (_, string issuer) = await StartAsync();
+        string metadata = issuer.Replace("/tenants/acme", "/.well-known/ssf-configuration/tenants/acme", StringComparison.Ordinal);
+        foreach (string path in new[] { "/streams", "/status", "/verify", "/subjects/add", "/poll/no-such-stream" })
+        {
+            using HttpResponseMessage preflight = await FromAnotherOriginAsync(HttpMethod.Options, issuer + path);
+            Assert.Contains(preflight.StatusCode, new[] { HttpStatusCode.Unauthorized, HttpStatusCode.MethodNotAllowed });
+            Assert.Null(Header(preflight, "Access-Control-Allow-Origin"));
+        }
+        using HttpResponseMessage streams = await FromAnotherOriginAsync(HttpMethod.Get, issuer + "/streams", "manage-token");
+        Assert.Equal(HttpStatusCode.OK, streams.StatusCode);
+        Assert.Null(Header(streams, "Access-Control-Allow-Origin"));
+
+        foreach (string url in new[] { metadata, issuer + "/jwks" })
+        {
+            using HttpResponseMessage read = await FromAnotherOriginAsync(HttpMethod.Get, url);
+            Assert.Equal(HttpStatusCode.OK, read.StatusCode);
+            Assert.Equal("*", Header(read, "Access-Control-Allow-Origin"));
+            Assert.Null(Header(read, "Access-Control-Allow-Credentials"));
+            using HttpResponseMessage preflight = await FromAnotherOriginAsync(HttpMethod.Options, url);
+            Assert.Equal(HttpStatusCode.NoContent, preflight.StatusCode);
+            Assert.Equal(("*", "GET", "authorization"), (Header(preflight, "Access-Control-Allow-Origin"), Header(preflight, "Access-Control-Allow-Methods"),
+                Header(preflight, "Access-Control-Allow-Headers")));
+        }
+    }
+
+    [Fact]
+    public async Task PublicDocumentsAreNotReadFromAnotherOriginWhenThatIsTurnedOff()
+    {
+        (_, string issuer) = await StartAsync(("EasySsf:Transmitter:Endpoints:Cors:Enabled", "false"));
+        using HttpResponseMessage read = await FromAnotherOriginAsync(HttpMethod.Get, issuer + "/jwks");
+        Assert.Equal(HttpStatusCode.OK, read.StatusCode);
+        Assert.Null(Header(read, "Access-Control-Allow-Origin"));
+        using HttpResponseMessage preflight = await FromAnotherOriginAsync(HttpMethod.Options, issuer + "/jwks");
+        Assert.Equal(HttpStatusCode.MethodNotAllowed, preflight.StatusCode);
+        Assert.Null(Header(preflight, "Access-Control-Allow-Origin"));
+    }
+
+    /// <summary>
+    /// An application that permits an origin for all its endpoints, with credentials, does not
+    /// permit it for the endpoints of the transmitter once they are kept from its policy.
+    /// </summary>
+    [Fact]
+    public async Task CorsPolicyOfTheApplicationIsKeptFromTheEndpointsOfTheTransmitter()
+    {
+        _services = services => services.AddCors(cors => cors.AddDefaultPolicy(policy =>
+            policy.WithOrigins(Console).AllowAnyMethod().AllowAnyHeader().AllowCredentials()));
+        _application = app =>
+        {
+            app.UseCors();
+            app.MapGet("/application", () => "mine");
+        };
+        _isolateFromApplicationCors = true;
+        (_, string issuer) = await StartAsync();
+        string own = issuer.Replace("/tenants/acme", "/application", StringComparison.Ordinal);
+        string metadata = issuer.Replace("/tenants/acme", "/.well-known/ssf-configuration/tenants/acme", StringComparison.Ordinal);
+
+        // the endpoints that need a token: neither a preflight request nor a request is permitted
+        foreach (string path in new[] { "/streams", "/status", "/poll/no-such-stream" })
+        {
+            using HttpResponseMessage preflight = await FromAnotherOriginAsync(HttpMethod.Options, issuer + path);
+            Assert.Null(Header(preflight, "Access-Control-Allow-Origin"));
+            Assert.Null(Header(preflight, "Access-Control-Allow-Credentials"));
+        }
+        using HttpResponseMessage streams = await FromAnotherOriginAsync(HttpMethod.Get, issuer + "/streams", "manage-token");
+        Assert.Equal(HttpStatusCode.OK, streams.StatusCode);
+        Assert.Null(Header(streams, "Access-Control-Allow-Origin"));
+        Assert.Null(Header(streams, "Access-Control-Allow-Credentials"));
+
+        // the public documents: any origin, also one the application does not permit, and no credentials
+        foreach (string url in new[] { metadata, issuer + "/jwks" })
+        {
+            foreach (string origin in new[] { Console, "https://elsewhere.example" })
+            {
+                using HttpResponseMessage read = await FromAnotherOriginAsync(HttpMethod.Get, url, origin: origin);
+                Assert.Equal(HttpStatusCode.OK, read.StatusCode);
+                Assert.Equal("*", Header(read, "Access-Control-Allow-Origin"));
+                Assert.Null(Header(read, "Access-Control-Allow-Credentials"));
+                using HttpResponseMessage preflight = await FromAnotherOriginAsync(HttpMethod.Options, url, origin: origin);
+                Assert.Equal(HttpStatusCode.NoContent, preflight.StatusCode);
+                Assert.Equal("*", Header(preflight, "Access-Control-Allow-Origin"));
+                Assert.Null(Header(preflight, "Access-Control-Allow-Credentials"));
+            }
+            // and without an Origin, as a receiver asks
+            Assert.Equal(HttpStatusCode.OK, (await CallAsync(HttpMethod.Get, url, null)).Status);
+        }
+
+        // the application keeps its policy for what is its own
+        using HttpResponseMessage application = await FromAnotherOriginAsync(HttpMethod.Get, own);
+        Assert.Equal((Console, "true"), (Header(application, "Access-Control-Allow-Origin"), Header(application, "Access-Control-Allow-Credentials")));
     }
 
     [Fact]

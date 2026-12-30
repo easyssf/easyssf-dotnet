@@ -4,9 +4,12 @@ using EasySsf.Transmitter.Hosting;
 using EasySsf.Transmitter.Http;
 
 using Microsoft.AspNetCore.Builder;
+using Microsoft.AspNetCore.Cors;
+using Microsoft.AspNetCore.Cors.Infrastructure;
 using Microsoft.AspNetCore.Http;
 using Microsoft.AspNetCore.Routing;
 using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Options;
 
 namespace EasySsf.Transmitter.AspNetCore;
@@ -39,16 +42,98 @@ public static class SsfTransmitterEndpointRouteBuilderExtensions
         }
         Uri issuer = endpoints.ServiceProvider.GetRequiredService<SsfTransmitter>().Settings.IssuerUri;
         string path = issuer.AbsolutePath.TrimEnd('/');
-        group.Map("/.well-known/ssf-configuration" + path, HandleAsync).AllowAnonymous().WithDisplayName("SSF transmitter metadata");
+        // the two public documents have routes of their own, so that they can be told from the
+        // endpoints that need a token, see IsolateFromApplicationCors
+        group.Map("/.well-known/ssf-configuration" + path, HandleAsync).AllowAnonymous().WithDisplayName("SSF transmitter metadata")
+            .WithMetadata(SsfPublicDocument.Instance);
+        group.Map(path + "/jwks", HandleAsync).AllowAnonymous().WithDisplayName("SSF transmitter keys").WithMetadata(SsfPublicDocument.Instance);
         group.Map(path + "/{**endpoint}", HandleAsync).AllowAnonymous().WithDisplayName("SSF transmitter");
         return group;
     }
+
+    /// <summary>
+    /// What the CORS middleware of ASP.NET Core notes in the items of a request it looked at with
+    /// its endpoint.
+    /// </summary>
+    private const string CorsMiddlewareInvoked = "__CorsMiddlewareWithEndpointInvoked";
+
+    private static int _warnedOfApplicationCors;
+
+    /// <summary>
+    /// Says once that the CORS middleware of the application saw a request of another origin to
+    /// an endpoint of the transmitter that was not kept from it: a policy the application has for
+    /// all its endpoints then permits its origins for the endpoints that need a token as well.
+    /// </summary>
+    private static void WarnOfApplicationCors(HttpContext context)
+    {
+        if (Volatile.Read(ref _warnedOfApplicationCors) != 0 || !context.Request.Headers.ContainsKey("Origin")
+                || !context.Items.ContainsKey(CorsMiddlewareInvoked) || context.GetEndpoint()?.Metadata.GetMetadata<ICorsMetadata>() is not null
+                || Interlocked.Exchange(ref _warnedOfApplicationCors, 1) != 0)
+        {
+            return;
+        }
+        context.RequestServices.GetService<ILoggerFactory>()?.CreateLogger(typeof(SsfTransmitterEndpointRouteBuilderExtensions).FullName!).LogWarning(
+            "The application has the CORS middleware, and its policy is not kept from the endpoints of the SSF transmitter: a policy for all"
+            + " endpoints permits its origins for the endpoints a receiver authenticates for as well. Call"
+            + " MapSsfTransmitter().IsolateFromApplicationCors()");
+    }
+
+    /// <summary>
+    /// Marks the metadata and the JWK Set, which anyone may read.
+    /// </summary>
+    private sealed class SsfPublicDocument
+    {
+        internal static readonly SsfPublicDocument Instance = new();
+    }
+
+    /// <summary>
+    /// Keeps a CORS policy the application has for all its endpoints
+    /// (<c>app.UseCors("policy")</c>, or a default policy) from the endpoints of the transmitter:
+    /// those a receiver authenticates for permit no request of another origin, whatever the
+    /// application permits elsewhere (the draft of SSF 1.1, section 7.2), and the metadata and the
+    /// JWK Set permit any origin to read them, without credentials, unless
+    /// <c>EasySsf:Transmitter:Endpoints:Cors:Enabled</c> is off.
+    /// <para>
+    /// For an application that has the CORS middleware (<c>UseCors</c>) only: ASP.NET Core
+    /// refuses a request to an endpoint with CORS metadata when the middleware did not run. An
+    /// application without the middleware needs nothing, the transmitter answers for its public
+    /// documents itself.
+    /// </para>
+    /// </summary>
+    /// <param name="builder">what <see cref="MapSsfTransmitter"/> returned</param>
+    public static TBuilder IsolateFromApplicationCors<TBuilder>(this TBuilder builder)
+        where TBuilder : IEndpointConventionBuilder
+    {
+        ArgumentNullException.ThrowIfNull(builder);
+        // after everything else: the mark of a public document is there by then
+        builder.Finally(endpoint =>
+        {
+            bool open = endpoint.Metadata.OfType<SsfPublicDocument>().Any()
+                && endpoint.ApplicationServices.GetRequiredService<SsfTransmitterEndpoints>().CorsEnabled;
+            if (open)
+            {
+                endpoint.Metadata.Add(new CorsPolicyMetadata(PublicDocuments));
+            }
+            else
+            {
+                endpoint.Metadata.Add(new DisableCorsAttribute());
+            }
+        });
+        return builder;
+    }
+
+    /// <summary>
+    /// What the transmitter says for its public documents itself, for the CORS middleware.
+    /// </summary>
+    private static readonly CorsPolicy PublicDocuments = new CorsPolicyBuilder().AllowAnyOrigin().WithMethods("GET").AllowAnyHeader()
+        .SetPreflightMaxAge(TimeSpan.FromDays(1)).Build();
 
     private static async Task HandleAsync(HttpContext context)
     {
         SsfTransmitterEndpoints endpoints = context.RequestServices.GetRequiredService<SsfTransmitterEndpoints>();
         Uri issuer = context.RequestServices.GetRequiredService<SsfTransmitter>().Settings.IssuerUri;
         HttpRequest request = context.Request;
+        WarnOfApplicationCors(context);
         // one byte more than the largest body, so that one that is too large is told from one that fits
         byte[] buffer = new byte[SsfTransmitterEndpoints.MaxRequestSize + 1];
         int read = await request.Body.ReadAtLeastAsync(buffer, buffer.Length, false, context.RequestAborted).ConfigureAwait(false);
@@ -56,9 +141,18 @@ public static class SsfTransmitterEndpointRouteBuilderExtensions
         // several DPoP headers are one too many (RFC 9449, section 4.3), which the comma tells
         string? dpop = request.Headers.TryGetValue("DPoP", out Microsoft.Extensions.Primitives.StringValues proofs) ? string.Join(",", proofs.ToArray()) : null;
         Uri url = new(issuer.GetLeftPart(UriPartial.Authority) + request.PathBase.ToUriComponent() + request.Path.ToUriComponent() + request.QueryString.ToUriComponent());
+        // what a page of another origin is told by (Fetch Standard, "CORS protocol")
+        Dictionary<string, string> headers = new(StringComparer.OrdinalIgnoreCase);
+        foreach (string name in new[] { "Origin", "Access-Control-Request-Method", "Access-Control-Request-Headers" })
+        {
+            if (request.Headers.TryGetValue(name, out Microsoft.Extensions.Primitives.StringValues values) && values.Count > 0)
+            {
+                headers[name] = values.ToString();
+            }
+        }
         SsfEndpointResponse answer = await endpoints.HandleAsync(new SsfEndpointRequest(request.Method, url,
             request.Headers.Authorization.Count > 0 ? request.Headers.Authorization.ToString() : null,
-            (read > 0) ? buffer.AsMemory(0, read) : null, dpop, certificate), context.RequestAborted).ConfigureAwait(false);
+            (read > 0) ? buffer.AsMemory(0, read) : null, dpop, certificate, headers), context.RequestAborted).ConfigureAwait(false);
         context.Response.StatusCode = answer.Status;
         foreach ((string name, string value) in answer.Headers)
         {

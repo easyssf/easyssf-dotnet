@@ -1,6 +1,8 @@
 using System.Text.Json;
 
 using EasySsf.Core.Metadata;
+using EasySsf.Transmitter.Auth;
+using EasySsf.Transmitter.Http;
 
 namespace EasySsf.Transmitter.Tests;
 
@@ -19,6 +21,80 @@ public sealed class SsfTransmitterEndpointsTests : IAsyncLifetime
     public Task DisposeAsync()
     {
         return _fixture.DisposeAsync().AsTask();
+    }
+
+    private const string Metadata = "https://tx.example/.well-known/ssf-configuration/tenants/acme";
+
+    private Task<SsfEndpointResponse> PreflightAsync(string url)
+    {
+        return _fixture.Endpoints.HandleAsync(new SsfEndpointRequest("OPTIONS", new Uri(url), null, null, Headers: new Dictionary<string, string>
+        {
+            ["Origin"] = "https://console.example",
+            ["Access-Control-Request-Method"] = "GET",
+            ["Access-Control-Request-Headers"] = "x-requested-with",
+        }));
+    }
+
+    // ---- a page of another origin (CORS)
+
+    [Fact]
+    public async Task EndpointsThatNeedCredentialsPermitNoOtherOrigin()
+    {
+        string streamId = await _fixture.CreateStreamAsync();
+        foreach (string path in new[] { "/streams", "/status", "/verify", "/subjects/add", "/subjects/remove", "/poll/" + streamId })
+        {
+            SsfEndpointResponse preflight = await PreflightAsync(TransmitterFixture.Issuer + path);
+            Assert.Contains(preflight.Status, new[] { 401, 405 });
+            Assert.DoesNotContain(preflight.Headers.Keys, name => name.StartsWith("Access-Control-", StringComparison.OrdinalIgnoreCase));
+            Assert.False(_fixture.Endpoints.PermitsCrossOrigin(new Uri(TransmitterFixture.Issuer + path)));
+        }
+        SsfEndpointResponse read = await _fixture.Endpoints.HandleAsync(new SsfEndpointRequest("GET", new Uri(TransmitterFixture.Issuer + "/streams"),
+            "Bearer " + TransmitterFixture.ManageToken, null, Headers: new Dictionary<string, string> { ["Origin"] = "https://console.example" }));
+        Assert.Equal(200, read.Status);
+        Assert.DoesNotContain("Access-Control-Allow-Origin", read.Headers.Keys);
+        // and not the documents of another place
+        Assert.False(_fixture.Endpoints.PermitsCrossOrigin(new Uri("https://other.example/jwks")));
+        Assert.False(_fixture.Endpoints.PermitsCrossOrigin(new Uri("https://tx.example/tenants/other/jwks")));
+    }
+
+    [Fact]
+    public async Task MetadataAndKeysAreNotReadFromAnotherOriginWhenThatIsTurnedOff()
+    {
+        SsfTransmitterEndpoints endpoints = new(_fixture.Transmitter, SsfReceiverAuthenticators.AnyOf()) { CorsEnabled = false };
+        foreach (string url in new[] { Metadata, TransmitterFixture.Issuer + "/jwks" })
+        {
+            Assert.False(endpoints.PermitsCrossOrigin(new Uri(url)));
+            SsfEndpointResponse preflight = await endpoints.HandleAsync(new SsfEndpointRequest("OPTIONS", new Uri(url), null, null,
+                Headers: new Dictionary<string, string> { ["Origin"] = "https://console.example", ["Access-Control-Request-Method"] = "GET" }));
+            Assert.Equal(405, preflight.Status);
+            Assert.DoesNotContain("Access-Control-Allow-Origin", preflight.Headers.Keys);
+            SsfEndpointResponse read = await endpoints.HandleAsync(new SsfEndpointRequest("GET", new Uri(url), null, null));
+            Assert.Equal(200, read.Status);
+            Assert.DoesNotContain("Access-Control-Allow-Origin", read.Headers.Keys);
+        }
+    }
+
+    [Fact]
+    public async Task MetadataAndKeysAreReadFromAnyOrigin()
+    {
+        foreach (string url in new[] { Metadata, TransmitterFixture.Issuer + "/jwks" })
+        {
+            Assert.True(_fixture.Endpoints.PermitsCrossOrigin(new Uri(url)));
+            SsfEndpointResponse read = await _fixture.Endpoints.HandleAsync(new SsfEndpointRequest("GET", new Uri(url), null, null));
+            Assert.Equal(200, read.Status);
+            Assert.Equal("*", read.Headers["Access-Control-Allow-Origin"]);
+            Assert.DoesNotContain("Access-Control-Allow-Credentials", read.Headers.Keys);
+            SsfEndpointResponse preflight = await PreflightAsync(url);
+            Assert.Equal(204, preflight.Status);
+            Assert.Null(preflight.Body);
+            Assert.Equal(("*", "GET", "x-requested-with"), (preflight.Headers["Access-Control-Allow-Origin"], preflight.Headers["Access-Control-Allow-Methods"],
+                preflight.Headers["Access-Control-Allow-Headers"]));
+            Assert.DoesNotContain("Access-Control-Allow-Credentials", preflight.Headers.Keys);
+            // OPTIONS that is no preflight request is a method the document does not have
+            Assert.Equal(405, (await _fixture.Endpoints.HandleAsync(new SsfEndpointRequest("OPTIONS", new Uri(url), null, null))).Status);
+            Assert.Equal(405, (await _fixture.Endpoints.HandleAsync(new SsfEndpointRequest("OPTIONS", new Uri(url), null, null,
+                Headers: new Dictionary<string, string> { ["Origin"] = "https://console.example" }))).Status);
+        }
     }
 
     [Fact]

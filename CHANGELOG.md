@@ -286,6 +286,11 @@ prereleases follow the Java development line (`0.7.0-alpha.N` alongside `0.7.0-S
   of a transmitter that delivers the events of all subjects. `transmitter.OutboxAdministration` shows whoever operates the transmitter
   what waits and what was given up, and has a SET tried again or removed;
   `MapSsfTransmitterOutbox()` maps that over HTTP, and requires authorization.
+  The metadata and the JWK Set may be read from a page of another origin (CORS,
+  `Endpoints:Cors:Enabled`), as OpenID Connect Discovery and the draft of SSF 1.1 recommend, and
+  the endpoints a receiver authenticates for never permit one;
+  `MapSsfTransmitter().IsolateFromApplicationCors()` keeps a CORS policy an application has for
+  all its endpoints from them.
   `transmitter.StreamAdministration` does the same for the streams: all of them, of every
   receiver, to pause, disable, enable, delete or verify one. A stream whose receiver neither
   polled nor called the stream management API for an `InactivityTimeout`, of the transmitter or

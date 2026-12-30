@@ -134,8 +134,14 @@ public static class SsfTransmitterServiceCollectionExtensions
                 EventMapper = provider.GetService<ISsfEventMapper>() ?? SsfMappers.IdentityEvents,
                 Logger = provider.GetService<ILogger<SsfTransmitter>>(),
             }));
-        services.TryAddSingleton(provider => new SsfTransmitterEndpoints(provider.GetRequiredService<SsfTransmitter>(),
-            Authenticator(provider, provider.GetRequiredService<IOptions<SsfTransmitterOptions>>().Value)));
+        services.TryAddSingleton(provider =>
+        {
+            SsfTransmitterOptions options = provider.GetRequiredService<IOptions<SsfTransmitterOptions>>().Value;
+            return new SsfTransmitterEndpoints(provider.GetRequiredService<SsfTransmitter>(), Authenticator(provider, options))
+            {
+                CorsEnabled = options.Endpoints.Cors.Enabled,
+            };
+        });
         services.TryAddEnumerable(ServiceDescriptor.Singleton<IHostedService, SsfTransmitterHostedService>());
         return services;
     }

@@ -126,6 +126,7 @@ await transmitter.PublishAsync(SsfCaepEvent.Of("CaepSessionRevoked", null)!, Ssf
 | `Signing:KeyId` | `ssf-1` | The `kid` of the key. |
 | `SubjectManagementEnabled` | `true` | Whether receivers add subjects to their streams and remove them. `false`: the transmitter has no Add Subject and no Remove Subject Endpoint (404) and its metadata names none, which SSF 1.0, section 7.1 allows. With `DefaultSubjects` `NONE` a stream then gets the events of the subjects the application registers for it itself only, which is warned of at the start. |
 | `Metrics:Enabled` | `true` | Record `easyssf.transmitter.*` with `System.Diagnostics.Metrics`. |
+| `Endpoints:Cors:Enabled` | `true` | Whether the metadata and the JWK Set may be read from a page of another origin, see [A page of another origin](#a-page-of-another-origin). The endpoints a receiver authenticates for never permit it. |
 | `Receivers:<name>:AccessToken` | | The fixed bearer token of a receiver. |
 | `Receivers:<name>:Access` | `Manage` | What the receiver may do with its fixed token: `Manage` or `Read`. |
 | `Receivers:<name>:ClientId` | | The client the receiver is at the authorization server of `OAuth2`. |
@@ -177,6 +178,33 @@ ends TLS needs the certificate forwarding of ASP.NET Core.
 | `/subjects/add`, `/subjects/remove` | subjects of a stream, unless the transmitter has them switched off; without the colon the examples of the specification have, which some HTTP clients and proxies send percent-encoded. A receiver has the endpoints from the metadata |
 | `/verify` | verification request |
 | `/poll/{stream_id}` | poll delivery |
+
+## A page of another origin
+
+The metadata and the JWK Set are public documents, and a page of another origin may read them:
+they are answered with `Access-Control-Allow-Origin: *`, and a preflight request for them is
+answered (CORS). OpenID Connect Discovery recommends that, and so does the draft of SSF 1.1
+(section 7.2), so that a client in a browser can find a transmitter and verify a SET.
+`SsfTransmitterEndpoints.CorsEnabled = false`, or `Endpoints:Cors:Enabled`, turns it off. The
+other endpoints need a token and never permit a request of another origin. Whatever serves HTTP
+passes the headers `Origin`, `Access-Control-Request-Method` and `Access-Control-Request-Headers`
+on with the request (`SsfEndpointRequest.Headers`), as `MapSsfTransmitter()` does, and a framework
+that answers preflight requests itself can ask `PermitsCrossOrigin(url)`.
+
+**An application with a CORS policy for all its endpoints** (`app.UseCors("policy")`, or a default
+policy) has that policy for the endpoints of the transmitter too, as for every endpoint: an origin
+it permits could then call the endpoints that need a token from a page. Keep it from them:
+
+```csharp
+app.UseCors();
+app.MapSsfTransmitter().IsolateFromApplicationCors();
+```
+
+The endpoints a receiver authenticates for then permit no other origin, and the metadata and the
+JWK Set any, without credentials, whatever the application permits elsewhere. It is for an
+application that has the CORS middleware only, as ASP.NET Core refuses a request to an endpoint
+with CORS metadata when the middleware did not run; without the call, the transmitter warns once
+when it sees such a request.
 
 ## What a receiver may do
 

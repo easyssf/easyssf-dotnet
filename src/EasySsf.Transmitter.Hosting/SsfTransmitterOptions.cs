@@ -127,6 +127,11 @@ public sealed class SsfTransmitterOptions
     public SsfTransmitterMetricsOptions Metrics { get; } = new();
 
     /// <summary>
+    /// The endpoints of the transmitter.
+    /// </summary>
+    public SsfTransmitterEndpointsOptions Endpoints { get; } = new();
+
+    /// <summary>
     /// The settings of the transmitter these options say.
     /// </summary>
     /// <exception cref="ArgumentException">if the issuer is missing or not acceptable</exception>
@@ -160,6 +165,29 @@ public sealed class SsfTransmitterOptions
             TimeProvider = timeProvider ?? TimeProvider.System,
         };
     }
+}
+
+/// <summary>
+/// The endpoints of the transmitter.
+/// </summary>
+public sealed class SsfTransmitterEndpointsOptions
+{
+    /// <summary>
+    /// Cross-Origin Resource Sharing for the public documents of the transmitter.
+    /// </summary>
+    public SsfTransmitterCorsOptions Cors { get; } = new();
+}
+
+/// <summary>
+/// Cross-Origin Resource Sharing for the public documents of the transmitter.
+/// </summary>
+public sealed class SsfTransmitterCorsOptions
+{
+    /// <summary>
+    /// Whether the metadata and the JWK Set may be read from a page of another origin. The
+    /// endpoints a receiver authenticates for never permit it.
+    /// </summary>
+    public bool Enabled { get; set; } = true;
 }
 
 /// <summary>

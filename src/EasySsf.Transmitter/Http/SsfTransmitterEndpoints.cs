@@ -18,8 +18,32 @@ namespace EasySsf.Transmitter.Http;
 /// <param name="Body">the body, may be <see langword="null"/>; an adapter reads no more than <see cref="SsfTransmitterEndpoints.MaxRequestSize"/> and one byte</param>
 /// <param name="DpopProof">the <c>DPoP</c> header (RFC 9449), may be <see langword="null"/></param>
 /// <param name="ClientCertificate">the certificate the client presented in the TLS handshake (RFC 8705), may be <see langword="null"/></param>
+/// <param name="Headers">
+/// the headers of the request a page of another origin is told by, <c>Origin</c>,
+/// <c>Access-Control-Request-Method</c> and <c>Access-Control-Request-Headers</c> (Fetch Standard,
+/// "CORS protocol"), by their names in any case; may be <see langword="null"/>. Whatever serves
+/// HTTP passes them on, or answers preflight requests itself with
+/// <see cref="SsfTransmitterEndpoints.PermitsCrossOrigin"/>
+/// </param>
 public sealed record SsfEndpointRequest(string Method, Uri Url, string? AuthorizationHeader, ReadOnlyMemory<byte>? Body, string? DpopProof = null,
-        System.Security.Cryptography.X509Certificates.X509Certificate2? ClientCertificate = null);
+        System.Security.Cryptography.X509Certificates.X509Certificate2? ClientCertificate = null, IReadOnlyDictionary<string, string>? Headers = null)
+{
+    internal string? Header(string name)
+    {
+        if (Headers is null)
+        {
+            return null;
+        }
+        foreach ((string header, string value) in Headers)
+        {
+            if (header.Equals(name, StringComparison.OrdinalIgnoreCase))
+            {
+                return value;
+            }
+        }
+        return null;
+    }
+}
 
 /// <summary>
 /// The answer of a transmitter.
@@ -80,6 +104,65 @@ public sealed class SsfTransmitterEndpoints
     }
 
     /// <summary>
+    /// Whether the metadata and the JWK Set may be read from a page of another origin with
+    /// Cross-Origin Resource Sharing (Fetch Standard, "CORS protocol"); <see langword="true"/> by
+    /// default. Both are public documents, and OpenID Connect Discovery 1.0, sections 3 and 4, and
+    /// the draft of SSF 1.1, section 7.2, recommend it, so that a client in a browser can read
+    /// them: they are answered with <c>Access-Control-Allow-Origin: *</c>, and a preflight request
+    /// for them is answered. The endpoints a receiver has to authenticate for never permit it,
+    /// whatever is set here.
+    /// </summary>
+    public bool CorsEnabled { get; init; } = true;
+
+    /// <summary>
+    /// Whether a request from a page of another origin to the URL is permitted
+    /// (<see cref="CorsEnabled"/>): it is the metadata or the JWK Set of this transmitter. For
+    /// whatever serves HTTP and answers preflight requests itself.
+    /// </summary>
+    /// <param name="url">the URL as it was called, with its host</param>
+    public bool PermitsCrossOrigin(Uri url)
+    {
+        ArgumentNullException.ThrowIfNull(url);
+        return CorsEnabled && Handles(url) && (url.AbsolutePath == WellKnown + _path || url.AbsolutePath == _path + "/jwks");
+    }
+
+    /// <summary>
+    /// The metadata or the JWK Set, which anyone may read, also a page of another origin unless
+    /// <see cref="CorsEnabled"/> says otherwise: the response permits every origin, as it is the
+    /// same for all and no credentials are involved, and a preflight request (Fetch Standard,
+    /// "CORS-preflight request": <c>OPTIONS</c> with <c>Origin</c> and
+    /// <c>Access-Control-Request-Method</c>) is answered for <c>GET</c>, with the headers it asks
+    /// for.
+    /// </summary>
+    private SsfEndpointResponse PublicDocument(SsfEndpointRequest request, string method, Func<JsonNode> document)
+    {
+        if (!CorsEnabled)
+        {
+            return (method == "GET") ? Json(200, document()) : NotAllowed("GET");
+        }
+        if (method == "OPTIONS" && request.Header("Origin") is not null && request.Header("Access-Control-Request-Method") is not null)
+        {
+            Dictionary<string, string> preflight = new()
+            {
+                ["Access-Control-Allow-Origin"] = "*",
+                ["Access-Control-Allow-Methods"] = "GET",
+            };
+            if (request.Header("Access-Control-Request-Headers") is { } requested)
+            {
+                preflight["Access-Control-Allow-Headers"] = requested;
+                preflight["Vary"] = "Access-Control-Request-Headers";
+            }
+            preflight["Access-Control-Max-Age"] = "86400";
+            return new SsfEndpointResponse(204, preflight, null);
+        }
+        if (method != "GET")
+        {
+            return NotAllowed("GET");
+        }
+        return new SsfEndpointResponse(200, new Dictionary<string, string> { ["Access-Control-Allow-Origin"] = "*" }, document().ToJsonString());
+    }
+
+    /// <summary>
     /// Whether a request is one for this transmitter: for its metadata, or below its issuer.
     /// </summary>
     public bool Handles(Uri url)
@@ -119,12 +202,12 @@ public sealed class SsfTransmitterEndpoints
         }
         if (path == WellKnown + _path)
         {
-            return (method == "GET") ? Json(200, JsonObject.Create(_transmitter.Metadata.Claims)!) : NotAllowed("GET");
+            return PublicDocument(request, method, () => JsonObject.Create(_transmitter.Metadata.Claims)!);
         }
         string endpoint = path[_path.Length..];
         if (endpoint == "/jwks")
         {
-            return (method == "GET") ? Json(200, _transmitter.JwkSet) : NotAllowed("GET");
+            return PublicDocument(request, method, () => _transmitter.JwkSet);
         }
         SsfReceiverIdentity? receiver;
         try
