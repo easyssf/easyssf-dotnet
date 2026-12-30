@@ -127,4 +127,14 @@ public interface ISsfOutboxStore
     /// All entries, for whoever operates the transmitter, and for tests.
     /// </summary>
     ValueTask<IReadOnlyList<SsfOutboxEntry>> ListAsync(CancellationToken cancellationToken = default);
+
+    /// <summary>
+    /// How many entries there are of each kind of delivery in each status, for the metrics. By
+    /// default counted from <see cref="ListAsync"/>; a store on a database asks it to count.
+    /// </summary>
+    async ValueTask<IReadOnlyDictionary<(bool Pushed, SsfOutboxStatus Status), long>> CountAsync(CancellationToken cancellationToken = default)
+    {
+        return (await ListAsync(cancellationToken).ConfigureAwait(false)).GroupBy(entry => (entry.Pushed, entry.Status))
+            .ToDictionary(group => group.Key, group => (long)group.Count());
+    }
 }

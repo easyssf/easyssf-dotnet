@@ -10,6 +10,7 @@ using EasySsf.Core.Metadata;
 using EasySsf.Core.Stream;
 using EasySsf.Core.Support;
 using EasySsf.Transmitter.Delivery;
+using EasySsf.Transmitter.Metrics;
 using EasySsf.Transmitter.Outbox;
 using EasySsf.Transmitter.Registration;
 using EasySsf.Transmitter.Set;
@@ -60,6 +61,11 @@ public sealed class SsfTransmitterParts
     /// have. A receiver without a registration gets what the transmitter offers to everybody.
     /// </summary>
     public ISsfReceiverRegistrationStore Registrations { get; init; } = new InMemorySsfReceiverRegistrationStore();
+
+    /// <summary>
+    /// Is told what the transmitter does, to count and time it; nothing by default.
+    /// </summary>
+    public ISsfTransmitterMetrics Metrics { get; init; } = NullSsfTransmitterMetrics.Instance;
 
     /// <summary>
     /// Keeps the SETs that wait for delivery.
@@ -127,6 +133,8 @@ public sealed class SsfTransmitter : IAsyncDisposable
 
     private readonly ISsfReceiverRegistrationStore _registrations;
 
+    private readonly ISsfTransmitterMetrics _metrics;
+
     private readonly ISsfOutboxStore _outbox;
 
     private readonly ISsfSetPusher? _pusher;
@@ -174,6 +182,7 @@ public sealed class SsfTransmitter : IAsyncDisposable
         _subjects = parts.SubjectStore;
         _subjectMatcher = parts.SubjectMatcher;
         _registrations = parts.Registrations;
+        _metrics = parts.Metrics;
         _outbox = parts.OutboxStore;
         _pusher = parts.Pusher;
         _lock = parts.Lock;
@@ -241,6 +250,7 @@ public sealed class SsfTransmitter : IAsyncDisposable
         {
             return;
         }
+        _metrics.TransmitterStarted(Settings.Issuer, _outbox);
         _stopping = new CancellationTokenSource();
         CancellationToken stopping = _stopping.Token;
         _delivery = Task.Run(async () =>
@@ -287,6 +297,7 @@ public sealed class SsfTransmitter : IAsyncDisposable
         _stopping!.Cancel();
         await delivery.ConfigureAwait(false);
         _stopping.Dispose();
+        _metrics.TransmitterStopped(Settings.Issuer);
         _stopping = null;
     }
 
@@ -691,12 +702,14 @@ public sealed class SsfTransmitter : IAsyncDisposable
         {
             if (_lastVerification.TryGetValue(streamId, out DateTimeOffset last) && now - last < interval)
             {
+                _metrics.VerificationRefused(Settings.Issuer, stream.Receiver);
                 throw new SsfTransmitterException(429, "A verification may be asked for every " + (int)interval.TotalSeconds
                     + " seconds", interval - (now - last));
             }
             _lastVerification[streamId] = now;
         }
         await QueueAsync(stream, registration, SsfStreamEvent.Verification(state), StreamSubject(stream), null, null, false, cancellationToken).ConfigureAwait(false);
+        _metrics.VerificationRequested(Settings.Issuer, stream.Receiver);
         WakeUp();
     }
 
@@ -903,11 +916,23 @@ public sealed class SsfTransmitter : IAsyncDisposable
         foreach (SsfEventStream stream in await _streams.ListAsync(null, cancellationToken).ConfigureAwait(false))
         {
             SsfReceiverRegistration? registration = registrations.GetValueOrDefault(stream.Receiver);
-            // an event type the receiver may no longer get is not delivered to a stream that still names it
-            if (stream.Status == SsfStreamState.Disabled || !stream.Delivers(ssfEvent.EventType)
-                    || registration?.Events?.Contains(ssfEvent.EventType) == false
-                    || registered.Contains(stream.StreamId) != Settings.DefaultsToNoSubjects)
+            SsfSuppressReason? suppressed = null;
+            if (stream.Status == SsfStreamState.Disabled)
             {
+                suppressed = SsfSuppressReason.StreamDisabled;
+            }
+            else if (!stream.Delivers(ssfEvent.EventType) || registration?.Events?.Contains(ssfEvent.EventType) == false)
+            {
+                // an event type the receiver may no longer get is not delivered to a stream that still names it
+                suppressed = SsfSuppressReason.EventNotRequested;
+            }
+            else if (registered.Contains(stream.StreamId) != Settings.DefaultsToNoSubjects)
+            {
+                suppressed = SsfSuppressReason.Subject;
+            }
+            if (suppressed is { } reason)
+            {
+                _metrics.EventSuppressed(Settings.Issuer, stream.Receiver, reason);
                 continue;
             }
             if (await QueueAsync(stream, registration, ssfEvent, subject, txn, publication?.IdempotencyKey, false, cancellationToken).ConfigureAwait(false))
@@ -944,6 +969,7 @@ public sealed class SsfTransmitter : IAsyncDisposable
         if (idempotencyKey is not null && await _outbox.ContainsAsync(stream.StreamId, jti, cancellationToken).ConfigureAwait(false))
         {
             // not signed again
+            _metrics.EventSuppressed(Settings.Issuer, stream.Receiver, SsfSuppressReason.Duplicate);
             return false;
         }
         DateTimeOffset now = Now;
@@ -974,11 +1000,13 @@ public sealed class SsfTransmitter : IAsyncDisposable
             if (subjectId is null || subjectId.Count == 0)
             {
                 // the receiver is not to hear about this subject
+                _metrics.EventSuppressed(Settings.Issuer, stream.Receiver, SsfSuppressReason.Subject);
                 return false;
             }
             payload = _eventMapper.ToReceiver(context, payload);
             if (payload is null)
             {
+                _metrics.EventSuppressed(Settings.Issuer, stream.Receiver, SsfSuppressReason.Subject);
                 return false;
             }
         }
@@ -988,8 +1016,15 @@ public sealed class SsfTransmitter : IAsyncDisposable
         // what is built is read back the way a receiver reads it
         SsfEventToken.Parse(SsfJson.ToElement(claims));
         SsfOutboxStatus status = (!aboutStream && stream.Status == SsfStreamState.Paused) ? SsfOutboxStatus.Held : SsfOutboxStatus.Pending;
-        return await _outbox.AddAsync(new SsfOutboxEntry(stream.StreamId, jti, _signer.Sign(claims), ssfEvent.EventType, aboutStream, stream.Generation,
-            status, 0, now, null, now, null, stream.Delivery.IsPush), cancellationToken).ConfigureAwait(false);
+        if (!await _outbox.AddAsync(new SsfOutboxEntry(stream.StreamId, jti, _signer.Sign(claims), ssfEvent.EventType, aboutStream, stream.Generation,
+            status, 0, now, null, now, null, stream.Delivery.IsPush), cancellationToken).ConfigureAwait(false))
+        {
+            // another node queued it in between
+            _metrics.EventSuppressed(Settings.Issuer, stream.Receiver, SsfSuppressReason.Duplicate);
+            return false;
+        }
+        _metrics.EventQueued(Settings.Issuer, stream.Receiver, stream.Delivery.IsPush, ssfEvent.EventType);
+        return true;
     }
 
     /// <summary>
@@ -1109,6 +1144,10 @@ public sealed class SsfTransmitter : IAsyncDisposable
             {
                 // of a stream as it was before it was disabled: dropped whenever it turns up
                 await _outbox.RemoveAsync(entry.StreamId, entry.Jti, cancellationToken).ConfigureAwait(false);
+                if (stream is not null && entry.Pushed)
+                {
+                    _metrics.Pushed(Settings.Issuer, stream.Receiver, SsfPushMetricOutcome.Orphaned, TimeSpan.Zero);
+                }
                 continue;
             }
             if (!stream.Delivery.IsPush || _pusher is null || (!entry.AboutStream && stream.Status != SsfStreamState.Enabled))
@@ -1117,6 +1156,7 @@ public sealed class SsfTransmitter : IAsyncDisposable
                 continue;
             }
             SsfPushResult result;
+            long started = Settings.TimeProvider.GetTimestamp();
             // asked again before every push: the setting, or the stream, may have changed
             if (!Settings.MayPushTo(stream.Delivery.EndpointUrl))
             {
@@ -1145,6 +1185,7 @@ public sealed class SsfTransmitter : IAsyncDisposable
                     ? await _pusher.PushAsync(stream.Delivery.EndpointUrl!, header, entry.Set, cancellationToken).ConfigureAwait(false)
                     : new SsfPushResult(SsfPushOutcome.Failed, "The Authorization header of the stream could not be had from where it is kept", null);
             }
+            TimeSpan took = Settings.TimeProvider.GetElapsedTime(started);
             now = Now;
             int attempts = entry.Attempts + 1;
             IReadOnlyList<TimeSpan> backoff = Settings.Outbox.Backoff;
@@ -1153,17 +1194,22 @@ public sealed class SsfTransmitter : IAsyncDisposable
             {
                 delivered++;
                 settled = entry with { Status = SsfOutboxStatus.Delivered, Attempts = attempts, LastError = null, SettledAt = now };
+                _metrics.Pushed(Settings.Issuer, stream.Receiver, SsfPushMetricOutcome.Delivered, took);
             }
             else if (result.Outcome == SsfPushOutcome.Rejected)
             {
                 // the receiver has the SET and refuses it: the same SET would be refused again
                 settled = entry with { Status = SsfOutboxStatus.Dead, Attempts = attempts, LastError = result.Error, SettledAt = now };
                 _logger.LogWarning("SET {Jti} of stream {StreamId} is not sent again: {Reason}", entry.Jti, entry.StreamId, result.Error);
+                _metrics.Pushed(Settings.Issuer, stream.Receiver, SsfPushMetricOutcome.Refused, took);
+                _metrics.DeadLettered(Settings.Issuer, stream.Receiver, true, "refused");
             }
             else if (attempts >= backoff.Count)
             {
                 settled = entry with { Status = SsfOutboxStatus.Dead, Attempts = attempts, LastError = result.Error, SettledAt = now };
                 _logger.LogWarning("Gave up SET {Jti} of stream {StreamId} after {Attempts} attempts: {Reason}", entry.Jti, entry.StreamId, attempts, result.Error);
+                _metrics.Pushed(Settings.Issuer, stream.Receiver, SsfPushMetricOutcome.Retry, took);
+                _metrics.DeadLettered(Settings.Issuer, stream.Receiver, true, "attempts");
             }
             else
             {
@@ -1174,6 +1220,7 @@ public sealed class SsfTransmitter : IAsyncDisposable
                     wait = (retryAfter < Settings.Outbox.MaxRetryAfter) ? retryAfter : Settings.Outbox.MaxRetryAfter;
                 }
                 settled = entry with { Attempts = attempts, LastError = result.Error, NextAttemptAt = now + wait };
+                _metrics.Pushed(Settings.Issuer, stream.Receiver, SsfPushMetricOutcome.Retry, took);
             }
             await _outbox.UpdateAsync(settled, cancellationToken).ConfigureAwait(false);
         }
@@ -1235,14 +1282,19 @@ public sealed class SsfTransmitter : IAsyncDisposable
         }
         DateTimeOffset now = Now;
         IReadOnlyList<SsfOutboxEntry> waiting = await _outbox.WaitingAsync(streamId, int.MaxValue, cancellationToken).ConfigureAwait(false);
+        int settledAsDelivered = 0;
+        int settledAsRejected = 0;
         foreach (SsfOutboxEntry entry in waiting)
         {
             if (acknowledged.Contains(entry.Jti))
             {
                 await _outbox.UpdateAsync(entry with { Status = SsfOutboxStatus.Delivered, SettledAt = now }, cancellationToken).ConfigureAwait(false);
+                settledAsDelivered++;
             }
             else if (reported.TryGetValue(entry.Jti, out string? code))
             {
+                settledAsRejected++;
+                _metrics.DeadLettered(Settings.Issuer, receiver, false, "reported");
                 // not sent again: the same SET would be refused again
                 await _outbox.UpdateAsync(entry with { Status = SsfOutboxStatus.Dead, LastError = "The receiver reported " + code, SettledAt = now },
                     cancellationToken).ConfigureAwait(false);
@@ -1291,6 +1343,8 @@ public sealed class SsfTransmitter : IAsyncDisposable
         {
             sets[entry.Jti] = entry.Set;
         }
+        // what was settled, not what the request named: a jti nobody waits for is not counted
+        _metrics.Polled(Settings.Issuer, receiver, sets.Count, settledAsDelivered, settledAsRejected);
         return new JsonObject { [SsfDeliveryProtocol.Sets] = sets, [SsfDeliveryProtocol.MoreAvailable] = handOut.Count > sets.Count };
     }
 }

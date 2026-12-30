@@ -223,7 +223,11 @@ prereleases follow the Java development line (`0.7.0-alpha.N` alongside `0.7.0-S
   have is an `SsfReceiverRegistration`, in memory or in `EASYSSF_RECEIVER`
   (`DbSsfReceiverRegistrationStore`): its audience, the events and delivery methods it may ask
   for, where it may be pushed to, the most it may do, how often it may ask for a verification and
-  the status its stream starts in; `Receivers:<name>` in the configuration registers one. The
+  the status its stream starts in; `Receivers:<name>` in the configuration registers one. A
+  transmitter records what it does on the meter `EasySsf.Transmitter`, under the names of the
+  Java library (`easyssf.transmitter.events`, `.push`, `.dead.letters`, `.poll.*`,
+  `.outbox.entries` and others), and `AddHealthChecks().AddSsfTransmitter()` says whether its
+  outbox can be read. The
   `Authorization` header a receiver wants on its pushes is kept by an `ISsfSecretStore`, as in the
   Java library: with the stream in clear text by default, and encrypted with ASP.NET Core Data
   Protection with `AddSsfTransmitterSecretProtection()`.

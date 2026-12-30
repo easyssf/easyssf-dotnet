@@ -258,6 +258,21 @@ public sealed class DbSsfOutboxStore : ISsfOutboxStore
         return await _db.QueryAsync(statements.OutboxSelectAll, reader => Read(reader, 0), [_issuerKey], cancellationToken).ConfigureAwait(false);
     }
 
+    /// <inheritdoc/>
+    public async ValueTask<IReadOnlyDictionary<(bool Pushed, SsfOutboxStatus Status), long>> CountAsync(CancellationToken cancellationToken = default)
+    {
+        SsfTransmitterDbStatements statements = await StatementsAsync(cancellationToken).ConfigureAwait(false);
+        Dictionary<(bool Pushed, SsfOutboxStatus Status), long> counts = [];
+        foreach ((string kind, string status, long count) in await _db.QueryAsync(statements.OutboxCount,
+            reader => (reader.GetString(0), reader.GetString(1), Convert.ToInt64(reader.GetValue(2), CultureInfo.InvariantCulture)), [_issuerKey], cancellationToken)
+            .ConfigureAwait(false))
+        {
+            (bool, SsfOutboxStatus) key = (kind == PushKind, Status(status));
+            counts[key] = counts.GetValueOrDefault(key) + count;
+        }
+        return counts;
+    }
+
     private static SsfOutboxEntry Read(DbDataReader reader, int at)
     {
         JsonElement metadata = reader.IsDBNull(at + 4) ? SsfJson.EmptyObject : SsfJson.Parse(reader.GetString(at + 4));

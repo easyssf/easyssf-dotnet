@@ -71,6 +71,15 @@ curl -s -X POST "$POLL" -H 'Authorization: Bearer demo-token' -H 'Content-Type: 
   -d "{\"ack\":[\"$JTI\"]}" | jq
 ```
 
+What the application says about its transmitter: `/health` answers `Healthy` while the outbox
+can be read, and the meter `EasySsf.Transmitter` counts what happens. With the .NET diagnostics
+tools installed:
+
+```sh
+curl -s $T/health
+dotnet-counters monitor --name EasySsf.Examples.Transmitter --counters EasySsf.Transmitter
+```
+
 Stop the application and start it again: the stream is still there
 (`curl -s $T/streams -H 'Authorization: Bearer demo-token' | jq`), and so is a SET that was not
 fetched yet, signed with the key of before. A receiver has one stream; delete it before you create

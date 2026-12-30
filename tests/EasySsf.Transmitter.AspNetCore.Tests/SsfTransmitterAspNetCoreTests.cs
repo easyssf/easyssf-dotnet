@@ -15,6 +15,8 @@ using EasySsf.Receiver.Stream;
 using EasySsf.Receiver.Transmitter;
 using EasySsf.Transmitter.AspNetCore;
 using EasySsf.Transmitter.Auth;
+using EasySsf.Transmitter.Metrics;
+using EasySsf.Transmitter.Outbox;
 using EasySsf.Transmitter.Registration;
 using EasySsf.Transmitter.Stream;
 
@@ -24,6 +26,7 @@ using Microsoft.AspNetCore.Hosting;
 using Microsoft.AspNetCore.Http;
 using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.Diagnostics.HealthChecks;
 using Microsoft.Extensions.Options;
 
 namespace EasySsf.Transmitter.AspNetCore.Tests;
@@ -196,6 +199,71 @@ public sealed class SsfTransmitterAspNetCoreTests : IAsyncDisposable
         JsonElement jwk = (await CallAsync(HttpMethod.Get, issuer + "/jwks", null)).Body!.Value.GetProperty("keys")[0];
         Assert.Equal("configured-key", jwk.GetProperty("kid").GetString());
         Assert.Equal(System.Buffers.Text.Base64Url.EncodeToString(rsa.ExportParameters(false).Modulus), jwk.GetProperty("n").GetString());
+    }
+
+    // ---- health and metrics
+
+    [Fact]
+    public async Task TransmitterWhoseOutboxCannotBeReadIsUnhealthyAndSaysNothingOfTheDatabase()
+    {
+        Away outbox = new();
+        _services = services =>
+        {
+            services.AddSingleton<ISsfOutboxStore>(outbox);
+            services.AddHealthChecks().AddSsfTransmitter();
+        };
+        (WebApplication app, string issuer) = await StartAsync(("EasySsf:Transmitter:Outbox:Interval", "01:00:00"));
+        HealthCheckService health = app.Services.GetRequiredService<HealthCheckService>();
+        HealthReportEntry entry = (await health.CheckHealthAsync()).Entries[SsfTransmitterHealthCheck.Name];
+        Assert.Equal(HealthStatus.Unhealthy, entry.Status);
+        Assert.Equal(issuer, entry.Data["issuer"]);
+        Assert.Equal("IOException", entry.Data["error"]);
+        Assert.Null(entry.Exception);
+        Assert.DoesNotContain("db.internal", entry.Description + string.Join(" ", entry.Data.Values));
+    }
+
+    [Fact]
+    public async Task TransmitterIsHealthyAndRecordsMetricsUnlessTheyAreSwitchedOff()
+    {
+        _services = services => services.AddHealthChecks().AddSsfTransmitter();
+        (WebApplication app, _) = await StartAsync();
+        Assert.Equal(HealthStatus.Healthy, (await app.Services.GetRequiredService<HealthCheckService>().CheckHealthAsync()).Entries[SsfTransmitterHealthCheck.Name].Status);
+        Assert.IsType<MeterSsfTransmitterMetrics>(app.Services.GetRequiredService<ISsfTransmitterMetrics>());
+
+        (WebApplication silent, _) = await StartAsync(("EasySsf:Transmitter:Metrics:Enabled", "false"));
+        Assert.IsType<NullSsfTransmitterMetrics>(silent.Services.GetRequiredService<ISsfTransmitterMetrics>());
+    }
+
+    /// <summary>
+    /// An outbox whose database is away.
+    /// </summary>
+    private sealed class Away : ISsfOutboxStore
+    {
+        private static IOException Failure => new("connection to db.internal:5432 refused for user ssf");
+
+        public ValueTask<bool> AddAsync(SsfOutboxEntry entry, CancellationToken cancellationToken = default) => throw Failure;
+
+        public ValueTask<bool> ContainsAsync(string streamId, string jti, CancellationToken cancellationToken = default) => throw Failure;
+
+        public ValueTask<IReadOnlyList<SsfOutboxEntry>> DueAsync(DateTimeOffset now, int limit, CancellationToken cancellationToken = default) => throw Failure;
+
+        public ValueTask<IReadOnlyList<SsfOutboxEntry>> WaitingAsync(string streamId, int limit, CancellationToken cancellationToken = default) => throw Failure;
+
+        public ValueTask UpdateAsync(SsfOutboxEntry entry, CancellationToken cancellationToken = default) => throw Failure;
+
+        public ValueTask RemoveAsync(string streamId, string jti, CancellationToken cancellationToken = default) => throw Failure;
+
+        public ValueTask RetargetAsync(string streamId, bool pushed, CancellationToken cancellationToken = default) => throw Failure;
+
+        public ValueTask HoldAsync(string streamId, CancellationToken cancellationToken = default) => throw Failure;
+
+        public ValueTask ReleaseAsync(string streamId, CancellationToken cancellationToken = default) => throw Failure;
+
+        public ValueTask DiscardAsync(string streamId, bool everything, CancellationToken cancellationToken = default) => throw Failure;
+
+        public ValueTask PurgeAsync(DateTimeOffset deliveredBefore, DateTimeOffset deadBefore, CancellationToken cancellationToken = default) => throw Failure;
+
+        public ValueTask<IReadOnlyList<SsfOutboxEntry>> ListAsync(CancellationToken cancellationToken = default) => throw Failure;
     }
 
     // ---- what the configuration says of a receiver

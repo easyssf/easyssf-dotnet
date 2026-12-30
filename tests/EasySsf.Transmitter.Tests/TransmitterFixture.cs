@@ -7,6 +7,7 @@ using EasySsf.Core.Support;
 using EasySsf.Transmitter.Auth;
 using EasySsf.Transmitter.Delivery;
 using EasySsf.Transmitter.Http;
+using EasySsf.Transmitter.Metrics;
 using EasySsf.Transmitter.Set;
 using EasySsf.Transmitter.Stream;
 
@@ -22,6 +23,14 @@ public sealed class TestClock : TimeProvider
     public override DateTimeOffset GetUtcNow()
     {
         return _now;
+    }
+
+    // what is timed passes as the clock is moved
+    public override long TimestampFrequency => TimeSpan.TicksPerSecond;
+
+    public override long GetTimestamp()
+    {
+        return _now.UtcTicks;
     }
 
     public void Advance(TimeSpan duration)
@@ -61,7 +70,7 @@ public sealed class TransmitterFixture : IAsyncDisposable
     public const string OtherToken = "other-token";
 
     public TransmitterFixture(Func<SsfTransmitterSettings, SsfTransmitterSettings>? configure = null, string issuer = Issuer,
-            ISsfSecretStore? secrets = null, ISsfStreamStore? streams = null)
+            ISsfSecretStore? secrets = null, ISsfStreamStore? streams = null, ISsfTransmitterMetrics? metrics = null)
     {
         Clock = new TestClock();
         SsfTransmitterSettings settings = new(issuer) { TimeProvider = Clock, EventsSupported = ["CaepSessionRevoked", "CaepCredentialChange"] };
@@ -70,7 +79,7 @@ public sealed class TransmitterFixture : IAsyncDisposable
         Pusher = new RecordingPusher();
         Streams = streams ?? new InMemorySsfStreamStore();
         Transmitter = new SsfTransmitter(Settings, Signer,
-            new SsfTransmitterParts { Pusher = Pusher, StreamStore = Streams, SecretStore = secrets ?? SsfSecretStores.Plain });
+            new SsfTransmitterParts { Pusher = Pusher, StreamStore = Streams, SecretStore = secrets ?? SsfSecretStores.Plain, Metrics = metrics ?? NullSsfTransmitterMetrics.Instance });
         Endpoints = new SsfTransmitterEndpoints(Transmitter, SsfReceiverAuthenticators.AnyOf(
             new FixedTokenSsfReceiverAuthenticator("receiver", ManageToken),
             new FixedTokenSsfReceiverAuthenticator("receiver", ReadToken, SsfReceiverAccess.Read),

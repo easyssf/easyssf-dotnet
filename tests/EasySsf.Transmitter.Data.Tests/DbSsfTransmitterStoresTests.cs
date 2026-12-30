@@ -210,6 +210,30 @@ public sealed class DbSsfTransmitterStoresTests
         Assert.True(SsfUnicode.IsWellFormed(kept));
     }
 
+    [Theory]
+    [MemberData(nameof(Databases))]
+    public async Task EntriesAreCountedByDeliveryAndStatus(string kind)
+    {
+        await using TestDatabase database = await OpenAsync(kind);
+        foreach (ISsfOutboxStore outbox in new ISsfOutboxStore[] { new InMemorySsfOutboxStore(), new DbSsfOutboxStore(database.Db, Issuer) })
+        {
+            Assert.Empty(await outbox.CountAsync());
+            await outbox.AddAsync(Entry("stream-1", "a"));
+            await outbox.AddAsync(Entry("stream-1", "b"));
+            await outbox.AddAsync(Entry("stream-2", "c", pushed: false));
+            await outbox.AddAsync(Entry("stream-2", "d", pushed: false, status: SsfOutboxStatus.Held));
+            await outbox.UpdateAsync(Entry("stream-1", "b") with { Status = SsfOutboxStatus.Dead, SettledAt = T0 });
+            IReadOnlyDictionary<(bool Pushed, SsfOutboxStatus Status), long> counts = await outbox.CountAsync();
+            Assert.Equal(4, counts.Count);
+            Assert.Equal(1, counts[(true, SsfOutboxStatus.Pending)]);
+            Assert.Equal(1, counts[(true, SsfOutboxStatus.Dead)]);
+            Assert.Equal(1, counts[(false, SsfOutboxStatus.Pending)]);
+            Assert.Equal(1, counts[(false, SsfOutboxStatus.Held)]);
+        }
+        // of this transmitter only
+        Assert.Empty(await new DbSsfOutboxStore(database.Db, "https://tx.example/tenants/other").CountAsync());
+    }
+
     // ---- the streams
 
     [Theory]

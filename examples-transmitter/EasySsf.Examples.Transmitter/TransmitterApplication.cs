@@ -56,10 +56,13 @@ public static class TransmitterApplication
         }
 
         builder.Services.AddSsfTransmitter(builder.Configuration.GetSection(SsfTransmitterOptions.ConfigurationSection));
+        // whether the outbox can be read, at /health
+        builder.Services.AddHealthChecks().AddSsfTransmitter();
         WebApplication app = builder.Build();
         // before the application starts: the transmitter looks at its outbox as soon as it does
         await DbSsfTransmitterSchema.MigrateAsync(db);
         app.MapSsfTransmitter();
+        app.MapHealthChecks("/health");
         app.MapUsers();
         return app;
     }

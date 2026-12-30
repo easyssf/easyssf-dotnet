@@ -100,6 +100,7 @@ await transmitter.PublishAsync(SsfCaepEvent.Of("CaepSessionRevoked", null)!, Ssf
 | `Signing:Key` | | The private key in PEM format, RSA or elliptic curve: a file, or the text. Without one a key is made at startup and lost at shutdown, with a warning. A key on the curve P-256 signs with `ES256`, which a receiver of this library and of easyssf for Java rejects unless it is [told to accept it](../../README.md#accepting-es256): prefer RSA, P-384 or P-521. |
 | `Signing:KeyPassword` | | The password of an encrypted key. |
 | `Signing:KeyId` | `ssf-1` | The `kid` of the key. |
+| `Metrics:Enabled` | `true` | Record `easyssf.transmitter.*` with `System.Diagnostics.Metrics`. |
 | `Receivers:<name>:AccessToken` | | The fixed bearer token of a receiver. |
 | `Receivers:<name>:Access` | `Manage` | What the receiver may do with its fixed token: `Manage` or `Read`. |
 | `Receivers:<name>:ClientId` | | The client the receiver is at the authorization server of `OAuth2`. |
@@ -299,6 +300,42 @@ puts right what waits against the streams as they are.
   query or a fragment, is refused before any URL is made of it (RFC 8414, section 2), and metadata
   of another issuer is not taken (section 3.3).
 
+## Metrics and health
+
+`MeterSsfTransmitterMetrics` records what a transmitter does with `System.Diagnostics.Metrics`, on
+the meter `EasySsf.Transmitter`, under the names of the Java library's Micrometer metrics. Every
+instrument has the tag `transmitter`, the issuer.
+
+| Instrument | Counts | Tags |
+|---|---|---|
+| `easyssf.transmitter.events` | SETs made for a stream | `receiver`, `delivery` (`push`, `poll`), `event` |
+| `easyssf.transmitter.events.suppressed` | events a stream did not get | `receiver`, `reason` (`stream_disabled`, `event_not_requested`, `subject`, `duplicate`) |
+| `easyssf.transmitter.push` (histogram, seconds) | push requests and how long receivers took | `receiver`, `outcome` (`delivered`, `refused`, `retry`, `orphaned`) |
+| `easyssf.transmitter.dead.letters` | SETs that were given up | `receiver`, `delivery`, `cause` (`attempts`, `refused`, `reported`) |
+| `easyssf.transmitter.poll.requests`, `.poll.served`, `.poll.acknowledged`, `.poll.rejected` | poll requests, and the SETs they fetched, acknowledged and reported an error for | `receiver` |
+| `easyssf.transmitter.verifications` | verification events, and requests for one that were refused | `receiver`, `outcome` (`requested`, `refused`) |
+| `easyssf.transmitter.outbox.entries` (gauge) | entries of the outbox right now | `delivery`, `status` (`pending`, `held`, `delivered`, `dead_letter`) |
+
+A receiver is a tag, so the number of series grows with the number of receivers. The gauge asks
+the outbox, a query on a database (`ISsfOutboxStore.CountAsync`): it is asked in the background and
+the answer kept for ten seconds, so a reading may be that old. Without metrics a transmitter
+records nothing (`SsfTransmitterParts.Metrics`); `AddSsfTransmitter()` records unless
+`Metrics:Enabled` is switched off, and an `ISsfTransmitterMetrics` of the application takes the
+place of the recorder.
+
+The health of a transmitter is whether its outbox can be read: without it nothing is queued or
+delivered. `SsfOutboxHealth` looks one entry up by its key and keeps the answer for ten seconds,
+for a health endpoint that is asked every second.
+
+```csharp
+builder.Services.AddHealthChecks().AddSsfTransmitter();   // the check "easyssf-transmitter"
+app.MapHealthChecks("/health");
+```
+
+The check names the issuer and the kind of the failure; what a database said goes to the log. How
+many SETs wait or were given up is not health, as an instance that is restarted for it delivers
+them no better: that is what `outbox.entries` and `dead.letters` are for.
+
 ## On a database
 
 [`EasySsf.Transmitter.Data`](../EasySsf.Transmitter.Data), not published either, has the stores on
@@ -433,7 +470,7 @@ Compared with the transmitter of easyssf for Java, this version leaves out:
 - parts an application replaces there: the delivery of SETs as a whole, the poll service (long
   polling), how a push is authorized beyond the header the receiver names, a filter for the events
   of a stream, the paths of the endpoints, the threads;
-- rotation of the signing key beyond `SsfSetSigner.Retiring`, metrics, tracing and a health check;
+- rotation of the signing key beyond `SsfSetSigner.Retiring`, and tracing;
 - Oracle Database and SQL Server: the scripts and the dialect are there, the stores were not run
   on either.
 

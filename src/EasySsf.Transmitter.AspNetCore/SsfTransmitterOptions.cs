@@ -89,6 +89,11 @@ public sealed class SsfTransmitterOptions
         => (DeliveryMethods.Count > 0) ? DeliveryMethods : [SsfDeliveryMethod.Push, SsfDeliveryMethod.Poll];
 
     /// <summary>
+    /// The metrics of the transmitter.
+    /// </summary>
+    public SsfTransmitterMetricsOptions Metrics { get; } = new();
+
+    /// <summary>
     /// The settings of the transmitter these options say.
     /// </summary>
     /// <exception cref="ArgumentException">if the issuer is missing or not acceptable</exception>
@@ -163,6 +168,19 @@ public sealed class SsfTransmitterSigningOptions
     /// The <c>kid</c> of the key in the JWK Set and in the header of the SETs.
     /// </summary>
     public string KeyId { get; set; } = "ssf-1";
+}
+
+/// <summary>
+/// Metrics of the transmitter.
+/// </summary>
+public sealed class SsfTransmitterMetricsOptions
+{
+    /// <summary>
+    /// Whether what the transmitter does is recorded with <c>System.Diagnostics.Metrics</c>, on
+    /// the meter <c>EasySsf.Transmitter</c>. The <c>IMeterFactory</c> this needs comes with the
+    /// HTTP client factory, so metrics are on unless switched off here.
+    /// </summary>
+    public bool Enabled { get; set; } = true;
 }
 
 /// <summary>

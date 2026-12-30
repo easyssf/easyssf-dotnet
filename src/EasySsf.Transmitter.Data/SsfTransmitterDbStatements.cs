@@ -247,6 +247,13 @@ public class SsfTransmitterDbStatements
     /// </summary>
     public virtual string OutboxSelectAll => "SELECT " + OutboxColumns + " FROM " + OutboxTable + " WHERE ISSUER_KEY = ? ORDER BY CREATED_AT, ID";
 
+    /// <summary>
+    /// How many entries a transmitter has of each kind in each status: <c>KIND</c>, <c>STATUS</c>
+    /// and the number.
+    /// <para>Parameters: ISSUER_KEY.</para>
+    /// </summary>
+    public virtual string OutboxCount => "SELECT KIND, STATUS, COUNT(*) FROM " + OutboxTable + " WHERE ISSUER_KEY = ? GROUP BY KIND, STATUS";
+
     // ---- the streams
 
     /// <summary>

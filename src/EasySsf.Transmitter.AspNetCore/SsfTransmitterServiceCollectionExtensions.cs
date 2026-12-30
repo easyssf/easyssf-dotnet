@@ -1,8 +1,10 @@
+using System.Diagnostics.Metrics;
 using System.Security.Cryptography;
 
 using EasySsf.Transmitter.Auth;
 using EasySsf.Transmitter.Delivery;
 using EasySsf.Transmitter.Http;
+using EasySsf.Transmitter.Metrics;
 using EasySsf.Transmitter.Outbox;
 using EasySsf.Transmitter.Registration;
 using EasySsf.Transmitter.Set;
@@ -78,6 +80,14 @@ public static class SsfTransmitterServiceCollectionExtensions
         services.TryAddSingleton<ISsfStreamSubjectStore, InMemorySsfStreamSubjectStore>();
         services.TryAddSingleton<ISsfReceiverRegistrationStore, InMemorySsfReceiverRegistrationStore>();
         services.TryAddSingleton<ISsfOutboxStore, InMemorySsfOutboxStore>();
+        services.TryAddSingleton<ISsfTransmitterMetrics>(provider =>
+        {
+            IMeterFactory? meterFactory = provider.GetService<IMeterFactory>();
+            return (!provider.GetRequiredService<IOptions<SsfTransmitterOptions>>().Value.Metrics.Enabled || meterFactory is null)
+                ? NullSsfTransmitterMetrics.Instance : new MeterSsfTransmitterMetrics(meterFactory, provider.GetService<TimeProvider>());
+        });
+        services.TryAddSingleton(provider => new SsfOutboxHealth(provider.GetRequiredService<ISsfOutboxStore>(), null, provider.GetService<TimeProvider>()));
+        services.TryAddSingleton<SsfTransmitterHealthCheck>();
         services.TryAddSingleton<ISsfSetSigner>(provider =>
         {
             SsfTransmitterSigningOptions signing = provider.GetRequiredService<IOptions<SsfTransmitterOptions>>().Value.Signing;
@@ -101,6 +111,7 @@ public static class SsfTransmitterServiceCollectionExtensions
                 StreamStore = provider.GetRequiredService<ISsfStreamStore>(),
                 SubjectStore = provider.GetRequiredService<ISsfStreamSubjectStore>(),
                 Registrations = provider.GetRequiredService<ISsfReceiverRegistrationStore>(),
+                Metrics = provider.GetRequiredService<ISsfTransmitterMetrics>(),
                 SubjectMatcher = SsfSubjectMatchers.AnyOf([.. provider.GetServices<ISsfSubjectMatcher>(), SsfSubjectMatchers.Exact]),
                 OutboxStore = provider.GetRequiredService<ISsfOutboxStore>(),
                 Pusher = provider.GetRequiredService<ISsfSetPusher>(),

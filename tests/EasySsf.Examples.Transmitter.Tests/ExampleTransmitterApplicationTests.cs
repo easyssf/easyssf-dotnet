@@ -144,6 +144,10 @@ public sealed class ExampleTransmitterApplicationTests : IAsyncLifetime
         Assert.Equal(HttpStatusCode.Created, status);
         string poll = stream!["delivery"]!["endpoint_url"]!.GetValue<string>();
 
+        using (HttpResponseMessage health = await _http.GetAsync(issuer + "/health"))
+        {
+            Assert.Equal("Healthy", await health.Content.ReadAsStringAsync());
+        }
         (status, JsonNode? published) = await CallAsync(HttpMethod.Post, issuer + "/users/alice/revoke-sessions");
         Assert.Equal(HttpStatusCode.OK, status);
         Assert.Equal(1, published!["streams"]!.GetValue<int>());
