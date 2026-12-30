@@ -38,16 +38,21 @@ public static class SsfEventHandler
     /// a handler that throws has the SET delivered again, with all its events.
     /// </summary>
     /// <typeparam name="T">
-    /// the type of the events: a family, an event type of the application's own that implements
-    /// <see cref="ISsfEvent"/>, or <see cref="SsfGenericEvent"/> for the event types that have no
-    /// model
+    /// the type of the events: a family, or <see cref="SsfGenericEvent"/> for the event types that
+    /// have no model, those of the application among them, which are told by their
+    /// <see cref="ISsfEvent.EventType"/>
     /// </typeparam>
+    /// <exception cref="ArgumentException">
+    /// for a type the receiver makes no events of, one of the application's own that implements
+    /// <see cref="ISsfEvent"/> for instance: its handler would never be called
+    /// </exception>
     /// <param name="handler">handles each of them, with the SET it came in: its subject, issuer and <c>jti</c></param>
     /// <seealso cref="SsfEventContext.EventsOf{T}"/>
     public static ISsfEventHandler ForEvents<T>(Func<T, SsfEventContext, CancellationToken, Task> handler)
         where T : ISsfEvent
     {
         ArgumentNullException.ThrowIfNull(handler);
+        SsfEventContext.RequireEventType<T>();
         return new TypedHandler<T>(handler);
     }
 

@@ -417,6 +417,12 @@ prereleases follow the Java development line (`0.7.0-alpha.N` alongside `0.7.0-S
 
 ### Fixed
 
+- `SsfEventHandler.ForEvents<T>` and `AddHandlerForEvents<T>` took a type of the application's
+  own that implements `ISsfEvent`, as their documentation said they would, and then never called
+  the handler: the receiver makes the events of a SET as the types of the families and as
+  `SsfGenericEvent`. Such a type is refused where the handler is made, and by
+  `SsfEventContext.EventsOf<T>`; an event type of the application is handled as an
+  `SsfGenericEvent`, by its `EventType`.
 - A poll that failed named its poll endpoint as it is, with its query, in the exception, the log,
   `SsfPoller.LastPollError` and the `pollError` detail of the health check: a poll endpoint is a
   URL its transmitter chose and may hold a token there. A message has the scheme, the host, the

@@ -155,4 +155,31 @@ public class SsfEventContextTests
         }, null));
         Assert.Equal(["CaepSessionRevoked of jti-1", "CaepCredentialChange of jti-1"], handled);
     }
+
+    /// <summary>
+    /// An event type of the application's own.
+    /// </summary>
+    private sealed record DoorOpened(string EventType, System.Text.Json.JsonElement Payload) : ISsfEvent;
+
+    /// <summary>
+    /// The receiver makes the events of a SET as the types of the library, and as
+    /// <see cref="SsfGenericEvent"/> what none of them has. A handler for a type of the
+    /// application's own would never be called: it is refused where it is made, and not left to
+    /// wait for events that do not come.
+    /// </summary>
+    [Fact]
+    public void HandlerForATypeTheReceiverMakesNoEventsOfIsRefused()
+    {
+        ArgumentException ex = Assert.Throws<ArgumentException>(() => SsfEventHandler.ForEvents<DoorOpened>((_, _, _) => Task.CompletedTask));
+        Assert.Contains("DoorOpened", ex.Message);
+        Assert.Contains("SsfGenericEvent", ex.Message);
+        Assert.Throws<ArgumentException>(() => Contexts.Of(new JsonObject { ["urn:example:door-opened"] = new JsonObject() }, null).EventsOf<DoorOpened>());
+        // every type the receiver makes, and what all of them are
+        SsfEventHandler.ForEvents<EasySsf.Core.Caep.SsfCaepEvent>((_, _, _) => Task.CompletedTask);
+        SsfEventHandler.ForEvents<EasySsf.Core.Risc.SsfRiscEvent>((_, _, _) => Task.CompletedTask);
+        SsfEventHandler.ForEvents<EasySsf.Core.Scim.SsfScimEvent>((_, _, _) => Task.CompletedTask);
+        SsfEventHandler.ForEvents<EasySsf.Core.Stream.SsfStreamEvent>((_, _, _) => Task.CompletedTask);
+        SsfEventHandler.ForEvents<SsfGenericEvent>((_, _, _) => Task.CompletedTask);
+        SsfEventHandler.ForEvents<ISsfEvent>((_, _, _) => Task.CompletedTask);
+    }
 }

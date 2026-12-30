@@ -84,12 +84,41 @@ public sealed class SsfEventContext
     /// The events of the SET that are of a type: <c>EventsOf&lt;SsfCaepEvent&gt;()</c> for the
     /// CAEP events.
     /// </summary>
-    /// <typeparam name="T">the type of the events, a family or <see cref="ISsfEvent"/> for all</typeparam>
+    /// <typeparam name="T">
+    /// the type of the events: a family, <see cref="SsfGenericEvent"/> for the event types that
+    /// have no model, or <see cref="ISsfEvent"/> for all
+    /// </typeparam>
     /// <returns>the events of that type in the order of the SET, empty if there is none</returns>
+    /// <exception cref="ArgumentException">for a type the receiver makes no events of, see <see cref="RequireEventType{T}"/></exception>
     public IReadOnlyList<T> EventsOf<T>()
         where T : ISsfEvent
     {
+        RequireEventType<T>();
         return Events.OfType<T>().ToArray();
+    }
+
+    /// <summary>
+    /// The types the events of a SET are made as, see <see cref="Events"/>.
+    /// </summary>
+    private static readonly Type[] MadeAs = [typeof(SsfCaepEvent), typeof(SsfRiscEvent), typeof(SsfScimEvent), typeof(SsfStreamEvent), typeof(SsfGenericEvent)];
+
+    /// <summary>
+    /// Refuses a type no event of a SET is: the receiver makes the events as the types of the
+    /// families and as <see cref="SsfGenericEvent"/>, and has no way to make one of a type of the
+    /// application's own, whose handler would wait for events that never come. An event type of
+    /// the application is handled as a <see cref="SsfGenericEvent"/>, by its
+    /// <see cref="ISsfEvent.EventType"/>.
+    /// </summary>
+    /// <typeparam name="T">the type of events somebody asks for</typeparam>
+    /// <exception cref="ArgumentException">if no event of a SET is of the type</exception>
+    public static void RequireEventType<T>()
+        where T : ISsfEvent
+    {
+        if (!MadeAs.Any(typeof(T).IsAssignableFrom))
+        {
+            throw new ArgumentException($"The receiver makes no events of the type {typeof(T).Name}: an event type of the application is handled as an"
+                + $" {nameof(SsfGenericEvent)}, by its EventType, and the events of the specifications as the types of their families");
+        }
     }
 
     /// <summary>
