@@ -491,7 +491,7 @@ public sealed class SsfStreamRegistrar : IDisposable
         _unadoptedStreams.Clear();
         _deletingStreams.UnionWith(orphans);
         _logger.LogInformation("{Action} SSF stream {StreamId} (delivery {Method} {Endpoint}, events {Events}, audience {Audience})",
-            registration.Action, stream.StreamId, stream.DeliveryMethod, stream.DeliveryEndpointUrl?.ToString() ?? "",
+            registration.Action, stream.StreamId, stream.DeliveryMethod, (stream.DeliveryEndpointUrl is { } endpoint) ? SsfUris.ForMessage(endpoint) : "",
             string.Join(", ", stream.EventsDelivered.Select(SsfEventTypes.AliasOf)), string.Join(", ", stream.Audience));
         _lastError = null;
         _state = SsfStreamRegistrarState.Registered;

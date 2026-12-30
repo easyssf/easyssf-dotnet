@@ -452,7 +452,13 @@ prereleases follow the Java development line (`0.7.0-alpha.N` alongside `0.7.0-S
   port and the path now (`SsfUris.ForMessage`), and so has what `SsfTransmitterUriPolicy` says of
   an endpoint it refuses, what `SsfStreamClient` says of a stream management request that failed,
   which the registrar logs and the health check shows, and the warning about endpoints a
-  transmitter publishes without TLS.
+  transmitter publishes without TLS. The same holds now for the lines and messages that
+  name where the metadata was or could not be resolved from, the JWK Set location, the token
+  endpoint, the stream a registrar uses, an issuer that is refused and a configured URL that is
+  refused (`TransmitterIssuer`, `TransmitterJwksUrl`, `Poll:EndpointUrl`, `OAuth2:TokenUri`).
+  Text that is refused for being no URL is cut before its query and not shown if it has user
+  information, and what another exception says is quoted without what the URL that was called
+  holds (`SsfUris.WithoutSecretsOf`).
 - `MapSsfPush()` mapped the push endpoints of a receiver that was switched off
   (`EasySsf:Receiver:Enabled=false`), which then verified SETs, ran the handlers and recorded
   revocations. A receiver that is switched off has no push endpoint now.

@@ -822,7 +822,7 @@ public sealed class SsfPoller : IDisposable
         catch (Exception ex)
         {
             _options.Metrics.PollCompleted(_options.Transmitter, _options.TimeProvider.GetElapsedTime(started), false);
-            throw new SsfPollException($"Poll request to {SsfUris.ForMessage(endpoint)} failed: {ex.Message}", 0, ex);
+            throw new SsfPollException($"Poll request to {SsfUris.ForMessage(endpoint)} failed: {SsfUris.WithoutSecretsOf(ex.Message, endpoint)}", 0, ex);
         }
         // only a poll response tells that the transmitter took the acknowledgements: after any other
         // answer they stay pending and are sent again, which does no harm

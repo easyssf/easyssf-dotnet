@@ -43,7 +43,7 @@ public sealed partial record SsfTransmitterUriPolicy(bool AllowInsecureHttp)
         Uri uri = Parse(issuer, "Transmitter issuer");
         if (issuer.Contains('?') || issuer.Contains('#'))
         {
-            throw new ArgumentException("Transmitter issuer must not have a query or fragment: " + issuer, nameof(issuer));
+            throw new ArgumentException("Transmitter issuer must not have a query or fragment: " + SsfUris.ForMessage(issuer), nameof(issuer));
         }
         CheckScheme(uri, "Transmitter issuer");
         return uri;

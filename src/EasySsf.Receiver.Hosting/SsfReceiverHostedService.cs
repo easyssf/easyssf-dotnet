@@ -1,3 +1,4 @@
+using EasySsf.Core.Support;
 using EasySsf.Receiver.Poll;
 using EasySsf.Receiver.Set;
 using EasySsf.Receiver.Transmitter;
@@ -63,7 +64,7 @@ public sealed class SsfReceiverHostedService(IServiceProvider services, IOptions
                 // the default transmitter may be configured under Transmitters:default
                 string prefix = (transmitter.Name == SsfTransmitter.DefaultName && !receiver.HasDefaultTransmitter)
                     ? SsfReceiverDefaults.ConfigurationSection + ":Transmitters:" + transmitter.Name + ":" : SsfTransmitterFactory.Prefix(transmitter.Name);
-                throw new SsfReceiverConfigurationException(prefix + "TransmitterIssuer", transmitter.Issuer, ex.Message);
+                throw new SsfReceiverConfigurationException(prefix + "TransmitterIssuer", SsfUris.ForMessage(transmitter.Issuer), ex.Message);
             }
         }
     }

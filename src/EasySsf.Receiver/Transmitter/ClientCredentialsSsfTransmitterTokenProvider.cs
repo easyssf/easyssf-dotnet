@@ -253,7 +253,7 @@ public sealed class ClientCredentialsSsfTransmitterTokenProvider : ISsfTransmitt
         {
             // draft-jones-jose-update-alg-recommendations-00, section 3.1: deprecated
             logger?.LogWarning("The client assertions of {ClientId} for {TokenUri} are signed with ES256: algorithms on 256-bit elliptic curves"
-                + " are being deprecated for JOSE, use an RSA key of 3072 bits or more or an EC key of the curve P-384 or P-521", _clientId, _tokenUri);
+                + " are being deprecated for JOSE, use an RSA key of 3072 bits or more or an EC key of the curve P-384 or P-521", _clientId, SsfUris.ForMessage(_tokenUri));
         }
     }
 
@@ -347,7 +347,7 @@ public sealed class ClientCredentialsSsfTransmitterTokenProvider : ISsfTransmitt
         }
         catch (ArgumentException ex)
         {
-            throw new SsfTransmitterUnavailableException("Could not sign the client assertion for the token endpoint " + _tokenUri, ex);
+            throw new SsfTransmitterUnavailableException("Could not sign the client assertion for the token endpoint " + SsfUris.ForMessage(_tokenUri), ex);
         }
         string header = Encode(writer =>
         {
@@ -397,7 +397,7 @@ public sealed class ClientCredentialsSsfTransmitterTokenProvider : ISsfTransmitt
         }
         catch (Exception ex) when (ex is CryptographicException or ObjectDisposedException)
         {
-            throw new SsfTransmitterUnavailableException("Could not sign the client assertion for the token endpoint " + _tokenUri, ex);
+            throw new SsfTransmitterUnavailableException("Could not sign the client assertion for the token endpoint " + SsfUris.ForMessage(_tokenUri), ex);
         }
         return header + "." + claims + "." + Base64Url.EncodeToString(signature);
     }
@@ -427,11 +427,11 @@ public sealed class ClientCredentialsSsfTransmitterTokenProvider : ISsfTransmitt
         }
         catch (Exception ex)
         {
-            throw new SsfTransmitterUnavailableException("Could not obtain the client assertion for the token endpoint " + _tokenUri, ex);
+            throw new SsfTransmitterUnavailableException("Could not obtain the client assertion for the token endpoint " + SsfUris.ForMessage(_tokenUri), ex);
         }
         if (string.IsNullOrWhiteSpace(assertion))
         {
-            throw new SsfTransmitterUnavailableException("There is no client assertion for the token endpoint " + _tokenUri);
+            throw new SsfTransmitterUnavailableException("There is no client assertion for the token endpoint " + SsfUris.ForMessage(_tokenUri));
         }
         return assertion;
     }
@@ -498,12 +498,12 @@ public sealed class ClientCredentialsSsfTransmitterTokenProvider : ISsfTransmitt
         catch (Exception ex)
         {
             throw new SsfTransmitterUnavailableException(
-                "Could not obtain an access token for the SSF transmitter from " + _tokenUri, ex);
+                "Could not obtain an access token for the SSF transmitter from " + SsfUris.ForMessage(_tokenUri), ex);
         }
         string? token = response.StringMember("access_token");
         if (string.IsNullOrWhiteSpace(token))
         {
-            throw new SsfTransmitterUnavailableException("The token response of " + _tokenUri + " has no access_token");
+            throw new SsfTransmitterUnavailableException("The token response of " + SsfUris.ForMessage(_tokenUri) + " has no access_token");
         }
         long expiresIn = (response.Member("expires_in") is { ValueKind: JsonValueKind.Number } seconds && seconds.TryGetInt64(out long lifetime))
             ? lifetime : 60;

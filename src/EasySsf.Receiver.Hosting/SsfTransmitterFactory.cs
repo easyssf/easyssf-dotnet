@@ -3,6 +3,7 @@ using System.Security.Cryptography.X509Certificates;
 
 using EasySsf.Core;
 using EasySsf.Core.Stream;
+using EasySsf.Core.Support;
 using EasySsf.Receiver.Metrics;
 using EasySsf.Receiver.Poll;
 using EasySsf.Receiver.Set;
@@ -63,11 +64,11 @@ public static class SsfTransmitterFactory
         }
         catch (ArgumentException ex)
         {
-            throw new SsfReceiverConfigurationException(Prefix(name) + "TransmitterIssuer", issuer, ex.Message);
+            throw new SsfReceiverConfigurationException(Prefix(name) + "TransmitterIssuer", SsfUris.ForMessage(issuer), ex.Message);
         }
         ILogger logger = loggers.CreateLogger(typeof(SsfTransmitterFactory));
         logger.LogInformation("SSF transmitter {Transmitter}: metadata is resolved from {MetadataUris}", Describe(name, issuer),
-            string.Join(", ", resolver.MetadataUris));
+            string.Join(", ", resolver.MetadataUris.Select(SsfUris.ForMessage)));
         if (options.AllowInsecureHttp)
         {
             List<Uri> insecure = new Uri?[] { new(issuer), options.TransmitterJwksUrl }.Concat(resolver.MetadataUris)
@@ -75,7 +76,7 @@ public static class SsfTransmitterFactory
                 .Where(uri => SsfTransmitterUriPolicy.IsInsecure(uri) && !SsfTransmitterUriPolicy.IsLoopback(uri))
                 .ToList();
             logger.LogWarning("{Prefix}AllowInsecureHttp is on, the SSF transmitter {Transmitter} is used without TLS. For development only{Insecure}",
-                Prefix(name), Describe(name, issuer), (insecure.Count == 0) ? "." : ": " + string.Join(", ", insecure));
+                Prefix(name), Describe(name, issuer), (insecure.Count == 0) ? "." : ": " + string.Join(", ", insecure.Select(SsfUris.ForMessage)));
         }
         return resolver;
     }
@@ -223,7 +224,7 @@ public static class SsfTransmitterFactory
         }
         catch (ArgumentException ex)
         {
-            throw new SsfReceiverConfigurationException(prefix + "OAuth2:TokenUri", oauth2.TokenUri, ex.Message);
+            throw new SsfReceiverConfigurationException(prefix + "OAuth2:TokenUri", SsfUris.ForMessage(oauth2.TokenUri), ex.Message);
         }
         if (MissingClientCredentials(prefix, oauth2) is { } missing)
         {
@@ -746,7 +747,7 @@ public static class SsfTransmitterFactory
             }
             catch (ArgumentException ex)
             {
-                throw new SsfReceiverConfigurationException(Prefix(name) + "Poll:EndpointUrl", configured, ex.Message);
+                throw new SsfReceiverConfigurationException(Prefix(name) + "Poll:EndpointUrl", SsfUris.ForMessage(configured), ex.Message);
             }
             return () => configured;
         }
@@ -775,7 +776,7 @@ public static class SsfTransmitterFactory
             }
             catch (ArgumentException ex)
             {
-                throw new SsfReceiverConfigurationException(Prefix(name) + "TransmitterJwksUrl", configured, ex.Message);
+                throw new SsfReceiverConfigurationException(Prefix(name) + "TransmitterJwksUrl", SsfUris.ForMessage(configured), ex.Message);
             }
             return _ => ValueTask.FromResult(configured);
         }

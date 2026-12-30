@@ -40,6 +40,25 @@ public sealed class ClientCredentialsSsfTransmitterTokenProviderTests : IDisposa
         _client.Dispose();
     }
 
+    /// <summary>
+    /// A token endpoint may have a query, a tenant or a key of an API gateway. What says that no
+    /// token was to be had is logged and shown as a detail of the health of the application.
+    /// </summary>
+    [Fact]
+    public async Task FailedTokenRequestDoesNotTellWhatTheTokenEndpointHasInItsQuery()
+    {
+        using ClientCredentialsSsfTransmitterTokenProvider provider = new(_client, new Uri("https://idp.example/token?key=example-secret"), "receiver", "secret",
+            new SsfClientCredentialsOptions { TimeProvider = _clock });
+        _http.Respond(HttpStatusCode.InternalServerError, "down");
+        _http.Respond(HttpStatusCode.OK, "{}");
+        for (int i = 0; i < 2; i++)
+        {
+            SsfTransmitterUnavailableException ex = await Assert.ThrowsAsync<SsfTransmitterUnavailableException>(() => provider.GetAccessTokenAsync().AsTask());
+            Assert.DoesNotContain("example-secret", ex.Message);
+            Assert.Contains("https://idp.example/token", ex.Message);
+        }
+    }
+
     [Fact]
     public async Task SendsTheGrantWithScopesAndAdditionalParameters()
     {

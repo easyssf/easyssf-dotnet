@@ -571,18 +571,18 @@ public sealed class JwtSsfSetVerifier : ISsfSetVerifier, IDisposable
             if (!response.IsSuccessStatusCode)
             {
                 throw new SsfTransmitterUnavailableException(
-                    $"The JWK Set endpoint {uri} answered with status {(int)response.StatusCode}");
+                    $"The JWK Set endpoint {SsfUris.ForMessage(uri)} answered with status {(int)response.StatusCode}");
             }
             body = await response.Content.ReadAsStringAsync(cancellationToken).ConfigureAwait(false);
         }
         catch (HttpRequestException ex)
         {
-            throw new SsfTransmitterUnavailableException("Could not retrieve the keys to verify the SET from " + uri, ex);
+            throw new SsfTransmitterUnavailableException("Could not retrieve the keys to verify the SET from " + SsfUris.ForMessage(uri), ex);
         }
         catch (OperationCanceledException ex) when (!cancellationToken.IsCancellationRequested)
         {
             // the request timed out
-            throw new SsfTransmitterUnavailableException("Could not retrieve the keys to verify the SET from " + uri, ex);
+            throw new SsfTransmitterUnavailableException("Could not retrieve the keys to verify the SET from " + SsfUris.ForMessage(uri), ex);
         }
         try
         {
@@ -590,7 +590,7 @@ public sealed class JwtSsfSetVerifier : ISsfSetVerifier, IDisposable
         }
         catch (ArgumentException ex)
         {
-            throw new SsfTransmitterUnavailableException("The JWK Set endpoint " + uri + " did not answer with a JWK Set", ex);
+            throw new SsfTransmitterUnavailableException("The JWK Set endpoint " + SsfUris.ForMessage(uri) + " did not answer with a JWK Set", ex);
         }
     }
 

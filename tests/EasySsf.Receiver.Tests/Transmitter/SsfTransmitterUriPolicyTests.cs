@@ -8,6 +8,27 @@ public class SsfTransmitterUriPolicyTests
     private readonly SsfTransmitterUriPolicy _policy = SsfTransmitterUriPolicy.Default;
 
     [Fact]
+    public void RejectedUrlsKeepTheirSecretsOutOfMessages()
+    {
+        foreach (Uri endpoint in new[] { new Uri("/poll?token=example-secret", UriKind.Relative) })
+        {
+            ArgumentException ex = Assert.Throws<ArgumentException>(() => _policy.CheckEndpoint(endpoint, "poll"));
+            Assert.Contains("absolute URI", ex.Message);
+            Assert.DoesNotContain("example-secret", ex.Message);
+        }
+    }
+
+    [Fact]
+    public void RejectedIssuerDoesNotDiscloseItsQuery()
+    {
+        ArgumentException ex = Assert.Throws<ArgumentException>(() => _policy.CheckIssuer("https://idp.example/issuer?token=example-secret"));
+        Assert.Contains("query or fragment", ex.Message);
+        Assert.DoesNotContain("example-secret", ex.Message);
+        ex = Assert.Throws<ArgumentException>(() => _policy.CheckIssuer("idp.example/issuer?token=example-secret"));
+        Assert.DoesNotContain("example-secret", ex.Message);
+    }
+
+    [Fact]
     public void AcceptsHttpsIssuerWithPath()
     {
         Assert.Equal(new Uri("https://idp.example/realms/demo"), _policy.CheckIssuer("https://idp.example/realms/demo"));

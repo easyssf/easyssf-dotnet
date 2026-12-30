@@ -379,7 +379,7 @@ public sealed class SsfStreamClient
         catch (Exception ex) when (ex is HttpRequestException or SsfTransmitterUnavailableException or OperationCanceledException)
         {
             // without the query of the endpoint, which may hold a token of the transmitter
-            throw new SsfStreamException($"{method} {SsfUris.ForMessage(uri)} failed: {ex.Message}", 0, ex);
+            throw new SsfStreamException($"{method} {SsfUris.ForMessage(uri)} failed: {SsfUris.WithoutSecretsOf(ex.Message, uri)}", 0, ex);
         }
         using (response)
         {

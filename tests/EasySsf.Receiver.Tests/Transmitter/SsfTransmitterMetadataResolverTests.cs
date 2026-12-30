@@ -91,6 +91,27 @@ public class SsfTransmitterMetadataResolverTests
         Assert.Equal(new Uri("http://keys.example/jwks"), (await insecure.ResolveAsync()).JwksUri);
     }
 
+    [Fact]
+    public async Task MetadataFailureDoesNotDiscloseTheQuery()
+    {
+        using TestTransmitter transmitter = TestTransmitter.WithMetadata(TestTransmitter.MetadataLocation.None);
+        using HttpClient http = transmitter.CreateHttpClient();
+        RecordingLogger<SsfTransmitterMetadataResolver> logger = new();
+        using SsfTransmitterMetadataResolver resolver = new(transmitter.Issuer, new Uri(transmitter.Issuer + "/metadata?token=example-secret"), http,
+            logger: logger);
+        SsfTransmitterUnavailableException ex = await Assert.ThrowsAsync<SsfTransmitterUnavailableException>(() => resolver.ResolveAsync());
+        Assert.Contains(transmitter.Issuer + "/metadata", ex.Message);
+        Assert.DoesNotContain("example-secret", ex.Message);
+        Assert.DoesNotContain(logger.Messages(Microsoft.Extensions.Logging.LogLevel.Debug), message => message.Contains("example-secret", StringComparison.Ordinal));
+
+        // nor the line that says where the metadata came from
+        transmitter.PublishDocument("/realms/test/metadata", $$$"""{"issuer":"{{{transmitter.Issuer}}}","jwks_uri":"{{{transmitter.Issuer}}}/jwks"}""");
+        await resolver.ResolveAsync();
+        string resolved = Assert.Single(logger.Messages(Microsoft.Extensions.Logging.LogLevel.Information));
+        Assert.Contains(transmitter.Issuer + "/metadata", resolved);
+        Assert.DoesNotContain("example-secret", resolved);
+    }
+
     /// <summary>
     /// The warning about endpoints without TLS names them without what their URLs may hold of a
     /// secret.

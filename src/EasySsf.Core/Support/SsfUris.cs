@@ -52,26 +52,70 @@ public static class SsfUris
             shown += url.AbsolutePath;
         }
         bool cut = url.UserInfo.Length > 0 || rest >= 0;
-        return cut ? shown + " (the rest of the URL is left out)" : shown;
+        return cut ? shown + Rest : shown;
     }
 
     /// <summary>
-    /// The same for text that may be a URL, the key of a poller for instance: text without
-    /// <c>://</c> is none and stays as it is, and what has it and cannot be read is not shown.
+    /// The same for text that is a URL, is meant to be one, or is something else: a value of a
+    /// configuration that is refused for not being a URL, or the name of a transmitter under which
+    /// the same is kept as under a URL. What cannot be read as a URL with a host is cut before
+    /// its query and not shown at all if it has user information.
     /// </summary>
     /// <param name="text">the text, may be <see langword="null"/></param>
+    /// <returns>a URL without what may be a secret; text that has nothing of a URL as it is</returns>
     public static string ForMessage(string? text)
     {
         if (text is null)
         {
             return "(none)";
         }
-        if (!text.Contains("://", StringComparison.Ordinal))
+        if (Uri.TryCreate(text, UriKind.Absolute, out Uri? parsed) && !string.IsNullOrEmpty(parsed.Host) && text.Contains("://", StringComparison.Ordinal))
         {
-            return text;
+            return ForMessage(parsed);
         }
-        return Uri.TryCreate(text, UriKind.Absolute, out Uri? parsed) ? ForMessage(parsed) : LeftOut;
+        // not a URL: what is before its query is shown
+        int cut = text.AsSpan().IndexOfAny('?', '#');
+        string shown = (cut >= 0) ? text[..cut] : text;
+        if (shown.Contains('@'))
+        {
+            // user information, wherever a URL that cannot be read has it
+            return LeftOut;
+        }
+        return (cut >= 0) ? shown + Rest : shown;
+    }
+
+    /// <summary>
+    /// A message of something else, an exception of an HTTP client for instance, without the URL
+    /// it may quote: every occurrence of the URL is replaced by <see cref="ForMessage(Uri)"/>, and
+    /// so are its query, its fragment and its user information where they stand alone.
+    /// </summary>
+    /// <param name="message">the message, may be <see langword="null"/></param>
+    /// <param name="url">the URL that was called</param>
+    /// <returns>the message without what the URL may hold of a secret</returns>
+    public static string? WithoutSecretsOf(string? message, Uri? url)
+    {
+        if (message is null || url is null)
+        {
+            return message;
+        }
+        string shown = ForMessage(url);
+        string scrubbed = message.Replace(url.OriginalString, shown, StringComparison.Ordinal);
+        if (url.IsAbsoluteUri)
+        {
+            scrubbed = scrubbed.Replace(url.AbsoluteUri, shown, StringComparison.Ordinal).Replace(url.ToString(), shown, StringComparison.Ordinal);
+            foreach (string part in new[] { url.Query.TrimStart('?'), url.Fragment.TrimStart('#'), url.UserInfo, Uri.UnescapeDataString(url.Query.TrimStart('?')),
+                Uri.UnescapeDataString(url.Fragment.TrimStart('#')), Uri.UnescapeDataString(url.UserInfo) })
+            {
+                if (part.Length > 0)
+                {
+                    scrubbed = scrubbed.Replace(part, LeftOut, StringComparison.Ordinal);
+                }
+            }
+        }
+        return scrubbed;
     }
 
     private const string LeftOut = "(left out)";
+
+    private const string Rest = " (the rest of the URL is left out)";
 }

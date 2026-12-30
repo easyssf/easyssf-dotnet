@@ -270,6 +270,27 @@ public sealed class JwtSsfSetVerifierTests : IClassFixture<TestTransmitter>, IDi
         Assert.NotNull(await _verifier.VerifyAsync(_transmitter.SignSet(claims)));
     }
 
+    /// <summary>
+    /// A JWK Set location is a URL the transmitter chose, or its operator, and may hold a token
+    /// in its query. A push that cannot be verified for want of the keys is logged.
+    /// </summary>
+    [Fact]
+    public async Task UnreachableJwkSetIsReportedWithoutTheQueryOfItsLocation()
+    {
+        string set = _transmitter.SignSet(SessionRevoked());
+        using JwtSsfSetVerifier missing = Verifier(_transmitter.Issuer + "/missing-jwks?token=example-secret");
+        using HttpClient failing = new(new FailingHandler());
+        using JwtSsfSetVerifier unreachable = new(_transmitter.Issuer, new Uri(_transmitter.JwksUri + "?token=example-secret"), failing);
+        _transmitter.PublishDocument("/realms/test/not-a-jwks", "<html></html>");
+        using JwtSsfSetVerifier garbage = Verifier(_transmitter.Issuer + "/not-a-jwks?token=example-secret");
+        foreach (JwtSsfSetVerifier verifier in new[] { missing, unreachable, garbage })
+        {
+            SsfTransmitterUnavailableException ex = await Assert.ThrowsAsync<SsfTransmitterUnavailableException>(() => verifier.VerifyAsync(set));
+            Assert.DoesNotContain("example-secret", ex.Message);
+            Assert.Contains(new Uri(_transmitter.Issuer).Host, ex.Message);
+        }
+    }
+
     [Fact]
     public async Task UnreachableJwkSetIsReportedAsUnavailable()
     {

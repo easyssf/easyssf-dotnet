@@ -106,7 +106,7 @@ public sealed class SsfTransmitterMetadataResolver : IDisposable
             try
             {
                 SsfTransmitterMetadata metadata = await FetchAsync(metadataUri, cancellationToken).ConfigureAwait(false);
-                _logger.LogInformation("Resolved SSF transmitter metadata from {MetadataUri}", metadataUri);
+                _logger.LogInformation("Resolved SSF transmitter metadata from {MetadataUri}", SsfUris.ForMessage(metadataUri));
                 return metadata;
             }
             catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
@@ -115,12 +115,12 @@ public sealed class SsfTransmitterMetadataResolver : IDisposable
             }
             catch (Exception ex)
             {
-                _logger.LogDebug(ex, "Could not resolve SSF transmitter metadata from {MetadataUri}", metadataUri);
+                _logger.LogDebug(ex, "Could not resolve SSF transmitter metadata from {MetadataUri}", SsfUris.ForMessage(metadataUri));
                 failures.Add(ex);
             }
         }
         throw new SsfTransmitterUnavailableException(
-            "Could not resolve SSF transmitter metadata from [" + string.Join(", ", MetadataUris) + "]",
+            "Could not resolve SSF transmitter metadata from [" + string.Join(", ", MetadataUris.Select(SsfUris.ForMessage)) + "]",
             (failures.Count == 1) ? failures[0] : new AggregateException(failures));
     }
 

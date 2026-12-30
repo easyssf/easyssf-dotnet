@@ -1,3 +1,4 @@
+using EasySsf.Core.Support;
 using EasySsf.Receiver.Hosting;
 
 using Microsoft.AspNetCore.Builder;
@@ -117,7 +118,7 @@ public static class SsfPushEndpointRouteBuilderExtensions
             {
                 logger?.LogWarning("The push delivery endpoint URL of the SSF transmitter '{Name}', {Url}, does not end with {Expected}, the path"
                     + " of the push endpoint of that transmitter. The shared endpoint at {Path} is switched off ({Setting}).",
-                    name, deliveryEndpointUrl, expected, path, SsfReceiverDefaults.ConfigurationSection + ":Push:Endpoints");
+                    name, SsfUris.ForMessage(deliveryEndpointUrl), expected, path, SsfReceiverDefaults.ConfigurationSection + ":Push:Endpoints");
             }
         }
         return pushing;
