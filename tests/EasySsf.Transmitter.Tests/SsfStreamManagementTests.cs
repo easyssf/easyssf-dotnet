@@ -7,15 +7,20 @@ namespace EasySsf.Transmitter.Tests;
 /// <summary>
 /// The stream management API (SSF 1.0, section 8.1).
 /// </summary>
-public sealed class SsfStreamManagementTests : IAsyncDisposable
+public sealed class SsfStreamManagementTests : IAsyncLifetime
 {
     private const string Token = TransmitterFixture.ManageToken;
 
     private readonly TransmitterFixture _fixture = new();
 
-    public ValueTask DisposeAsync()
+    public Task InitializeAsync()
     {
-        return _fixture.DisposeAsync();
+        return Task.CompletedTask;
+    }
+
+    public Task DisposeAsync()
+    {
+        return _fixture.DisposeAsync().AsTask();
     }
 
     [Fact]

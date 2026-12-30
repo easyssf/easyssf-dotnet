@@ -13,7 +13,7 @@ namespace EasySsf.Transmitter.Tests;
 /// <summary>
 /// Publishing, the outbox, and what a stream that is paused or disabled does to what waits.
 /// </summary>
-public sealed class SsfPublishAndDeliveryTests : IAsyncDisposable
+public sealed class SsfPublishAndDeliveryTests : IAsyncLifetime
 {
     private const string Token = TransmitterFixture.ManageToken;
 
@@ -23,9 +23,14 @@ public sealed class SsfPublishAndDeliveryTests : IAsyncDisposable
 
     private SsfTransmitter Transmitter => _fixture.Transmitter;
 
-    public ValueTask DisposeAsync()
+    public Task InitializeAsync()
     {
-        return _fixture.DisposeAsync();
+        return Task.CompletedTask;
+    }
+
+    public Task DisposeAsync()
+    {
+        return _fixture.DisposeAsync().AsTask();
     }
 
     private static ISsfEvent SessionRevoked()

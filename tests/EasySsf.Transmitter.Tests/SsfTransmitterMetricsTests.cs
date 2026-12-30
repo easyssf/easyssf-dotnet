@@ -12,7 +12,7 @@ namespace EasySsf.Transmitter.Tests;
 /// What a transmitter records with <c>System.Diagnostics.Metrics</c>, and the health of its
 /// outbox.
 /// </summary>
-public sealed class SsfTransmitterMetricsTests : IAsyncDisposable
+public sealed class SsfTransmitterMetricsTests : IAsyncLifetime
 {
     private const string Token = TransmitterFixture.ManageToken;
 
@@ -49,7 +49,12 @@ public sealed class SsfTransmitterMetricsTests : IAsyncDisposable
         }, metrics: _metrics);
     }
 
-    public async ValueTask DisposeAsync()
+    public Task InitializeAsync()
+    {
+        return Task.CompletedTask;
+    }
+
+    public async Task DisposeAsync()
     {
         await _fixture.DisposeAsync();
         _listener.Dispose();

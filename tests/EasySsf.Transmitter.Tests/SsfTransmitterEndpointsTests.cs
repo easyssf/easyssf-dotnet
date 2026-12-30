@@ -7,13 +7,18 @@ namespace EasySsf.Transmitter.Tests;
 /// <summary>
 /// Who may call what, and what a request that cannot be read is answered with.
 /// </summary>
-public sealed class SsfTransmitterEndpointsTests : IAsyncDisposable
+public sealed class SsfTransmitterEndpointsTests : IAsyncLifetime
 {
     private readonly TransmitterFixture _fixture = new();
 
-    public ValueTask DisposeAsync()
+    public Task InitializeAsync()
     {
-        return _fixture.DisposeAsync();
+        return Task.CompletedTask;
+    }
+
+    public Task DisposeAsync()
+    {
+        return _fixture.DisposeAsync().AsTask();
     }
 
     [Fact]

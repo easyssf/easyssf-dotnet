@@ -8,7 +8,7 @@ namespace EasySsf.Transmitter.Tests;
 /// <summary>
 /// The outbox as whoever operates a transmitter sees it.
 /// </summary>
-public sealed class SsfOutboxAdministrationTests : IAsyncDisposable
+public sealed class SsfOutboxAdministrationTests : IAsyncLifetime
 {
     private static readonly SsfSubject Alice = SsfSubject.ForIssSub("https://idp.example", "alice");
 
@@ -20,9 +20,14 @@ public sealed class SsfOutboxAdministrationTests : IAsyncDisposable
         Outbox = new SsfOutboxSettings { Backoff = [] },
     });
 
-    public ValueTask DisposeAsync()
+    public Task InitializeAsync()
     {
-        return _fixture.DisposeAsync();
+        return Task.CompletedTask;
+    }
+
+    public Task DisposeAsync()
+    {
+        return _fixture.DisposeAsync().AsTask();
     }
 
     private SsfOutboxAdministration Outbox => _fixture.Transmitter.OutboxAdministration;

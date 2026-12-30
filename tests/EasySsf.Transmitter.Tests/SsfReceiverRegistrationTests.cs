@@ -14,7 +14,7 @@ namespace EasySsf.Transmitter.Tests;
 /// What a transmitter knows of a receiver apart from its streams, and what follows from it for
 /// the streams of that receiver.
 /// </summary>
-public sealed class SsfReceiverRegistrationTests : IAsyncDisposable
+public sealed class SsfReceiverRegistrationTests : IAsyncLifetime
 {
     private const string Token = TransmitterFixture.ManageToken;
 
@@ -26,9 +26,14 @@ public sealed class SsfReceiverRegistrationTests : IAsyncDisposable
 
     private readonly TransmitterFixture _fixture = new();
 
-    public ValueTask DisposeAsync()
+    public Task InitializeAsync()
     {
-        return _fixture.DisposeAsync();
+        return Task.CompletedTask;
+    }
+
+    public Task DisposeAsync()
+    {
+        return _fixture.DisposeAsync().AsTask();
     }
 
     private ValueTask RegisterAsync(SsfReceiverRegistration registration)

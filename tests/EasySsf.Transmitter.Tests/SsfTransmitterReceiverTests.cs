@@ -23,7 +23,7 @@ namespace EasySsf.Transmitter.Tests;
 /// The receiver of this repository against the transmitter: both sides of the protocol, with the
 /// types of the core read and written by code that does not share an implementation.
 /// </summary>
-public sealed class SsfTransmitterReceiverTests : IAsyncDisposable
+public sealed class SsfTransmitterReceiverTests : IAsyncLifetime
 {
     private const string Issuer = "https://tx.example/tenants/acme";
 
@@ -76,7 +76,12 @@ public sealed class SsfTransmitterReceiverTests : IAsyncDisposable
         _pushEndpoint.Handler = new SsfPushHandler(_processor, "Bearer push-secret");
     }
 
-    public async ValueTask DisposeAsync()
+    public Task InitializeAsync()
+    {
+        return Task.CompletedTask;
+    }
+
+    public async Task DisposeAsync()
     {
         await _transmitter.DisposeAsync();
         _verifier.Dispose();

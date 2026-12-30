@@ -37,7 +37,7 @@ namespace EasySsf.Transmitter.AspNetCore.Tests;
 /// <summary>
 /// An ASP.NET Core application as a transmitter, over HTTP on a port of this machine.
 /// </summary>
-public sealed class SsfTransmitterAspNetCoreTests : IAsyncDisposable
+public sealed class SsfTransmitterAspNetCoreTests : IAsyncLifetime
 {
     private static readonly SsfSubject Alice = SsfSubject.ForIssSub("https://idp.example", "alice");
 
@@ -51,7 +51,12 @@ public sealed class SsfTransmitterAspNetCoreTests : IAsyncDisposable
 
     private Action<WebApplication>? _application;
 
-    public async ValueTask DisposeAsync()
+    public Task InitializeAsync()
+    {
+        return Task.CompletedTask;
+    }
+
+    public async Task DisposeAsync()
     {
         foreach (WebApplication app in _apps)
         {

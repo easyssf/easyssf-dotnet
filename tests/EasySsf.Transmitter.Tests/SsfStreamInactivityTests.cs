@@ -12,7 +12,7 @@ namespace EasySsf.Transmitter.Tests;
 /// What becomes of a stream whose receiver went quiet (<c>inactivity_timeout</c>, SSF 1.0,
 /// section 8.1.1).
 /// </summary>
-public sealed class SsfStreamInactivityTests : IAsyncDisposable
+public sealed class SsfStreamInactivityTests : IAsyncLifetime
 {
     private const string Token = TransmitterFixture.ManageToken;
 
@@ -20,7 +20,12 @@ public sealed class SsfStreamInactivityTests : IAsyncDisposable
 
     private readonly List<TransmitterFixture> _fixtures = [];
 
-    public async ValueTask DisposeAsync()
+    public Task InitializeAsync()
+    {
+        return Task.CompletedTask;
+    }
+
+    public async Task DisposeAsync()
     {
         foreach (TransmitterFixture fixture in _fixtures)
         {

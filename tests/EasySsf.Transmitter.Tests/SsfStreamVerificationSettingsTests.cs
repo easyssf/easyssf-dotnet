@@ -11,13 +11,18 @@ namespace EasySsf.Transmitter.Tests;
 /// The verification events a transmitter sends of its own accord, and those it sends whatever the
 /// status of the stream (SSF 1.0, sections 8.1.2 and 8.1.4).
 /// </summary>
-public sealed class SsfStreamVerificationSettingsTests : IAsyncDisposable
+public sealed class SsfStreamVerificationSettingsTests : IAsyncLifetime
 {
     private const string Token = TransmitterFixture.ManageToken;
 
     private readonly List<TransmitterFixture> _fixtures = [];
 
-    public async ValueTask DisposeAsync()
+    public Task InitializeAsync()
+    {
+        return Task.CompletedTask;
+    }
+
+    public async Task DisposeAsync()
     {
         foreach (TransmitterFixture fixture in _fixtures)
         {

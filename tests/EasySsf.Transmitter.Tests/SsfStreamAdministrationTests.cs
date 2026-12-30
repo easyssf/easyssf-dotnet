@@ -10,7 +10,7 @@ namespace EasySsf.Transmitter.Tests;
 /// <summary>
 /// The streams as whoever operates a transmitter sees them.
 /// </summary>
-public sealed class SsfStreamAdministrationTests : IAsyncDisposable
+public sealed class SsfStreamAdministrationTests : IAsyncLifetime
 {
     private const string Token = TransmitterFixture.ManageToken;
 
@@ -18,9 +18,14 @@ public sealed class SsfStreamAdministrationTests : IAsyncDisposable
 
     private readonly TransmitterFixture _fixture = new();
 
-    public ValueTask DisposeAsync()
+    public Task InitializeAsync()
     {
-        return _fixture.DisposeAsync();
+        return Task.CompletedTask;
+    }
+
+    public Task DisposeAsync()
+    {
+        return _fixture.DisposeAsync().AsTask();
     }
 
     private SsfStreamAdministration Streams => _fixture.Transmitter.StreamAdministration;
