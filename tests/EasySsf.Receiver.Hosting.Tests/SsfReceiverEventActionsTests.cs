@@ -214,6 +214,9 @@ public sealed class SsfReceiverEventActionsTests : IDisposable
         string[] warnings = log.Lines.Where(line => line.Contains("EventActions maps", StringComparison.Ordinal)).Order(StringComparer.Ordinal).ToArray();
         Assert.Equal(2, warnings.Length);
         Assert.Contains("maps CaepTokenClaimsChange to 'logout-user'", warnings[0]);
+        Assert.Contains("the action is not applied", warnings[0]);
+        // the token revocation handler acts on the event all the same
+        Assert.Contains("What other handlers do with the event is not changed", warnings[0]);
         Assert.Contains("Map it to 'log'", warnings[0]);
         Assert.Contains("maps RiscAccountDisabled to 'require-authentication'", warnings[1]);
     }
@@ -249,7 +252,7 @@ public sealed class SsfReceiverEventActionsTests : IDisposable
         string set = _transmitter.Set("CaepSessionRevoked", IssSub(_transmitter.Issuer, "alice"));
         Assert.Equal(202, (await provider.GetRequiredService<SsfPushHandler>().HandleAsync(null, Encoding.UTF8.GetBytes(set))).Status);
         Assert.Contains(log.Lines, line => line.StartsWith("CaepSessionRevoked event of SET ", StringComparison.Ordinal)
-            && line.EndsWith(" about user alice: logged, nothing else was done", StringComparison.Ordinal));
+            && line.EndsWith(" about user alice: logged by the action 'log'", StringComparison.Ordinal));
         Assert.DoesNotContain(log.Lines, line => line.Contains("EventActions maps", StringComparison.Ordinal));
     }
 

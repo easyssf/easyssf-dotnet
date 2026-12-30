@@ -28,6 +28,56 @@ public class SsfEventActionHandlerTests
         Assert.Throws<ArgumentException>(() => new SsfEventActionHandler(new Dictionary<string, ISsfEventAction> { ["CaepSessionRevoked"] = null! }));
     }
 
+    // ---- what a configuration maps event types to
+
+    [Fact]
+    public void KeyThatIsNoEventTypeIsRefusedWithItsEntry()
+    {
+        SsfUnknownEventTypeException ex = Assert.Throws<SsfUnknownEventTypeException>(() => SsfEventActionHandler.ResolveActionNames(
+            new Dictionary<string, string> { ["CaepSessionRevoked"] = "log", ["CaepSesionRevoked"] = "LogoutUser" }));
+        Assert.Equal("CaepSesionRevoked", ex.EventType);
+        Assert.Equal("LogoutUser", ex.Action);
+        Assert.Contains("'CaepSesionRevoked' is no event type", ex.Message);
+        // also where it maps to nothing: a mapping for nothing is noticed
+        Assert.Throws<SsfUnknownEventTypeException>(() => SsfEventActionHandler.ResolveActionNames(new Dictionary<string, string> { ["nothing"] = "" }));
+        Assert.Throws<ArgumentNullException>(() => SsfEventActionHandler.ResolveActionNames(null!));
+    }
+
+    [Fact]
+    public void EventTypesAreReadByUriAndActionNamesInLowerCaseWithHyphens()
+    {
+        IReadOnlyDictionary<string, string> resolved = SsfEventActionHandler.ResolveActionNames(new KeyValuePair<string, string>[]
+        {
+            new("CaepSessionRevoked", "LOGOUT_USER"),
+            new(SsfEventTypes.CaepCredentialChange, " RequireAuthentication "),
+            new("RiscAccountDisabled", "ignore"),
+            // without an action: left out
+            new("CaepTokenClaimsChange", " "),
+        });
+        Assert.Equal([SsfEventTypes.CaepSessionRevoked, SsfEventTypes.CaepCredentialChange, SsfEventTypes.RiscAccountDisabled], resolved.Keys);
+        Assert.Equal("logout-user", resolved[SsfEventTypes.CaepSessionRevoked]);
+        Assert.Equal("require-authentication", resolved[SsfEventTypes.CaepCredentialChange]);
+        // an action that does nothing is an entry like any other, for the integration to take out
+        Assert.Equal("ignore", resolved[SsfEventTypes.RiscAccountDisabled]);
+    }
+
+    [Fact]
+    public void EntryInAnotherCaseGoesBeforeTheOneThatWritesTheAliasAsItIs()
+    {
+        // an environment variable does not keep the case, and is to win over a file
+        foreach (KeyValuePair<string, string>[] entries in new[]
+        {
+            new KeyValuePair<string, string>[] { new("CAEPSESSIONREVOKED", "ignore"), new("CaepSessionRevoked", "log") },
+            [new("CaepSessionRevoked", "log"), new("caepsessionrevoked", "ignore")],
+        })
+        {
+            Assert.Equal("ignore", Assert.Single(SsfEventActionHandler.ResolveActionNames(entries)).Value);
+        }
+        // of two that write it the same way, the later one
+        Assert.Equal("log", Assert.Single(SsfEventActionHandler.ResolveActionNames(
+            [new("CaepSessionRevoked", "ignore"), new(SsfEventTypes.CaepSessionRevoked, "log")])).Value);
+    }
+
     [Theory]
     [InlineData("TerminateSession", "terminate-session")]
     [InlineData("TERMINATE_SESSION", "terminate-session")]

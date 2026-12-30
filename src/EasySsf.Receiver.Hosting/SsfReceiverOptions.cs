@@ -124,21 +124,17 @@ public sealed class SsfReceiverOptions : SsfTransmitterOptions
         {
             resolved[SsfEventTypes.Resolve(eventType)] = action;
         }
-        // what is written in another case came from where the case is not kept, the environment,
-        // which is to win over a file
-        Dictionary<string, string> inAnotherCase = new(StringComparer.Ordinal);
-        foreach ((string eventType, string action) in EventActions)
+        IReadOnlyDictionary<string, string> configured;
+        try
         {
-            string uri = SsfEventTypes.ResolveName(eventType) ?? throw new SsfReceiverConfigurationException(
-                SsfReceiverDefaults.ConfigurationSection + ":EventActions:" + eventType, action,
-                $"'{eventType}' is no event type: neither the URI of one nor an alias");
-            if (!string.IsNullOrWhiteSpace(action))
-            {
-                bool asWritten = uri == SsfEventTypes.Resolve(eventType);
-                (asWritten ? (IDictionary<string, string>)resolved : inAnotherCase)[uri] = SsfEventActions.Normalize(action);
-            }
+            configured = SsfEventActionHandler.ResolveActionNames(EventActions);
         }
-        foreach ((string uri, string action) in inAnotherCase)
+        catch (SsfUnknownEventTypeException ex)
+        {
+            throw new SsfReceiverConfigurationException(SsfReceiverDefaults.ConfigurationSection + ":EventActions:" + ex.EventType, ex.Action, ex.Message);
+        }
+        // in the place of a default, and behind the defaults otherwise
+        foreach ((string uri, string action) in configured)
         {
             resolved[uri] = action;
         }

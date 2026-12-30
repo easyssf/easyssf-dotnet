@@ -6,9 +6,11 @@ using Microsoft.Extensions.Logging.Abstractions;
 namespace EasySsf.Receiver.Event;
 
 /// <summary>
-/// Logs an event with its subject and changes nothing: the action <c>log</c>, to see what a
-/// transmitter sends before acting on it. It applies in any application, one that has no sessions
-/// as well, a resource server for instance. A subclass says what is logged of a subject with
+/// Logs an event with its subject and does nothing else itself: the action <c>log</c>, to see what
+/// a transmitter sends before acting on it. It applies in any application, one that has no
+/// sessions as well, a resource server for instance. Other handlers still see the event: the
+/// token revocation handler revokes tokens on a session revoked event whatever this action is
+/// mapped to. A subclass says what is logged of a subject with
 /// <see cref="Describe"/>, to leave out an identifier that is not to reach a log for instance.
 /// </summary>
 public class SsfLoggingEventAction : ISsfEventAction
@@ -31,8 +33,8 @@ public class SsfLoggingEventAction : ISsfEventAction
     {
         ArgumentNullException.ThrowIfNull(ssfEvent);
         ArgumentNullException.ThrowIfNull(eventContext);
-        _logger.LogInformation("{Event} event of SET {Jti} about {Subject}: logged, nothing else was done",
-            SsfEventTypes.AliasOf(ssfEvent.EventType), eventContext.EventToken.Jti, Describe(eventContext.SubjectFor(ssfEvent.EventType)));
+        _logger.LogInformation("{Event} event of SET {Jti} about {Subject}: logged by the action '{Action}'",
+            SsfEventTypes.AliasOf(ssfEvent.EventType), eventContext.EventToken.Jti, Describe(eventContext.SubjectFor(ssfEvent.EventType)), Name);
         return Task.CompletedTask;
     }
 

@@ -253,7 +253,7 @@ public static class SsfReceiverServiceCollectionExtensions
     /// is applied here as well, as it needs no sessions. The other actions of the library are for
     /// the sessions of an application and are applied by
     /// <see cref="SsfSessionTerminationEventHandler"/>; where that is not there, an event the
-    /// configuration maps to one of them does nothing, which is said when the application starts.
+    /// configuration maps to one of them has no action applied, which is said when the application starts.
     /// </summary>
     /// <param name="options">the options of the receiver</param>
     /// <param name="actions">the actions of the application</param>
@@ -294,8 +294,9 @@ public static class SsfReceiverServiceCollectionExtensions
                 if (!byName.ContainsKey(name))
                 {
                     logger?.LogWarning("{Section}:EventActions maps {Event} to '{Action}', which is an action for the sessions of an application:"
-                        + " there are none here (no ISsfSessionTerminator, or SessionTermination:Enabled is off), so the event does nothing."
-                        + " Map it to 'log' or to an action of the application, or to 'ignore'",
+                        + " there are none here (no ISsfSessionTerminator, or SessionTermination:Enabled is off), so the action is not applied."
+                        + " What other handlers do with the event is not changed by this. Map it to 'log' or to an action of the application,"
+                        + " or to 'ignore'",
                         SsfReceiverDefaults.ConfigurationSection, SsfEventTypes.AliasOf(eventType), name);
                 }
             }

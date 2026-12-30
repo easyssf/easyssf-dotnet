@@ -154,9 +154,13 @@ prereleases follow the Java development line (`0.7.0-alpha.N` alongside `0.7.0-S
   of an application with an `ISsfSessionTerminator`: `TerminateSession`, `LogoutUser` or
   `RequireAuthentication`. In any application, one that logs nobody in as well: `Log`
   (`SsfLoggingEventAction` in `EasySsf.Receiver`), `Ignore`, or the name of an action of the
-  application, an `ISsfEventAction` service. An event that is mapped to an action for sessions
-  where there are none does nothing; the hosting package warns of such an entry at the start,
-  unless it is one of the two defaults. A key is read with
+  application, an `ISsfEventAction` service. An action for sessions is not applied where there
+  are none; the hosting package warns of such an entry at the start, unless it is one of the two
+  defaults. Other handlers see the event whatever it is mapped to.
+  `SsfEventActionHandler.ResolveActionNames` reads such a map of a configuration for any
+  integration: the event types by URI, the names of the actions in lower case with hyphens, an
+  entry in another case before one that writes the alias as it is, and an
+  `SsfUnknownEventTypeException` that names the entry for a key that is no event type. A key is read with
   `SsfEventTypes.ResolveName`, so `EASYSSF__RECEIVER__EVENTACTIONS__CAEPSESSIONREVOKED=Ignore`
   takes the default away, and a key that is no event type fails the start, as does an action
   nobody has. `RequireAuthentication` takes the login out of a session and keeps the session

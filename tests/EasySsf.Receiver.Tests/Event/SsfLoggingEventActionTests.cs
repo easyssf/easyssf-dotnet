@@ -31,7 +31,7 @@ public sealed class SsfLoggingEventActionTests
         {
             SsfEventContext context = Contexts.Of(SessionRevoked, subject);
             await action.ApplyAsync(context.Events[0], context);
-            Assert.Equal("CaepSessionRevoked event of SET jti-1 about " + described + ": logged, nothing else was done",
+            Assert.Equal("CaepSessionRevoked event of SET jti-1 about " + described + ": logged by the action 'log'",
                 logger.Messages(LogLevel.Information)[^1]);
         }
         // without a logger nothing is logged, and nothing fails
