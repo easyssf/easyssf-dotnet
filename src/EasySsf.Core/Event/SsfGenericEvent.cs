@@ -1,4 +1,5 @@
 using System.Text.Json;
+using System.Text.Json.Nodes;
 
 using EasySsf.Core.Support;
 
@@ -31,6 +32,126 @@ public sealed record SsfGenericEvent : ISsfEvent
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(eventType);
         return new SsfGenericEvent(SsfEventTypes.Resolve(eventType), payload);
+    }
+
+    /// <summary>
+    /// Builds an event of a type easyssf has no model of, member by member.
+    /// </summary>
+    /// <param name="eventType">the event type, as URI or as an alias that is registered</param>
+    public static Builder CreateBuilder(string eventType)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(eventType);
+        return new Builder(SsfEventTypes.Resolve(eventType));
+    }
+
+    /// <summary>
+    /// Builds an <see cref="SsfGenericEvent"/>. Besides <see cref="Member"/> for any member it has
+    /// the members CAEP 1.0, section 2 defines for all its events, which other profiles take over
+    /// for theirs: when the event happened, who caused it, and why, for administrators and for
+    /// users.
+    /// </summary>
+    public sealed class Builder
+    {
+        private readonly string _eventType;
+
+        private readonly JsonObject _payload = [];
+
+        internal Builder(string eventType)
+        {
+            _eventType = eventType;
+        }
+
+        /// <param name="eventTimestamp">when the event happened (<c>event_timestamp</c>), which is written in seconds since the epoch</param>
+        public Builder EventTimestamp(DateTimeOffset eventTimestamp)
+        {
+            return Member("event_timestamp", SsfEventTimestamps.ToSeconds(eventTimestamp));
+        }
+
+        /// <param name="initiatingEntity">who invoked the event (<c>initiating_entity</c>), <see langword="null"/> to take the member out</param>
+        public Builder InitiatingEntity(SsfInitiatingEntity? initiatingEntity)
+        {
+            return Member(SsfInitiatingEntities.Claim, (initiatingEntity is { } entity) ? entity.Value() : null);
+        }
+
+        /// <summary>
+        /// Adds the reason for administrators in a language (<c>reason_admin</c>); call it once
+        /// per language.
+        /// </summary>
+        /// <param name="languageTag">a BCP 47 language tag, such as <c>en</c></param>
+        /// <param name="reason">the reason in that language</param>
+        public Builder ReasonAdmin(string languageTag, string reason)
+        {
+            return Localized("reason_admin", languageTag, reason);
+        }
+
+        /// <summary>
+        /// Adds the reason for display to the end user in a language (<c>reason_user</c>); call it
+        /// once per language.
+        /// </summary>
+        /// <param name="languageTag">a BCP 47 language tag, such as <c>en</c></param>
+        /// <param name="reason">the reason in that language</param>
+        public Builder ReasonUser(string languageTag, string reason)
+        {
+            return Localized("reason_user", languageTag, reason);
+        }
+
+        /// <param name="name">the name of a member of the event</param>
+        /// <param name="value">
+        /// its value as JSON has it: a string, a number, a boolean, an array or an object of
+        /// these; <see langword="null"/> to take the member out. A node that is part of another is
+        /// copied
+        /// </param>
+        public Builder Member(string name, JsonNode? value)
+        {
+            ArgumentException.ThrowIfNullOrWhiteSpace(name);
+            _payload.Remove(name);
+            if (value is not null)
+            {
+                // a node has one parent
+                _payload[name] = (value.Parent is null) ? value : value.DeepClone();
+            }
+            return this;
+        }
+
+        /// <param name="members">members of the event by their names, added to the ones given before; <see langword="null"/> for none</param>
+        public Builder Members(JsonObject? members)
+        {
+            if (members is not null)
+            {
+                foreach ((string name, JsonNode? value) in members.ToArray())
+                {
+                    Member(name, value?.DeepClone());
+                }
+            }
+            return this;
+        }
+
+        /// <param name="members">members of the event as a JSON object, added to the ones given before; nothing if it is none</param>
+        public Builder Members(JsonElement members)
+        {
+            return Members(JsonObject.Create(members));
+        }
+
+        private Builder Localized(string name, string languageTag, string reason)
+        {
+            ArgumentException.ThrowIfNullOrWhiteSpace(languageTag);
+            ArgumentException.ThrowIfNullOrWhiteSpace(reason);
+            if (_payload[name] is not JsonObject byLanguage)
+            {
+                byLanguage = [];
+                _payload[name] = byLanguage;
+            }
+            byLanguage[languageTag] = reason;
+            return this;
+        }
+
+        /// <summary>
+        /// The event, with the members given so far.
+        /// </summary>
+        public SsfGenericEvent Build()
+        {
+            return new SsfGenericEvent(_eventType, SsfJson.ToElement(_payload));
+        }
     }
 
     /// <summary>

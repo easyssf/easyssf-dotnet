@@ -94,4 +94,32 @@ public class SsfEventTests
         Assert.True(all[2].Payload.IsEmptyObject());
         Assert.Equal(SsfEventTypes.CaepSessionRevoked, SsfGenericEvent.Of("CaepSessionRevoked", null).EventType);
     }
+
+    [Fact]
+    public void EventWithoutAModelIsBuiltMemberByMember()
+    {
+        SsfGenericEvent built = SsfGenericEvent.CreateBuilder("urn:example:built:thing-happened")
+            .EventTimestamp(DateTimeOffset.FromUnixTimeMilliseconds(1_700_000_000_999L))
+            .InitiatingEntity(SsfInitiatingEntity.Policy)
+            .ReasonAdmin("en", "Because")
+            .ReasonAdmin("de", "Darum")
+            .ReasonUser("en", "Sorry")
+            .Member("credential_type", "wit")
+            .Member("gone", "x")
+            .Member("gone", null)
+            .Members(new System.Text.Json.Nodes.JsonObject { ["severity"] = "high", ["count"] = 2 })
+            .Build();
+        Assert.Equal("urn:example:built:thing-happened", built.EventType);
+        // in seconds, as CAEP 1.0, section 2 has it
+        Assert.Equal("""{"event_timestamp":1700000000,"initiating_entity":"policy","reason_admin":{"en":"Because","de":"Darum"},"reason_user":{"en":"Sorry"},"credential_type":"wit","severity":"high","count":2}""",
+            built.Payload.GetRawText());
+        Assert.Equal(SsfInitiatingEntity.Policy, built.Initiator());
+        // by an alias as well, and without a member it is an event without members
+        SsfEventTypes.RegisterAlias("BuiltThingHappened", "urn:example:built:thing-happened");
+        SsfGenericEvent empty = SsfGenericEvent.CreateBuilder("BuiltThingHappened").InitiatingEntity(null).Build();
+        Assert.Equal("urn:example:built:thing-happened", empty.EventType);
+        Assert.Equal("{}", empty.Payload.GetRawText());
+        Assert.Throws<ArgumentException>(() => SsfGenericEvent.CreateBuilder(" "));
+        Assert.Throws<ArgumentException>(() => SsfGenericEvent.CreateBuilder("urn:x:y").ReasonUser("", "why"));
+    }
 }
