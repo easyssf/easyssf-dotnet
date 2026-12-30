@@ -48,8 +48,8 @@ public abstract class SsfDbDialect
     /// Microsoft SQL Server. A plain <c>INSERT</c>; a refused duplicate does not end the
     /// transaction of the caller. Claims with the hints of a queue: the rows to take are locked
     /// for the update and rows another claim has locked are passed over
-    /// (<c>UPDLOCK, READPAST</c>). As the Java library has it; the stores of this library were
-    /// not run on SQL Server.
+    /// (<c>UPDLOCK, READPAST</c>), as the Java library has it, and with the isolation level said,
+    /// as a connection from a pool of .NET may still have the one of a <c>TransactionScope</c>.
     /// </summary>
     public static SsfDbDialect SqlServer { get; } = new SqlServerDialect();
 
@@ -174,7 +174,12 @@ public abstract class SsfDbDialect
             {
                 return null;
             }
-            return "UPDATE " + table + " WITH (READPAST) SET CLAIM_TOKEN = ?, CLAIMED_UNTIL = ? WHERE ID IN (SELECT TOP ("
+            // READPAST is refused under SERIALIZABLE, and a connection that comes from the pool may
+            // still have the isolation level of a transaction of the application that used it
+            // before: that of a TransactionScope is SERIALIZABLE unless it says otherwise. The
+            // claim is no part of such a transaction and says the level it needs
+            return "SET TRANSACTION ISOLATION LEVEL READ COMMITTED; UPDATE " + table
+                + " WITH (READPAST) SET CLAIM_TOKEN = ?, CLAIMED_UNTIL = ? WHERE ID IN (SELECT TOP ("
                 + limit.ToString(System.Globalization.CultureInfo.InvariantCulture) + ") o.ID FROM " + table + " o WITH (UPDLOCK, READPAST, ROWLOCK)"
                 + candidates[from.Length..] + ")";
         }

@@ -50,7 +50,7 @@ public sealed class SsfTransmitterDbStatementsTests
         Assert.Null(SsfDbDialect.Standard.ClaimSkippingLocked("T", candidates, 10));
         Assert.Equal("UPDATE T SET CLAIM_TOKEN = ?, CLAIMED_UNTIL = ? WHERE ID IN (" + candidates + " LIMIT 10 FOR UPDATE OF o SKIP LOCKED)",
             SsfDbDialect.PostgreSql.ClaimSkippingLocked("T", candidates, 10));
-        Assert.Equal("UPDATE T WITH (READPAST) SET CLAIM_TOKEN = ?, CLAIMED_UNTIL = ? WHERE ID IN (SELECT TOP (10) o.ID FROM T o WITH (UPDLOCK, READPAST, ROWLOCK)"
+        Assert.Equal("SET TRANSACTION ISOLATION LEVEL READ COMMITTED; UPDATE T WITH (READPAST) SET CLAIM_TOKEN = ?, CLAIMED_UNTIL = ? WHERE ID IN (SELECT TOP (10) o.ID FROM T o WITH (UPDLOCK, READPAST, ROWLOCK)"
             + " WHERE o.KIND = ? ORDER BY o.ID)", SsfDbDialect.SqlServer.ClaimSkippingLocked("T", candidates, 10));
         // a query of an installation the hints cannot be put into
         Assert.Null(SsfDbDialect.SqlServer.ClaimSkippingLocked("T", "SELECT ID FROM T", 10));
