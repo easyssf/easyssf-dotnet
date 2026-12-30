@@ -31,6 +31,35 @@ public sealed class SsfSettingsTests
     }
 
     [Fact]
+    public void EventTypeOfAFamilyThatIsRefusedIsNamedWithItsFamily()
+    {
+        // its event type "disabled" would be RiscAccountDisabled, which RISC has
+        SsfSettings taken = new([new("risc-account", "urn:settings:risc-account:")], null, [new("risc-account", ["disabled"])]);
+        SsfSettingsException refused = Assert.Throws<SsfSettingsException>(taken.Apply);
+        Assert.Equal((SsfSetting.EventFamily, "risc-account", "disabled"), (refused.Setting, refused.Name, refused.Value));
+        Assert.Contains("RiscAccountDisabled", refused.Message);
+        Assert.Equal(SsfEventTypes.RiscAccountDisabled, SsfEventTypes.Resolve("RiscAccountDisabled"));
+        SsfSettings unknown = new(null, null, [new("settings-nobody-registered", ["thing"])]);
+        SsfSettingsException ex = Assert.Throws<SsfSettingsException>(unknown.Apply);
+        Assert.Equal((SsfSetting.EventFamily, "settings-nobody-registered"), (ex.Setting, ex.Name));
+        SsfSettings other = new([new("settings-other-space", "urn:settings:other-space:")], null,
+            [new("settings-other-space", ["urn:somewhere:else:thing"])]);
+        ex = Assert.Throws<SsfSettingsException>(other.Apply);
+        Assert.Equal((SsfSetting.EventFamily, "settings-other-space", "urn:somewhere:else:thing"), (ex.Setting, ex.Name, ex.Value));
+    }
+
+    [Fact]
+    public void FamilyIsRegisteredWithItsEventTypesAndTheirAliases()
+    {
+        SsfSettings settings = new([new("settings-fleet", "urn:settings:fleet:")], null, [new("settings-fleet", ["parked", "moved"])]);
+        Assert.Equal(["parked", "moved"], Assert.Single(settings.EventTypes).Value);
+        settings.Apply();
+        settings.Apply();
+        Assert.Equal("urn:settings:fleet:parked", SsfEventTypes.Resolve("SettingsFleetParked"));
+        Assert.Equal(["urn:settings:fleet:moved", "urn:settings:fleet:parked"], SsfEventTypes.ResolveAll(["settings-fleet"]));
+    }
+
+    [Fact]
     public void FamiliesAndAliasesAreRegisteredAndApplyingThemTwiceIsApplyingThemOnce()
     {
         SsfSettings settings = new(

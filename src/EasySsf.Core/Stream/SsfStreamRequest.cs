@@ -101,7 +101,7 @@ public sealed record SsfStreamRequest
             {
                 throw new SsfStreamRequestException("events_requested", "must be an array of strings");
             }
-            builder.EventsRequested(events.EnumerateArray().Select(eventType => eventType.GetString()!));
+            builder.Requested = AsSent(events.EnumerateArray().Select(eventType => eventType.GetString()!));
         }
         if (claims.Member("description") is { ValueKind: not JsonValueKind.Null } description)
         {
@@ -129,7 +129,7 @@ public sealed record SsfStreamRequest
         builder.Delivery(SsfStreamDelivery.From(members.Member("delivery")));
         if (members.Member("events_requested") is { ValueKind: JsonValueKind.Array })
         {
-            builder.EventsRequested(members.StringArrayMember("events_requested"));
+            builder.Requested = AsSent(members.StringArrayMember("events_requested"));
         }
         if (members.Member("description") is { ValueKind: JsonValueKind.String } description)
         {
@@ -269,6 +269,16 @@ public sealed record SsfStreamRequest
     }
 
     /// <summary>
+    /// The event types a peer named, as it sent them: an alias is the event type it stands for, as
+    /// it always was, and the name of an event family is no event type. Families are for what an
+    /// application says, see <see cref="Builder.EventsRequested(IEnumerable{string}?)"/>.
+    /// </summary>
+    private static System.Collections.ObjectModel.ReadOnlyCollection<string> AsSent(IEnumerable<string> eventsRequested)
+    {
+        return eventsRequested.Select(SsfEventTypes.Resolve).Distinct(StringComparer.Ordinal).ToList().AsReadOnly();
+    }
+
+    /// <summary>
     /// Builds a <see cref="SsfStreamRequest"/>; what is not set is not named by the request.
     /// </summary>
     public sealed class Builder
@@ -295,16 +305,19 @@ public sealed record SsfStreamRequest
         }
 
         /// <summary>
-        /// The requested event types (alias or URI), <see langword="null"/> to leave it open.
+        /// The requested event types, <see langword="null"/> to leave it open: an alias, a URI, or
+        /// the name of an event family for all its event types, see
+        /// <see cref="SsfEventTypes.ResolveAll"/>.
         /// </summary>
+        /// <exception cref="ArgumentException">if a family is named that has no event types known by name</exception>
         public Builder EventsRequested(IEnumerable<string>? eventsRequested)
         {
-            Requested = eventsRequested?.Select(SsfEventTypes.Resolve).Distinct(StringComparer.Ordinal).ToList().AsReadOnly();
+            Requested = (eventsRequested is null) ? null : SsfEventTypes.ResolveAll(eventsRequested).ToList().AsReadOnly();
             return this;
         }
 
         /// <summary>
-        /// The requested event types (alias or URI).
+        /// The requested event types: aliases, URIs, or names of event families.
         /// </summary>
         public Builder EventsRequested(params string[] eventsRequested)
         {

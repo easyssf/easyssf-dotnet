@@ -203,7 +203,8 @@ public sealed class SsfTransmitter : IAsyncDisposable
         _subjectMapper = parts.SubjectMapper;
         _eventMapper = parts.EventMapper;
         _logger = parts.Logger ?? NullLogger<SsfTransmitter>.Instance;
-        EventsSupported = settings.EventsSupported.Select(SsfEventTypes.Resolve).Distinct(StringComparer.Ordinal).ToArray();
+        // an alias, a URI, or the name of an event family for all its event types
+        EventsSupported = SsfEventTypes.ResolveAll(settings.EventsSupported);
         SsfTransmitterMetadata.Builder metadata = SsfTransmitterMetadata.CreateBuilder(settings.Issuer)
             .SpecVersion(SsfVersion.Ssf10)
             .JwksUri(Endpoint("/jwks"))

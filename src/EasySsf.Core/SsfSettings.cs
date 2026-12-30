@@ -19,11 +19,25 @@ public sealed class SsfSettings
 {
     /// <param name="eventFamilies">the families of event types of the application by their name: what the URIs of their event types begin with; none if <see langword="null"/></param>
     /// <param name="eventAliases">the aliases of event types of the application: their URIs by the alias; none if <see langword="null"/></param>
-    public SsfSettings(IEnumerable<KeyValuePair<string, string>>? eventFamilies = null, IEnumerable<KeyValuePair<string, string>>? eventAliases = null)
+    /// <param name="eventTypes">
+    /// the event types of the families by the name of their family, each as it ends its URI; none
+    /// if <see langword="null"/>. Each gets the alias <see cref="SsfEventFamily.AliasOf"/> makes
+    /// of it
+    /// </param>
+    public SsfSettings(IEnumerable<KeyValuePair<string, string>>? eventFamilies = null, IEnumerable<KeyValuePair<string, string>>? eventAliases = null,
+            IEnumerable<KeyValuePair<string, IReadOnlyList<string>>>? eventTypes = null)
     {
         EventFamilies = [.. eventFamilies ?? []];
         EventAliases = [.. eventAliases ?? []];
+        EventTypes = [.. (eventTypes ?? []).Select(family => new KeyValuePair<string, IReadOnlyList<string>>(family.Key, [.. family.Value ?? []]))];
     }
+
+    /// <summary>
+    /// The event types of the families by the name of their family: a family of
+    /// <see cref="EventFamilies"/>, or one that is registered already. Each event type is named as
+    /// it ends its URI.
+    /// </summary>
+    public IReadOnlyList<KeyValuePair<string, IReadOnlyList<string>>> EventTypes { get; }
 
     /// <summary>
     /// The families of event types of the application by their name: what the URIs of their event
@@ -38,8 +52,8 @@ public sealed class SsfSettings
     public IReadOnlyList<KeyValuePair<string, string>> EventAliases { get; }
 
     /// <summary>
-    /// Makes the settings those of the application: registers the families, then the aliases, in
-    /// the order they were given. What is registered with the same value already is left as it
+    /// Makes the settings those of the application: registers the families, then their event
+    /// types, then the aliases, in the order they were given. What is registered with the same value already is left as it
     /// is.
     /// </summary>
     /// <exception cref="SsfSettingsException">
@@ -57,6 +71,25 @@ public sealed class SsfSettings
             catch (ArgumentException ex)
             {
                 throw new SsfSettingsException(SsfSetting.EventFamily, name, @namespace, WithoutParameter(ex));
+            }
+        }
+        foreach ((string name, IReadOnlyList<string> eventTypes) in EventTypes)
+        {
+            if (SsfEventFamily.Named(name) is not { } family)
+            {
+                throw new SsfSettingsException(SsfSetting.EventFamily, name, null, $"There is no event family {name} to name event types of");
+            }
+            foreach (string eventType in eventTypes)
+            {
+                try
+                {
+                    family.RegisterEventTypes(eventType);
+                }
+                catch (ArgumentException ex)
+                {
+                    // the entry is the family, what was refused is one of its event types
+                    throw new SsfSettingsException(SsfSetting.EventFamily, name, eventType, WithoutParameter(ex));
+                }
             }
         }
         foreach ((string alias, string uri) in EventAliases)
@@ -122,7 +155,8 @@ public sealed class SsfSettingsException : ArgumentException
     public string Name { get; }
 
     /// <summary>
-    /// The value that was refused: the namespace of the family, the URI of the alias.
+    /// The value that was refused: the namespace of the family or one of its event types, the URI
+    /// of the alias.
     /// </summary>
     public string? Value { get; }
 }

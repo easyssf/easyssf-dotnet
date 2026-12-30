@@ -103,7 +103,7 @@ await transmitter.PublishAsync(SsfCaepEvent.Of("CaepSessionRevoked", null)!, Ssf
 |---|---|---|
 | `Enabled` | `true` | Off, no endpoint is mapped and nothing is delivered. |
 | `Issuer` | | The issuer: `https`, with a host, without query or fragment; `http` on a loopback address only. Its path is where the endpoints are. Required. |
-| `EventsSupported` | CAEP, RISC, SCIM | The event types the transmitter can send (alias or URI). |
+| `EventsSupported` | CAEP, RISC, SCIM | The event types the transmitter can send: aliases, URIs, or the name of an event family for all its event types. |
 | `DeliveryMethods` | `Push`, `Poll` | The delivery methods it offers. |
 | `DefaultSubjects` | `ALL` | Whether a new stream has all subjects or none (`NONE`). |
 | `MaxStreamsPerReceiver` | `1` | A further stream is refused with 409. |
@@ -131,7 +131,7 @@ await transmitter.PublishAsync(SsfCaepEvent.Of("CaepSessionRevoked", null)!, Ssf
 | `Receivers:<name>:ClientId` | | The client the receiver is at the authorization server of `OAuth2`. |
 | `Receivers:<name>:Description` | | What the receiver is, for whoever operates the transmitter. |
 | `Receivers:<name>:Audience` | the name | The `aud` of the streams and SETs of the receiver. |
-| `Receivers:<name>:Events` | all | The event types the receiver may get, out of `EventsSupported`. |
+| `Receivers:<name>:Events` | all | The event types the receiver may get, out of `EventsSupported`; the name of an event family for all of its. |
 | `Receivers:<name>:DeliveryMethods` | all | The delivery methods the receiver may ask for, out of `DeliveryMethods`. |
 | `Receivers:<name>:PushEndpointPatterns` | any | Where the SETs of the receiver may be pushed: a URL with a path, or such a URL with `*` at its end. Scheme, host and port are always the ones of the pattern. |
 | `Receivers:<name>:MinVerificationInterval` | | In place of `MinVerificationInterval` for this receiver; zero for no limit. |
@@ -150,10 +150,11 @@ await transmitter.PublishAsync(SsfCaepEvent.Of("CaepSessionRevoked", null)!, Ssf
 | `OAuth2:ClientCredentialsOnly` | `true` | Whether only tokens a client got for itself are accepted. |
 | `OAuth2:Dpop` | `true` | Whether tokens bound to a key are accepted with their proof. The proofs that were used are remembered in memory unless an `ISsfDpopProofStore` is registered. |
 
-An event type of the application is supported when `EventsSupported` names it, by its URI or by
-an alias. Aliases and families of event types are kept once for an application, for a receiver in
-it as well, and are read from `EasySsf:EventAliases` and `EasySsf:EventFamilies`, next to
-`EasySsf:Transmitter`, see the [README of the repository](../../README.md#event-types-of-your-own).
+An event type of the application is supported when `EventsSupported` names it, by its URI, by
+an alias, or by the name of its family, which stands for all event types the family named
+(`EasySsf:EventFamilies:<name>:EventTypes`). Aliases and families of event types are kept once
+for an application, for a receiver in it as well, and are read from `EasySsf:EventAliases` and
+`EasySsf:EventFamilies`, next to `EasySsf:Transmitter`, see the [README of the repository](../../README.md#event-types-of-your-own).
 
 Options a transmitter cannot be made of stop the start. What the application registers before
 `AddSsfTransmitter()` takes the place of the defaults: an `ISsfSetSigner`, an `ISsfStreamStore`, an

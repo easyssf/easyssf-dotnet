@@ -1,4 +1,5 @@
 using EasySsf.Core.Event;
+using EasySsf.Core.Stream;
 using EasySsf.Receiver.Set;
 using EasySsf.Testing;
 
@@ -82,6 +83,27 @@ public sealed class SsfSharedOptionsTests : IDisposable
         SsfOptions shared = provider.GetRequiredService<IOptions<SsfOptions>>().Value;
         Assert.Equal(["shared-acme"], shared.EventFamilies.Keys);
         Assert.Equal(["SharedAcmeLogin"], shared.ToSettings().EventAliases.Select(alias => alias.Key));
+    }
+
+    [Fact]
+    public void StreamAsksForAllEventTypesOfAFamilyByItsName()
+    {
+        const string space = "https://shared-fleet.example/events/";
+        using ServiceProvider provider = Services(
+            ("EasySsf:EventFamilies:shared-fleet:Namespace", space),
+            ("EasySsf:EventFamilies:shared-fleet:EventTypes:0", "parked"),
+            ("EasySsf:EventFamilies:shared-fleet:EventTypes:1", "moved"),
+            ("EasySsf:Receiver:Stream:EventsRequested:0", "shared-fleet"),
+            ("EasySsf:Receiver:Stream:EventsRequested:1", "CaepSessionRevoked"),
+            ("EasySsf:Receiver:EventActions:SharedFleetParked", "log"));
+        SsfReceiverOptions options = provider.GetRequiredService<IOptions<SsfReceiverOptions>>().Value;
+        Assert.Equal("log", options.ResolvedEventActions()[space + "parked"]);
+        SsfOptions shared = provider.GetRequiredService<IOptions<SsfOptions>>().Value;
+        Assert.Equal(space, shared.EventFamilies["shared-fleet"]);
+        Assert.Equal(["parked", "moved"], shared.EventTypes["shared-fleet"]);
+        // what the receiver asks its transmitter for
+        Assert.Equal([space + "moved", space + "parked", SsfEventTypes.CaepSessionRevoked],
+            SsfStreamRequest.Poll(options.Stream.EffectiveEventsRequested, null).EventsRequested);
     }
 
     [Fact]

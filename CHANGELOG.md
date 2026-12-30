@@ -120,6 +120,22 @@ prereleases follow the Java development line (`0.7.0-alpha.N` alongside `0.7.0-S
   family is found and named like the others, in the age a SET may have for instance. A name is a
   family or an alias of an event type, in any case, and never both, and of two namespaces of
   which one begins with the other the longer one is the family of an event type.
+  A family names its event types with `RegisterEventTypes("workload-disabled", ...)`, each by what
+  follows the namespace in its URI. Each gets the alias the event types of the specifications
+  have, the name of the family and its own in Pascal case (`WiseWorkloadDisabled`, see `AliasOf`),
+  so no URI is written twice. And the name of a family stands for all its event types where
+  several are listed: the event types a stream asks for
+  (`SsfStreamRequest.CreateBuilder().EventsRequested("wise")`,
+  `EasySsf:Receiver:Stream:EventsRequested`) and, on the transmitter, the ones it supports and a
+  receiver may get. `SsfEventTypes.ResolveAll` does that; `caep` is every CAEP event type the
+  library has a constant for. What a peer sends is not read that way. In a configuration:
+  `EasySsf:EventFamilies:<name>:Namespace` and `:EventTypes`, or the namespace alone as
+  `EasySsf:EventFamilies:<name>`.
+- `SsfGenericEvent.CreateBuilder(eventType)` builds an event of a type the library has no model
+  of, member by member, with a method for each of the members CAEP 1.0, section 2 has for all its
+  events and other profiles take over: `EventTimestamp(DateTimeOffset)`, which is written in
+  seconds, `InitiatingEntity`, and `ReasonAdmin` and `ReasonUser` by language. Until now such an
+  event was a JSON object an application filled.
 - `SsfSettings` in `EasySsf.Core` holds what an application settles once for its receiver and its
   transmitter, the families and the aliases of its event types, and `Apply()` registers them; an
   `SsfSettingsException` names the setting and the entry that was refused. The hosting packages

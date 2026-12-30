@@ -405,6 +405,46 @@ public static class SsfEventTypes
     }
 
     /// <summary>
+    /// Resolves what names event types where several are listed, the event types a stream asks for
+    /// or a transmitter supports: an alias or a URI is the event type it is, as with
+    /// <see cref="Resolve"/>, and the name of an <see cref="SsfEventFamily"/>, in any case, is all
+    /// event types of that family that are known by name, see
+    /// <see cref="EventTypes(SsfEventFamily)"/>. So <c>caep</c> is every CAEP event type easyssf
+    /// has a constant for, and the name of a family an application registered is the event types
+    /// it registered for it. This is for what an application says: what a peer sent is event
+    /// types and is not read this way.
+    /// </summary>
+    /// <param name="names">aliases, URIs and names of families</param>
+    /// <returns>the event type URIs, each once, in the order they were named</returns>
+    /// <exception cref="ArgumentException">if a family is named that has no event types known by name, which would be a list of nothing</exception>
+    public static IReadOnlyList<string> ResolveAll(IEnumerable<string> names)
+    {
+        ArgumentNullException.ThrowIfNull(names);
+        List<string> resolved = [];
+        HashSet<string> seen = new(StringComparer.Ordinal);
+        foreach (string name in names)
+        {
+            if (SsfEventFamily.Named(name) is not { } family)
+            {
+                string eventType = Resolve(name);
+                if (seen.Add(eventType))
+                {
+                    resolved.Add(eventType);
+                }
+                continue;
+            }
+            IReadOnlyList<string> ofTheFamily = EventTypes(family);
+            if (ofTheFamily.Count == 0)
+            {
+                throw new ArgumentException($"The event family {family.Name} has no event types that are known by name: register them with the family",
+                    nameof(names));
+            }
+            resolved.AddRange(ofTheFamily.Where(seen.Add));
+        }
+        return resolved;
+    }
+
+    /// <summary>
     /// Returns the alias of the given event type URI, or the URI itself if it has none.
     /// </summary>
     public static string AliasOf(string eventTypeUri)

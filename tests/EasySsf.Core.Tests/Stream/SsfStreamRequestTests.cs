@@ -52,6 +52,20 @@ public class SsfStreamRequestTests
     }
 
     [Fact]
+    public void NameOfAnEventFamilyAsksForAllItsEventTypesAndIsNoEventTypeFromAPeer()
+    {
+        // what a peer sent is event types: the name of a family is not expanded
+        System.Text.Json.JsonElement sent = SsfJson.Parse("{\"delivery\":{\"method\":\"urn:ietf:rfc:8936\"},\"events_requested\":[\"risc\",\"CaepSessionRevoked\"]}");
+        Assert.Equal(["risc", SsfEventTypes.CaepSessionRevoked], SsfStreamRequest.Parse(sent).EventsRequested);
+        Assert.Equal(["risc", SsfEventTypes.CaepSessionRevoked], SsfStreamRequest.From(sent)!.EventsRequested);
+
+        // what an application asks for
+        SsfStreamRequest request = SsfStreamRequest.CreateBuilder().EventsRequested("risc", "CaepSessionRevoked").Build();
+        Assert.Equal([.. SsfEventTypes.EventTypes(SsfEventFamily.Risc), SsfEventTypes.CaepSessionRevoked], request.EventsRequested);
+        Assert.DoesNotContain("risc", request.EventsRequested!);
+    }
+
+    [Fact]
     public void ParseDoesNotLookAtWhatTheTransmitterSupplies()
     {
         SsfStreamRequest request = SsfStreamRequest.Parse(J("{\"stream_id\":1,\"iss\":[],\"events_delivered\":\"all\",\"delivery\":" + Push + "}"));

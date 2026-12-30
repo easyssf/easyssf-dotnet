@@ -588,7 +588,7 @@ it.
 | `OAuth2:AdditionalParameters:<name>` | | Form parameters sent with the token request in addition to the grant. |
 | `Stream:Management` | `Transmitter` | `Receiver` makes the application create or update its stream on startup. |
 | `Stream:Id` | | Stream created at the transmitter, looked up on startup. |
-| `Stream:EventsRequested` | `CaepSessionRevoked`, `CaepCredentialChange` | For a stream managed by the receiver. |
+| `Stream:EventsRequested` | `CaepSessionRevoked`, `CaepCredentialChange` | For a stream managed by the receiver: aliases, URIs, or the name of an event family for all its event types (`Caep`, or one of `EasySsf:EventFamilies`). |
 | `Stream:Description` | | For a stream managed by the receiver. |
 | `Stream:DeleteOnShutdown` | `false` | For a stream managed by the receiver. Single instance only: the stream is shared, see [Getting started](#getting-started). |
 | `Poll:EndpointUrl` | from the stream | Held to the same `https` rule as the transmitter issuer, as the access token is sent to it. |
@@ -977,24 +977,44 @@ transmitter in it alike, so they are settings of their own, next to `EasySsf:Rec
 | Setting, below `EasySsf` | |
 |---|---|
 | `EventAliases:<alias>` | An alias for an event type URI, usable wherever an event type is named. It adds to the built-in aliases and cannot redefine one. |
-| `EventFamilies:<name>` | A family of event types by the name it is referred to with: what the URIs of its event types start with, ending in `/` or `:`. A family that is named here can be named where `Caep` or `Risc` can, in `SetValidation:EventMaxAge` for instance. |
+| `EventFamilies:<name>` | A family of event types by the name it is referred to with: what the URIs of its event types start with, ending in `/` or `:`. A family that is named here can be named where `Caep` or `Risc` can: for the age of its SETs (`SetValidation:EventMaxAge`), and for all its event types where event types are listed. |
+| `EventFamilies:<name>:Namespace` | The same, for a family that names its event types as well. |
+| `EventFamilies:<name>:EventTypes` | The event types of the family, each by what follows the namespace in its URI, `workload-disabled` for instance. Each gets an alias, the name of the family and its own in Pascal case (`WiseWorkloadDisabled`), so no URI is written twice. |
 
 ```json
 {
   "EasySsf": {
-    "EventFamilies": { "wise": "https://schemas.openid.net/secevent/wise/event-type/" },
-    "EventAliases": { "WiseCredentialRevoked": "https://schemas.openid.net/secevent/wise/event-type/credential-revoked" },
-    "Receiver": { "SetValidation": { "EventMaxAge": { "wise": "00:05:00" } } }
+    "EventFamilies": {
+      "wise": {
+        "Namespace": "https://schemas.openid.net/secevent/wise/event-type/",
+        "EventTypes": [ "credential-revoked", "workload-disabled" ]
+      }
+    },
+    "Receiver": {
+      "Stream": { "EventsRequested": [ "wise", "CaepSessionRevoked" ] },
+      "EventActions": { "WiseWorkloadDisabled": "log" },
+      "SetValidation": { "EventMaxAge": { "wise": "00:05:00" } }
+    }
   }
 }
 ```
+
+**The name of a family stands for all its event types where several are listed**: the event types
+a stream asks for (`Stream:EventsRequested`, `SsfStreamRequest.CreateBuilder().EventsRequested("wise")`)
+and, on a transmitter, the ones it supports and a receiver may get. `SsfEventTypes.ResolveAll` does
+that; `caep` is every CAEP event type the library has a constant for, and a family of the
+application the ones it named. A family nobody named event types of is refused there, as it
+would be a list of nothing. What a peer sends is event types and is not read that way.
 
 The families of the specifications that are final are constants, `SsfEventFamily.Ssf`, `Caep`,
 `Risc` and `Scim`. Any other is registered: the event types of an application, or of a profile
 that is still a draft and whose namespace may change, which is why the Workload Identity Shared
 Events profile (OpenID WISE) is the example here and no constant. In code that is
-`SsfEventFamily.Register("wise", "https://schemas.openid.net/secevent/wise/event-type/")`, or an
-`SsfSettings` with both, applied before anything resolves an event type.
+`SsfEventFamily.Register("wise", "https://schemas.openid.net/secevent/wise/event-type/").RegisterEventTypes("credential-revoked", "workload-disabled")`,
+or an `SsfSettings` with them, applied before anything resolves an event type. An event of such a
+type has no model: `SsfGenericEvent.CreateBuilder("WiseWorkloadDisabled")` builds one member by
+member, with `EventTimestamp`, `InitiatingEntity`, `ReasonAdmin` and `ReasonUser` for the members
+CAEP 1.0, section 2 has for all its events and other profiles take over.
 
 A name is a family or an alias, whatever its case, and never both: where a configuration names
 one of the two, the name has to tell which. A family is not registered under the name or the

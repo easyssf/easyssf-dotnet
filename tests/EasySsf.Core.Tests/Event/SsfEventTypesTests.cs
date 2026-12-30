@@ -265,6 +265,64 @@ public class SsfEventTypesTests
         Assert.Same(outer, SsfEventFamily.Of("https://nested.example/events/other"));
     }
 
+    // ---- the event types of a family
+
+    [Fact]
+    public void EventTypeThatIsNoneOfAFamilyIsNotRegisteredForIt()
+    {
+        SsfEventFamily family = SsfEventFamily.Register("fleet-refusing", "https://events.fleet-refusing.example/v1/");
+        // an event type of another namespace is none of this family
+        ArgumentException ex = Assert.Throws<ArgumentException>(() => family.RegisterEventTypes("https://events.other.example/v1/vehicle-parked"));
+        Assert.Contains("fleet-refusing", ex.Message);
+        Assert.Throws<ArgumentException>(() => family.RegisterEventTypes("urn:other:vehicle-parked"));
+        Assert.Throws<ArgumentException>(() => family.RegisterEventTypes("/"));
+        Assert.Throws<ArgumentException>(() => family.RegisterEventTypes("with space"));
+        Assert.Throws<ArgumentException>(() => family.RegisterEventTypes(" "));
+        Assert.Throws<ArgumentException>(() => family.EventType(""));
+        Assert.Empty(SsfEventTypes.EventTypes(family));
+        // an alias another event type has is not taken from it: "revoked" of a family caep-session would be CaepSessionRevoked
+        SsfEventFamily taking = SsfEventFamily.Register("caep-session", "urn:refusing:caep-session:");
+        Assert.Contains("CaepSessionRevoked", Assert.Throws<ArgumentException>(() => taking.RegisterEventTypes("revoked")).Message);
+        Assert.Equal(SsfEventTypes.CaepSessionRevoked, SsfEventTypes.Resolve("CaepSessionRevoked"));
+    }
+
+    [Fact]
+    public void EventTypesOfAFamilyGetTheAliasesTheOnesOfTheSpecificationsHave()
+    {
+        // as the built-in ones are named
+        Assert.Equal("CaepSessionRevoked", SsfEventFamily.Caep.AliasOf("session-revoked"));
+        Assert.Equal("ScimProvCreateFull", SsfEventFamily.Scim.AliasOf("prov:create:full"));
+        Assert.Equal(SsfEventTypes.RiscAccountDisabled, SsfEventTypes.Resolve(SsfEventFamily.Risc.AliasOf("account-disabled")));
+
+        SsfEventFamily family = SsfEventFamily.Register("fleet-ops", "https://events.fleet.example/v1/").RegisterEventTypes("vehicle-parked", "vehicle:moved");
+        Assert.Equal("https://events.fleet.example/v1/vehicle-parked", family.EventType("vehicle-parked"));
+        Assert.Equal("FleetOpsVehicleParked", family.AliasOf("vehicle-parked"));
+        Assert.Equal("https://events.fleet.example/v1/vehicle-parked", SsfEventTypes.Resolve("FleetOpsVehicleParked"));
+        Assert.Equal("https://events.fleet.example/v1/vehicle:moved", SsfEventTypes.Resolve("FleetOpsVehicleMoved"));
+        Assert.Equal(["https://events.fleet.example/v1/vehicle-parked", "https://events.fleet.example/v1/vehicle:moved"], SsfEventTypes.EventTypes(family));
+        // once more is the same, also with the separator in front and as the whole URI
+        family.RegisterEventTypes("vehicle-parked", "/vehicle-parked", "https://events.fleet.example/v1/vehicle-parked");
+        Assert.Equal("https://events.fleet.example/v1/vehicle-parked", family.EventType("/vehicle-parked"));
+        Assert.Equal("FleetOpsVehicleParked", family.AliasOf("https://events.fleet.example/v1/vehicle-parked"));
+        Assert.Equal(2, SsfEventTypes.EventTypes(family).Count);
+    }
+
+    [Fact]
+    public void NameOfAFamilyStandsForItsEventTypesWhereSeveralAreListed()
+    {
+        SsfEventFamily family = SsfEventFamily.Register("listed", "urn:example:listed:").RegisterEventTypes("one", "two");
+        // a family nobody named event types of would be a list of nothing
+        SsfEventFamily.Register("listed-empty", "urn:example:listed-empty:");
+        Assert.Contains("listed-empty", Assert.Throws<ArgumentException>(() => SsfEventTypes.ResolveAll(["listed-empty"])).Message);
+
+        Assert.Equal([SsfEventTypes.CaepSessionRevoked, "urn:example:listed:one", "urn:example:listed:two", "urn:other:thing"],
+            SsfEventTypes.ResolveAll(["CaepSessionRevoked", "LISTED", "urn:other:thing", "ListedOne"]));
+        // a family of a specification is the event types easyssf has a constant for
+        Assert.Equal(SsfEventTypes.EventTypes(SsfEventFamily.Caep), SsfEventTypes.ResolveAll(["caep"]));
+        Assert.Empty(SsfEventTypes.ResolveAll([]));
+        Assert.Equal("listed", family.Name);
+    }
+
     [Fact]
     public void EventTypesAreListedByFamilyInTheOrderOfTheirSpecifications()
     {

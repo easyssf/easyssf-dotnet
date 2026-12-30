@@ -76,7 +76,7 @@ public sealed class SsfReceiverRegistration
     public IReadOnlyList<string>? Events
     {
         get => _events;
-        init => _events = value?.Select(SsfEventTypes.Resolve).Distinct(StringComparer.Ordinal).ToArray();
+        init => _events = (value is null) ? null : SsfEventTypes.ResolveAll(value);
     }
 
     /// <summary>

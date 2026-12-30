@@ -105,6 +105,118 @@ public sealed class SsfEventFamily
         }
     }
 
+    /// <summary>
+    /// Names event types of this family, each by what follows the namespace in its URI:
+    /// <c>workload-disabled</c> for
+    /// <c>https://schemas.openid.net/secevent/wise/event-type/workload-disabled</c>. Each gets the
+    /// alias the event types of the specifications have, the name of the family and the name of
+    /// the event type in Pascal case, <c>WiseWorkloadDisabled</c> (<see cref="AliasOf"/>), by which
+    /// it is named wherever an event type is, and all of them together by the name of the family,
+    /// see <see cref="SsfEventTypes.ResolveAll"/>.
+    /// </summary>
+    /// <param name="eventNames">the names of the event types, as they end their URIs</param>
+    /// <returns>this family</returns>
+    /// <exception cref="ArgumentException">
+    /// if a name is no event type of this family, or its alias is taken by another event type or
+    /// is the name of a family; the ones before it stay registered
+    /// </exception>
+    public SsfEventFamily RegisterEventTypes(params IEnumerable<string> eventNames)
+    {
+        ArgumentNullException.ThrowIfNull(eventNames);
+        foreach (string eventName in eventNames)
+        {
+            SsfEventTypes.RegisterAlias(AliasOf(eventName), EventType(eventName));
+        }
+        return this;
+    }
+
+    /// <summary>
+    /// The URI of an event type of this family by its name, which is what follows the namespace:
+    /// <c>credential-issued</c> is
+    /// <c>https://schemas.openid.net/secevent/wise/event-type/credential-issued</c>. The name may
+    /// begin with the separator the namespace ends with, <c>/credential-issued</c>, and may be the
+    /// whole URI, if it is one of this family.
+    /// </summary>
+    /// <param name="eventName">the name of an event type of this family, or its URI</param>
+    /// <returns>the URI of the event type: the namespace and the name</returns>
+    /// <exception cref="ArgumentException">for a URI of another namespace, and for a name that is empty or holds whitespace</exception>
+    public string EventType(string eventName)
+    {
+        return Namespace + EventName(eventName);
+    }
+
+    /// <summary>
+    /// The name of an event type as it follows the namespace, from what a configuration may write
+    /// for it.
+    /// </summary>
+    private string EventName(string eventName)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(eventName);
+        string name = eventName.Trim();
+        if (name.StartsWith(Namespace, StringComparison.Ordinal))
+        {
+            name = name[Namespace.Length..];
+        }
+        else
+        {
+            // a URL or a URN of another namespace; a name may hold a colon itself, as
+            // prov:create:full of SCIM does
+            if (name.Contains("://", StringComparison.Ordinal) || name.StartsWith("urn:", StringComparison.OrdinalIgnoreCase))
+            {
+                throw new ArgumentException($"The event type {name} is not one of the family {Name}, whose event types begin with {Namespace}",
+                    nameof(eventName));
+            }
+            // "/credential-issued" below a namespace that ends with "/"
+            if (name.StartsWith(Namespace[^1]))
+            {
+                name = name[1..];
+            }
+        }
+        if (name.Length == 0 || name.Any(char.IsWhiteSpace))
+        {
+            throw new ArgumentException($"The name of an event type must not be empty and not hold whitespace: '{eventName}'", nameof(eventName));
+        }
+        return name;
+    }
+
+    /// <summary>
+    /// The alias of an event type of this family, as the event types of the specifications have
+    /// theirs: the name of the family and the name of the event type, each word with a capital,
+    /// without what is between the words. <c>session-revoked</c> of <c>CAEP</c> is
+    /// <c>CaepSessionRevoked</c>, <c>prov:create:full</c> of <c>SCIM</c> is
+    /// <c>ScimProvCreateFull</c>.
+    /// </summary>
+    /// <param name="eventName">the name of the event type, as it ends its URI, or what <see cref="EventType"/> takes for it</param>
+    public string AliasOf(string eventName)
+    {
+        return PascalCase(Name) + PascalCase(EventName(eventName));
+    }
+
+    private static string PascalCase(string name)
+    {
+        System.Text.StringBuilder pascal = new();
+        int at = 0;
+        while (at < name.Length)
+        {
+            if (!char.IsAsciiLetterOrDigit(name[at]))
+            {
+                at++;
+                continue;
+            }
+            int end = at;
+            while (end < name.Length && char.IsAsciiLetterOrDigit(name[end]))
+            {
+                end++;
+            }
+            string word = name[at..end];
+            // a word in capitals is a word: CAEP is Caep
+            string rest = word[1..];
+            pascal.Append(char.ToUpperInvariant(word[0])).Append((word == word.ToUpperInvariant()) ? rest.ToLowerInvariant() : rest);
+            at = end;
+        }
+        return pascal.ToString();
+    }
+
     private static SsfEventFamily BuiltIn(string name, string @namespace)
     {
         SsfEventFamily family = new(name, @namespace, true);

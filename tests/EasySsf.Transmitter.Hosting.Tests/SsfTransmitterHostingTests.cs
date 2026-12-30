@@ -89,12 +89,51 @@ public sealed class SsfTransmitterHostingTests
             (("EasySsf:EventFamilies:caep", "https://tx-shared.example/caep/"), "EasySsf:EventFamilies:caep"),
             (("EasySsf:EventFamilies:tx-open", "https://tx-shared.example/events"), "EasySsf:EventFamilies:tx-open"),
             (("EasySsf:EventAliases:CaepSessionRevoked", "https://tx-shared.example/other"), "EasySsf:EventAliases:CaepSessionRevoked"),
+            // event types of a family nobody gave a namespace
+            (("EasySsf:EventFamilies:tx-nowhere:EventTypes:0", "thing"), "EasySsf:EventFamilies:tx-nowhere"),
         })
         {
             using IHost host = Host(null, setting);
             OptionsValidationException ex = await Assert.ThrowsAsync<OptionsValidationException>(() => host.StartAsync());
             Assert.Contains(named, ex.Message);
         }
+    }
+
+    [Fact]
+    public async Task EventTypeOfAFamilyWhoseAliasIsTakenStopsTheStart()
+    {
+        // its event type "revoked" would be CaepSessionRevoked, which CAEP has
+        using IHost host = Host(null, ("EasySsf:EventFamilies:caep-session:Namespace", "urn:tx-acme:caep-session:"),
+            ("EasySsf:EventFamilies:caep-session:EventTypes:0", "revoked"));
+        OptionsValidationException ex = await Assert.ThrowsAsync<OptionsValidationException>(() => host.StartAsync());
+        Assert.Contains("EasySsf:EventFamilies:caep-session", ex.Message);
+        Assert.Contains("CaepSessionRevoked", ex.Message);
+    }
+
+    /// <summary>
+    /// A family with its event types: each gets an alias, and the name of the family stands for
+    /// all of them where event types are listed.
+    /// </summary>
+    [Fact]
+    public async Task EventTypesOfAFamilyAreSupportedByTheNameOfTheFamily()
+    {
+        const string space = "https://events.acme.example/transmitter-fleet/";
+        using IHost host = Host(null,
+            ("EasySsf:EventFamilies:acme-fleet:Namespace", space),
+            ("EasySsf:EventFamilies:acme-fleet:EventTypes:0", "vehicle-parked"),
+            ("EasySsf:EventFamilies:acme-fleet:EventTypes:1", "vehicle-moved"),
+            // the namespace alone is still a family
+            ("EasySsf:EventFamilies:acme-yard", "https://events.acme.example/transmitter-yard/"),
+            ("EasySsf:Transmitter:EventsSupported:0", "acme-fleet"),
+            ("EasySsf:Transmitter:EventsSupported:1", "CaepSessionRevoked"),
+            ("EasySsf:Transmitter:Receivers:receiver:Events:0", "ACME-FLEET"));
+        await host.StartAsync();
+        Assert.Equal(space + "vehicle-parked", SsfEventTypes.Resolve("AcmeFleetVehicleParked"));
+        Assert.NotNull(SsfEventFamily.Named("acme-yard"));
+        SsfTransmitter transmitter = host.Services.GetRequiredService<SsfTransmitter>();
+        Assert.Equal([space + "vehicle-moved", space + "vehicle-parked", SsfEventTypes.CaepSessionRevoked], transmitter.EventsSupported);
+        Assert.Equal([space + "vehicle-moved", space + "vehicle-parked"], (await transmitter.Registrations.FindByNameAsync("receiver"))!.Events);
+        await host.StopAsync();
     }
 
     [Fact]
