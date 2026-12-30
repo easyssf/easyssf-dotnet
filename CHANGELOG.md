@@ -257,7 +257,9 @@ prereleases follow the Java development line (`0.7.0-alpha.N` alongside `0.7.0-S
   another method (RFC 7800). Schema version 3 of the transmitter tables has an index for the entries that
   were settled long enough ago to be removed, and the statements of a look through the outbox
   find their entries by an index on a large outbox, also on PostgreSQL, whose .NET provider had
-  every look-up by a key read the whole table. A statement of the outbox that a database ended
+  every look-up by a key read the whole table. Schema version 4 has an index on
+  `(KIND, ISSUER_KEY, STATUS, NEXT_ATTEMPT_AT)` for the entries of one issuer, which the count
+  behind the gauge of the outbox read every entry of a kind for. A statement of the outbox that a database ended
   to break a deadlock between two nodes is run again, as in the Java library. The endpoints to add and to remove a subject are `/subjects/add` and
   `/subjects/remove`, without the colon of the examples of the specification, which some HTTP
   clients and proxies send percent-encoded, and `SubjectManagementEnabled = false` leaves them out

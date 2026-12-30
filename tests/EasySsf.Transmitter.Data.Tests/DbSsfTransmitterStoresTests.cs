@@ -65,16 +65,19 @@ public sealed class DbSsfTransmitterStoresTests
         await using TestDatabase database = await TestDatabase.OpenAsync(kind);
         // an installation that may not change its tables is told that they are not there
         Assert.Contains("EASYSSF_SCHEMA_VERSION", await DbSsfTransmitterSchema.MismatchAsync(database.Db));
-        Assert.Equal([1, 2, 3], (await DbSsfTransmitterSchema.MigrateAsync(database.Db)).Select(migration => migration.Version));
+        Assert.Equal([1, 2, 3, 4], (await DbSsfTransmitterSchema.MigrateAsync(database.Db)).Select(migration => migration.Version));
         Assert.Empty(await DbSsfTransmitterSchema.MigrateAsync(database.Db));
         Assert.Null(await DbSsfTransmitterSchema.MismatchAsync(database.Db));
-        Assert.Equal(["transmitter", "transmitter", "transmitter"], await database.QueryAsync(
+        Assert.Equal(["transmitter", "transmitter", "transmitter", "transmitter"], await database.QueryAsync(
             "SELECT COMPONENT FROM EASYSSF_SCHEMA_VERSION ORDER BY VERSION", reader => reader.GetString(0)));
         // the generation of a stream came with version 2
         Assert.Equal(0, await database.CountAsync("EASYSSF_STREAM WHERE GENERATION IS NOT NULL"));
         // the index for what was settled long enough ago to be removed came with version 3: it is there
         await Assert.ThrowsAnyAsync<Exception>(
             () => database.ExecuteAsync("CREATE INDEX EASYSSF_OUTBOX_SETTLED ON EASYSSF_OUTBOX (KIND, STATUS, SETTLED_AT)").AsTask());
+        // and so is the one for the entries of one issuer, which came with version 4
+        await Assert.ThrowsAnyAsync<Exception>(
+            () => database.ExecuteAsync("CREATE INDEX EASYSSF_OUTBOX_ISSUER ON EASYSSF_OUTBOX (KIND, ISSUER_KEY, STATUS, NEXT_ATTEMPT_AT)").AsTask());
         // a receiver in the same database keeps its versions next to them
         await DbSsfSchema.MigrateAsync(database.Db, DbSsfSchema.DefaultTablePrefix);
         Assert.Empty(await DbSsfTransmitterSchema.MigrateAsync(database.Db));
@@ -82,8 +85,8 @@ public sealed class DbSsfTransmitterStoresTests
     }
 
     /// <summary>
-    /// An installation that has the tables of version 2 gets the index of version 3 and nothing
-    /// else, and what is in its outbox stays.
+    /// An installation that has the tables of version 2 gets the indexes of versions 3 and 4 and
+    /// nothing else, and what is in its outbox stays.
     /// </summary>
     [Theory]
     [MemberData(nameof(Databases))]
@@ -94,14 +97,17 @@ public sealed class DbSsfTransmitterStoresTests
         await outbox.AddAsync(Entry("stream-1", "kept"));
         // as it was before version 3
         await database.ExecuteAsync(database.IsMySqlOrMariaDb ? "DROP INDEX EASYSSF_OUTBOX_SETTLED ON EASYSSF_OUTBOX" : "DROP INDEX EASYSSF_OUTBOX_SETTLED");
-        await database.UpdateAsync("DELETE FROM EASYSSF_SCHEMA_VERSION WHERE COMPONENT = ? AND VERSION = ?", "transmitter", 3);
+        await database.ExecuteAsync(database.IsMySqlOrMariaDb ? "DROP INDEX EASYSSF_OUTBOX_ISSUER ON EASYSSF_OUTBOX" : "DROP INDEX EASYSSF_OUTBOX_ISSUER");
+        await database.UpdateAsync("DELETE FROM EASYSSF_SCHEMA_VERSION WHERE COMPONENT = ? AND VERSION >= ?", "transmitter", 3);
         Assert.NotNull(await DbSsfTransmitterSchema.MismatchAsync(database.Db));
 
-        Assert.Equal([3], (await DbSsfTransmitterSchema.MigrateAsync(database.Db)).Select(migration => migration.Version));
+        Assert.Equal([3, 4], (await DbSsfTransmitterSchema.MigrateAsync(database.Db)).Select(migration => migration.Version));
         Assert.Null(await DbSsfTransmitterSchema.MismatchAsync(database.Db));
         Assert.Equal("kept", Assert.Single(await outbox.ListAsync()).Jti);
         await Assert.ThrowsAnyAsync<Exception>(
             () => database.ExecuteAsync("CREATE INDEX EASYSSF_OUTBOX_SETTLED ON EASYSSF_OUTBOX (KIND, STATUS, SETTLED_AT)").AsTask());
+        await Assert.ThrowsAnyAsync<Exception>(
+            () => database.ExecuteAsync("CREATE INDEX EASYSSF_OUTBOX_ISSUER ON EASYSSF_OUTBOX (KIND, ISSUER_KEY, STATUS, NEXT_ATTEMPT_AT)").AsTask());
     }
 
     [Fact]
@@ -111,7 +117,10 @@ public sealed class DbSsfTransmitterStoresTests
         Assert.Contains("CREATE TABLE EASYSSF_OUTBOX", schema);
         Assert.Contains("GENERATION", schema);
         IReadOnlyList<DbSsfVersionedMigration> migrations = DbSsfTransmitterSchema.Migrations("TX_", null);
-        Assert.Equal(3, migrations.Count);
+        Assert.Equal(4, migrations.Count);
+        Assert.Contains(migrations[3].Statements,
+            statement => statement.Contains("CREATE INDEX TX_OUTBOX_ISSUER ON TX_OUTBOX (KIND, ISSUER_KEY, STATUS, NEXT_ATTEMPT_AT)", StringComparison.Ordinal));
+        Assert.Contains("CREATE INDEX EASYSSF_OUTBOX_ISSUER ON EASYSSF_OUTBOX (KIND, ISSUER_KEY, STATUS, NEXT_ATTEMPT_AT)", schema);
         Assert.Contains(migrations[2].Statements, statement => statement.Contains("CREATE INDEX TX_OUTBOX_SETTLED ON TX_OUTBOX", StringComparison.Ordinal));
         Assert.Contains("CREATE INDEX EASYSSF_OUTBOX_SETTLED ON EASYSSF_OUTBOX (KIND, STATUS, SETTLED_AT)", schema);
         Assert.All(migrations.SelectMany(migration => migration.Statements), statement => Assert.DoesNotContain("EASYSSF_", statement));

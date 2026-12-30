@@ -574,7 +574,7 @@ The tables are those of `easyssf-transmitter-jdbc` of the Java library, from the
 [`EasySsf.Transmitter.Data/schema/`](../EasySsf.Transmitter.Data/schema): `schema.sql` for a
 database that is new, with `schema-oracle.sql` and `schema-sqlserver.sql` for the two whose types
 have other names, and numbered migrations in `schema/migration/` (`V1__baseline`,
-`V2__stream_generation`, `V3__outbox_settled_index`) that `DbSsfTransmitterSchema.MigrateAsync` applies and notes in
+`V2__stream_generation`, `V3__outbox_settled_index`, `V4__outbox_issuer_index`) that `DbSsfTransmitterSchema.MigrateAsync` applies and notes in
 `EASYSSF_SCHEMA_VERSION` as the component `transmitter`, next to the versions of a receiver in the
 same database. `MismatchAsync` says whether the tables are where the release needs them without
 changing anything. The rows are not promised to be read by the Java transmitter: what is kept as
@@ -626,11 +626,11 @@ are compared exactly under every collation. Tested on SQLite, PostgreSQL, MySQL 
   its .NET provider sends a string as `text` and a `CHAR(64)` column that is compared with
   `text` is compared as text (`SsfDbDialect.KeyParameter` says the type now); that MariaDB read
   every entry to find the streams something waits for; and that it did so to give up what waited
-  too long. One statement is left that reads every entry of a kind, the count for the metrics:
-  no index has the issuer. It is asked every ten seconds at most, in the background, and took
-  seconds on MySQL with 200000 entries; a transmitter with such an outbox lowers
-  `DeliveredRetention`, raises `MeterSsfTransmitterMetrics.OutboxCountsMaxAge`, or switches the
-  metrics off.
+  too long. A fourth was the count for the metrics, which read every entry of a kind as no index
+  had the issuer, and took seconds on MySQL with 200000 entries: schema version 4 has an index
+  on `(KIND, ISSUER_KEY, STATUS, NEXT_ATTEMPT_AT)`, and the count takes some twenty milliseconds
+  there. On MySQL and MariaDB the test also looks at how many rows a statement is expected to
+  read, as they say `ref` or `range` for an index they read half of.
 - **Several transmitters** share the tables: every row has its issuer, and a store is made for one.
 - **Several nodes.** `DbSsfOutboxStore.DueAsync` hands a SET to one node at a time: a node claims
   the rows it was handed for `ClaimLease`, five minutes, and writes back what became of them. A

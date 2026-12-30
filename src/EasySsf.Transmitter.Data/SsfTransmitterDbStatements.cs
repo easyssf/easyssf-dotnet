@@ -302,8 +302,8 @@ public class SsfTransmitterDbStatements
 
     /// <summary>
     /// How many entries of a kind a transmitter has in each status: <c>STATUS</c> and the number.
-    /// For the metrics, every ten seconds at most. It reads every entry of the kind by what it
-    /// asks: no index of the outbox has the issuer.
+    /// For the metrics, every ten seconds at most. It reads the entries of its issuer, by the
+    /// index of schema version 4 that has the issuer.
     /// <para>Parameters: KIND, ISSUER_KEY.</para>
     /// </summary>
     public virtual string OutboxCount => "SELECT STATUS, COUNT(*) FROM " + OutboxTable + " WHERE KIND = ? AND ISSUER_KEY = " + Key + " GROUP BY STATUS";

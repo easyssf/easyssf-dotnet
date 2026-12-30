@@ -78,6 +78,11 @@ public sealed class OutboxQueryPlanTests
         {
             statements.Insert(1, ("claimDue", claimDue, ["another-look", Now + 30_000, "SET_PUSH", "PENDING", Now, issuer, Now]));
         }
+        if (Entries >= Owners * 100)
+        {
+            // the stream that is asked about has entries that wait: a plan for nothing says nothing
+            Assert.NotEmpty(await database.Db.QueryAsync(sql.OutboxSelectWaiting, 1, reader => reader.GetValue(0), [issuer, owner, "PENDING", "HELD"]));
+        }
         StringBuilder report = new();
         report.Append(CultureInfo.InvariantCulture, $"{kind}, {Entries} entries, {Owners} streams\n");
         foreach (string count in await database.QueryAsync(
@@ -102,7 +107,7 @@ public sealed class OutboxQueryPlanTests
                 }
                 return row;
             }, args);
-            bool scan = ReadsTheWholeTable(kind, plan);
+            bool scan = ReadsTheWholeTable(kind, plan) || ReadsTooManyRows(kind, name, plan);
             report.Append("== ").Append(name).Append(scan ? "   <-- reads the whole table" : "").Append('\n').Append(text).Append('\n');
             foreach (Dictionary<string, string> row in plan)
             {
@@ -120,10 +125,14 @@ public sealed class OutboxQueryPlanTests
         }
         string file = Path.Combine(AppContext.BaseDirectory, "outbox-query-plans-" + kind + ".txt");
         await File.WriteAllTextAsync(file, report.ToString());
-        // the count for the metrics reads every entry by what it asks, and is asked every ten
-        // seconds at most; everything else finds its entries by an index
-        Assert.True(wholeTable.All(name => name == "count"),
+        Assert.True(wholeTable.Count == 0,
             "Statements that read the whole outbox on " + kind + ": " + string.Join(", ", wholeTable) + ", see " + file + "\n" + report);
+        // the count for the metrics reads the entries of its issuer, by the index that has the
+        // issuer (schema version 4): PostgreSQL names the index it finds them by
+        if (kind == TestDatabase.Postgres)
+        {
+            Assert.Matches("(?is)== count\\b.*?easyssf_outbox_issuer", report.ToString());
+        }
     }
 
     /// <summary>
@@ -136,19 +145,23 @@ public sealed class OutboxQueryPlanTests
             + " UNION ALL SELECT 5 UNION ALL SELECT 6 UNION ALL SELECT 7 UNION ALL SELECT 8 UNION ALL SELECT 9)";
         const string numbers = "(SELECT a.d + 10 * b.d + 100 * c.d + 1000 * e.d + 10000 * f.d + 100000 * g.d AS n FROM " + digits + " a CROSS JOIN "
             + digits + " b CROSS JOIN " + digits + " c CROSS JOIN " + digits + " e CROSS JOIN " + digits + " f CROSS JOIN " + digits + " g) numbers";
-        const string status = "CASE WHEN MOD(n, 100) < 90 THEN 'DELIVERED' WHEN MOD(n, 100) < 97 THEN 'PENDING' WHEN MOD(n, 100) < 99 THEN 'HELD' ELSE 'DEAD' END";
-        const string claimed = "MOD(n, 100) >= 90 AND MOD(n, 100) < 97 AND MOD(n, 5000) < 100";
         static string n(long value) => value.ToString(CultureInfo.InvariantCulture);
+        // the status changes with every pass through the streams: by the number of an entry
+        // alone, all entries of a stream would have the same status
+        string entries = "(SELECT n, MOD(n, " + n(Owners) + ") AS stream_no, MOD(n + FLOOR(n / " + n(Owners) + ".0), 100) AS bucket FROM " + numbers
+            + " WHERE n < " + n(Entries) + ") entries";
+        const string status = "CASE WHEN bucket < 90 THEN 'DELIVERED' WHEN bucket < 97 THEN 'PENDING' WHEN bucket < 99 THEN 'HELD' ELSE 'DEAD' END";
+        const string claimed = "bucket >= 90 AND bucket < 97 AND MOD(n, 5000) < 100";
         await database.ExecuteAsync("INSERT INTO " + Table + " (ID, KIND, ISSUER_KEY, ISSUER, OWNER_KEY, OWNER_NAME, DEDUP_KEY, CORRELATION_ID, ENTRY_TYPE,"
             + " STATUS, PAYLOAD, ATTEMPTS, NEXT_ATTEMPT_AT, CREATED_AT, SETTLED_AT, CLAIM_TOKEN, CLAIMED_UNTIL) SELECT CONCAT('id-', n),"
             + " CASE WHEN MOD(n, 2) = 0 THEN 'SET_PUSH' ELSE 'SET_POLL' END,"
-            + " RPAD(CONCAT('issuer-', MOD(n, 3), '-'), 64, 'x'), CONCAT('https://issuer.example/', MOD(n, 3)),"
-            + " RPAD(CONCAT('owner-', MOD(n, " + n(Owners) + "), '-'), 64, 'x'), CONCAT('stream-', MOD(n, " + n(Owners) + ")),"
+            + " RPAD(CONCAT('issuer-', MOD(stream_no, 3), '-'), 64, 'x'), CONCAT('https://issuer.example/', MOD(stream_no, 3)),"
+            + " RPAD(CONCAT('owner-', stream_no, '-'), 64, 'x'), CONCAT('stream-', stream_no),"
             + " RPAD(CONCAT('dedup-', n, '-'), 64, 'x'), CONCAT('jti-', n), 'CaepSessionRevoked', " + status + ","
             + " RPAD('set', 900, 'x'), 0, " + n(Now - 1000) + " + MOD(n, 7) * 400, " + n(Now - 7_200_000L) + " + n,"
-            + " CASE WHEN MOD(n, 100) < 90 THEN " + n(Now - 3_700_000L) + " + n * (3600000 / " + n(Entries) + ") ELSE NULL END,"
+            + " CASE WHEN bucket < 90 OR bucket = 99 THEN " + n(Now - 3_700_000L) + " + n * (3600000 / " + n(Entries) + ") ELSE NULL END,"
             + " CASE WHEN " + claimed + " THEN 'another-look' ELSE NULL END,"
-            + " CASE WHEN " + claimed + " THEN " + n(Now + 30_000) + " ELSE NULL END FROM " + numbers + " WHERE n < " + n(Entries));
+            + " CASE WHEN " + claimed + " THEN " + n(Now + 30_000) + " ELSE NULL END FROM " + entries);
     }
 
     private static string Pad(string key)
@@ -169,6 +182,23 @@ public sealed class OutboxQueryPlanTests
         }
         return plan.Any(row => row.TryGetValue("type", out string? type)
             && (type.Equals("ALL", StringComparison.OrdinalIgnoreCase) || type.Equals("index", StringComparison.OrdinalIgnoreCase)));
+    }
+
+    /// <summary>
+    /// MySQL and MariaDB say <c>ref</c> or <c>range</c> also for an index they read most of: an
+    /// index on the kind alone finds half of the outbox that way. What they expect to read says
+    /// more, the column <c>rows</c>: a statement of a look is to look at the entries that wait or
+    /// are due to be removed, a small part of the table. The count reads the entries of its
+    /// issuer, which is what it asks for.
+    /// </summary>
+    private static bool ReadsTooManyRows(string kind, string name, IReadOnlyList<Dictionary<string, string>> plan)
+    {
+        if (kind == TestDatabase.Postgres || name == "count")
+        {
+            return false;
+        }
+        return plan.Any(row => row.TryGetValue("rows", out string? rows) && long.TryParse(rows, CultureInfo.InvariantCulture, out long expected)
+            && expected > Entries / 5);
     }
 
     private static async Task<long> MillisAsync(TestDatabase database, string sql, object?[] args)
