@@ -94,7 +94,7 @@ public sealed class SsfSetPoliciesTests : IDisposable
             .MaxAgeOfNamespace(Wise, TimeSpan.FromMinutes(10))
             .MaxAge(Wise + "credential-compromised", TimeSpan.FromMinutes(1))
             // a namespace comes before the family
-            .MaxAge(SsfEventFamily.Wise, TimeSpan.FromMinutes(45))
+            .MaxAge(SsfEventFamily.Register("wise", Wise), TimeSpan.FromMinutes(45))
             .Build();
         Assert.Equal(TimeSpan.FromMinutes(10), byNamespace.MaxAgeOf(Wise + "workload-disabled"));
         Assert.Equal(TimeSpan.FromMinutes(1), byNamespace.MaxAgeOf(Wise + "credential-compromised"));
@@ -106,15 +106,38 @@ public sealed class SsfSetPoliciesTests : IDisposable
     public void RefusesAnAgeLimitForANameThatIsNoEventType()
     {
         // a limit for nothing, without anybody noticing
-        Assert.Throws<ArgumentException>(() => SsfSetMaxAgePolicy.CreateBuilder().MaxAgeOf("CaepSesionRevoked", TimeSpan.FromMinutes(5)));
+        ArgumentException ex = Assert.Throws<ArgumentException>(() => SsfSetMaxAgePolicy.CreateBuilder().MaxAgeOf("CaepSesionRevoked", TimeSpan.FromMinutes(5)));
+        // the families there are, the registered ones among them
+        Assert.Contains("ssf, caep, risc, scim", ex.Message);
+        // a family that is not registered is none
+        Assert.Throws<ArgumentException>(() => SsfSetMaxAgePolicy.CreateBuilder().MaxAgeOf("not-registered", TimeSpan.FromMinutes(5)));
         Assert.Throws<ArgumentException>(() => SsfSetMaxAgePolicy.CreateBuilder().MaxAge("NoSuchAlias", TimeSpan.FromMinutes(5)));
         Assert.Throws<ArgumentOutOfRangeException>(() => SsfSetMaxAgePolicy.Of(TimeSpan.Zero));
         Assert.Throws<ArgumentOutOfRangeException>(() => SsfSetMaxAgePolicy.CreateBuilder().MaxAgeOf("Caep", TimeSpan.FromSeconds(-1)));
     }
 
     [Fact]
+    public void AgeOfAFamilyInsideAnotherIsTheOneOfTheLongerNamespace()
+    {
+        SsfEventFamily outer = SsfEventFamily.Register("policy-outer", "https://policy.example/events/");
+        SsfEventFamily inner = SsfEventFamily.Register("policy-inner", "https://policy.example/events/billing/");
+        SsfSetMaxAgePolicy policy = SsfSetMaxAgePolicy.CreateBuilder()
+            .MaxAge(inner, TimeSpan.FromMinutes(5))
+            .MaxAge(outer, TimeSpan.FromHours(1))
+            .Build();
+        Assert.Equal(TimeSpan.FromMinutes(5), policy.MaxAgeOf("https://policy.example/events/billing/paid"));
+        Assert.Equal(TimeSpan.FromHours(1), policy.MaxAgeOf("https://policy.example/events/other"));
+        // a family without a limit of its own has the one of the family it is in
+        SsfSetMaxAgePolicy outerOnly = SsfSetMaxAgePolicy.CreateBuilder().MaxAge(outer, TimeSpan.FromHours(1)).Build();
+        Assert.Equal(TimeSpan.FromHours(1), outerOnly.MaxAgeOf("https://policy.example/events/billing/paid"));
+        Assert.Throws<ArgumentNullException>(() => SsfSetMaxAgePolicy.CreateBuilder().MaxAge((SsfEventFamily)null!, TimeSpan.FromHours(1)));
+    }
+
+    [Fact]
     public void AgeIsSaidByTheNamesAConfigurationHas()
     {
+        // a family of the application, or of a draft, is named once it is registered
+        SsfEventFamily.Register("wise", Wise);
         SsfSetMaxAgePolicy byName = SsfSetMaxAgePolicy.CreateBuilder()
             .MaxAgeOf("caep", TimeSpan.FromHours(1))
             .MaxAgeOf("WISE", TimeSpan.FromMinutes(30))

@@ -118,20 +118,125 @@ public class SsfEventTypesTests
         Assert.Equal(SsfEventFamily.Scim, SsfEventTypes.FamilyOf("ScimProvDeactivate"));
         Assert.Equal(SsfEventFamily.Ssf, SsfEventTypes.FamilyOf(SsfEventTypes.SsfStreamVerification));
         // a later event of a specification, before there is a constant for it
-        Assert.Equal(SsfEventFamily.Caep, SsfEventTypes.FamilyOf(SsfEventFamily.Caep.Namespace() + "something-new"));
-        Assert.True(SsfEventTypes.IsCaepEvent(SsfEventFamily.Caep.Namespace() + "something-new"));
-        // a profile that is a draft: its family is known, its event types are the application's to name
-        string wise = "https://schemas.openid.net/secevent/wise/event-type/credential-revoked";
-        Assert.Equal(SsfEventFamily.Wise, SsfEventTypes.FamilyOf(wise));
-        Assert.Empty(SsfEventTypes.EventTypes(SsfEventFamily.Wise));
-        Assert.DoesNotContain(SsfEventTypes.EventTypes(), eventType => SsfEventFamilies.Of(eventType) == SsfEventFamily.Wise);
+        Assert.Equal(SsfEventFamily.Caep, SsfEventTypes.FamilyOf(SsfEventFamily.Caep.Namespace + "something-new"));
+        Assert.True(SsfEventTypes.IsCaepEvent(SsfEventFamily.Caep.Namespace + "something-new"));
+        // a profile that is a draft is of no family until the application registers one
+        Assert.Null(SsfEventTypes.FamilyOf("https://schemas.openid.example/draft/event-type/thing"));
         // and what is of no specification
         Assert.Null(SsfEventTypes.FamilyOf("https://vendor.example/events/thing"));
         Assert.Null(SsfEventTypes.FamilyOf("NoSuchAlias"));
         Assert.Null(SsfEventTypes.FamilyOf(null));
         Assert.False(SsfEventTypes.IsRiscEvent(null));
-        Assert.Equal(SsfEventFamily.Wise, SsfEventFamilies.Named("wise"));
-        Assert.Null(SsfEventFamilies.Named("nothing"));
+        Assert.Same(SsfEventFamily.Caep, SsfEventFamily.Named("caep"));
+        Assert.Null(SsfEventFamily.Named("nothing"));
+        Assert.Null(SsfEventFamily.Named(null));
+        Assert.Null(SsfEventFamily.Of(null));
+    }
+
+    // ---- families an application registers
+
+    [Fact]
+    public void FamilyThatWouldTakeTheNameOrTheNamespaceOfAnotherIsRefused()
+    {
+        SsfEventFamily.Register("vendor-one", "https://vendor-one.example/events/");
+        ArgumentException ex = Assert.Throws<ArgumentException>(() => SsfEventFamily.Register("vendor-one", "https://elsewhere.example/events/"));
+        Assert.Contains("vendor-one", ex.Message);
+        Assert.Throws<ArgumentException>(() => SsfEventFamily.Register("vendor-two", "https://vendor-one.example/events/"));
+        // one of a specification among them
+        Assert.Throws<ArgumentException>(() => SsfEventFamily.Register("caep", "https://vendor.example/caep/"));
+        Assert.Throws<ArgumentException>(() => SsfEventFamily.Register("mine", SsfEventFamily.Caep.Namespace));
+        // a namespace is the start of whole event types: an absolute URI that ends with / or :
+        Assert.Throws<ArgumentException>(() => SsfEventFamily.Register("open", "https://vendor.example/events"));
+        Assert.Throws<ArgumentException>(() => SsfEventFamily.Register("relative", "events/"));
+        Assert.Throws<ArgumentException>(() => SsfEventFamily.Register("two words", "urn:x:"));
+        Assert.Throws<ArgumentException>(() => SsfEventFamily.Register(" ", "urn:x:"));
+        Assert.Null(SsfEventFamily.Named("vendor-two"));
+        Assert.Null(SsfEventFamily.Named("mine"));
+    }
+
+    [Fact]
+    public void FamilyIsNotNamedLikeAUri()
+    {
+        Assert.Throws<ArgumentException>(() => SsfEventFamily.Register(SsfEventTypes.CaepSessionRevoked, "urn:example:other:"));
+        Assert.Throws<ArgumentException>(() => SsfEventFamily.Register("urn:x", "urn:example:x:"));
+        Assert.Throws<ArgumentException>(() => SsfEventFamily.Register("a/b", "urn:example:ab:"));
+    }
+
+    /// <summary>
+    /// Where a configuration names a family or an event type, in the age a SET may have for
+    /// instance, the name has to tell which it is.
+    /// </summary>
+    [Fact]
+    public void NameIsAFamilyOrAnAliasAndNeverBoth()
+    {
+        // an alias is found whatever its case is, so a family of that name in any case would take its place
+        ArgumentException ex = Assert.Throws<ArgumentException>(() => SsfEventFamily.Register("caepsessionrevoked", "urn:example:unrelated:"));
+        Assert.Contains("alias", ex.Message);
+        Assert.Null(SsfEventFamily.Named("CaepSessionRevoked"));
+        SsfEventTypes.RegisterAlias("AcmeTaken", "https://taken.example/events/taken");
+        Assert.Throws<ArgumentException>(() => SsfEventFamily.Register("ACMETAKEN", "https://taken.example/other/"));
+
+        SsfEventFamily.Register("acme-first", "https://first.example/events/");
+        ex = Assert.Throws<ArgumentException>(() => SsfEventTypes.RegisterAlias("Acme-First", "https://first.example/events/one"));
+        Assert.Contains("event family", ex.Message);
+        Assert.Throws<ArgumentException>(() => SsfEventTypes.RegisterAlias("caep", "https://first.example/events/two"));
+        Assert.False(SsfEventTypes.IsAlias("Acme-First"));
+    }
+
+    /// <summary>
+    /// A family and an alias are found by one comparison, so that the two agree on which names are
+    /// the same also for letters whose case is not that of Latin ones. In .NET the dotted capital
+    /// I (U+0130) is another letter than i for it, in Java it is the same: either way a name is one
+    /// of the two.
+    /// </summary>
+    [Fact]
+    public void FamilyAndAliasAgreeOnWhichNamesAreTheSame()
+    {
+        SsfEventFamily risk = SsfEventFamily.Register("risk", "urn:family:risk:");
+        Assert.False("R\u0130SK".Equals("risk", StringComparison.OrdinalIgnoreCase));
+        Assert.Null(SsfEventFamily.Named("R\u0130SK"));
+        // another name, so it can be an alias, and is found as one and not as the family
+        SsfEventTypes.RegisterAlias("R\u0130SK", "urn:vendor:incident");
+        Assert.Equal("urn:vendor:incident", SsfEventTypes.ResolveName("R\u0130SK"));
+        Assert.Same(risk, SsfEventFamily.Named("RISK"));
+        Assert.Null(SsfEventTypes.ResolveName("RISK"));
+    }
+
+    [Fact]
+    public void FamilyOfAnApplicationIsRegisteredAndFoundLikeTheOnesOfTheSpecifications()
+    {
+        // the Workload Identity Shared Events profile is a draft: its namespace may change, so it is no constant
+        const string wiseNamespace = "https://schemas.openid.net/secevent/wise/event-type/";
+        SsfEventFamily wise = SsfEventFamily.Register("wise", wiseNamespace);
+        Assert.Equal("wise", wise.Name);
+        Assert.Equal("wise", wise.ToString());
+        Assert.Equal(wiseNamespace, wise.Namespace);
+        Assert.False(wise.IsBuiltIn);
+        Assert.True(SsfEventFamily.Caep.IsBuiltIn);
+        // registered again with the same namespace: the same family
+        Assert.Same(wise, SsfEventFamily.Register("wise", wiseNamespace));
+        Assert.Same(wise, SsfEventFamily.Named("WISE"));
+        Assert.Equal([SsfEventFamily.Ssf, SsfEventFamily.Caep, SsfEventFamily.Risc, SsfEventFamily.Scim], SsfEventFamily.Values.Take(4));
+        Assert.Contains(wise, SsfEventFamily.Values);
+        Assert.Contains("caep", SsfEventFamily.Names);
+        Assert.Contains("wise", SsfEventFamily.Names);
+
+        Assert.Same(wise, SsfEventTypes.FamilyOf(wiseNamespace + "credential-revoked"));
+        // its event types are the ones an alias was registered for
+        Assert.Empty(SsfEventTypes.EventTypes(wise));
+        SsfEventTypes.RegisterAlias("WiseCredentialRevoked", wiseNamespace + "credential-revoked");
+        Assert.Equal([wiseNamespace + "credential-revoked"], SsfEventTypes.EventTypes(wise));
+        // and none a transmitter supports unless it says so
+        Assert.DoesNotContain(wiseNamespace + "credential-revoked", SsfEventTypes.EventTypes());
+    }
+
+    [Fact]
+    public void EventTypeIsOfTheFamilyWithTheLongerNamespace()
+    {
+        SsfEventFamily outer = SsfEventFamily.Register("nested-outer", "https://nested.example/events/");
+        SsfEventFamily inner = SsfEventFamily.Register("nested-inner", "https://nested.example/events/billing/");
+        Assert.Same(inner, SsfEventFamily.Of("https://nested.example/events/billing/paid"));
+        Assert.Same(outer, SsfEventFamily.Of("https://nested.example/events/other"));
     }
 
     [Fact]

@@ -540,7 +540,7 @@ it.
 | `SubjectIssuers` | | Issuers the transmitter is responsible for besides its own: its events only take effect on the sessions and access tokens of users of these issuers, see [Issuers a transmitter is responsible for](#issuers-a-transmitter-is-responsible-for). To set when the transmitter is not the identity provider that issues the tokens. |
 | `DeliveryMethod` | `Push` | `Push` or `Poll`. |
 | `UnderstoodSubjectMembers` | `user, session, device, application, tenant, org_unit, group` | The members of a complex subject the application interprets; a SET with a member the transmitter declared critical that is not listed is rejected. |
-| `EventAliases:<alias>` | | Aliases for event type URIs, e.g. `"AcmeLogin": "https://events.acme.example/login"`, usable wherever an event type is named. |
+| `EventAliases:<alias>` | | Deprecated, removed in 0.11.0: use `EasySsf:EventAliases`, which is for the receiver and the transmitter of an application alike, see [Event types of your own](#event-types-of-your-own). |
 | `EventActions:<event>` | `CaepSessionRevoked: TerminateSession`, `CaepCredentialChange: LogoutUser` | What an event does, by event type (alias, in any case, or an alias from `EventAliases` for a URI). To the server-side sessions of an application with an `ISsfSessionTerminator`: `TerminateSession` ends the session the event names, or all sessions of its user if it names none; `LogoutUser` ends all sessions of the user, and the session the event names by itself; `RequireAuthentication` makes the user log in again and keeps the session (`ISsfSessionTerminator.RequireAuthenticationAsync`, which ends the session unless the terminator implements it). In any application, a resource server as well: `Log` logs the event with its subject and does nothing else itself (`SsfLoggingEventAction`, of which a subclass registered as an `ISsfEventAction` says what is logged of a subject), `Ignore` does nothing, which also takes a default away, and any other name is that of an `ISsfEventAction` service of the application. Entries add to the defaults; a key that is no event type, or an action nobody has, fails the start. An action for sessions is not applied in an application that has none (no `ISsfSessionTerminator`, or `SessionTermination:Enabled` off), and a warning says so at the start; the two defaults are not warned of. Other handlers see the event whatever it is mapped to: the token revocation store acts on a session revoked event that is mapped to `Log`. The token revocation store has its own lists, `Revocation:SessionEventTypes` and `Revocation:UserEventTypes`. |
 | `Http:Timeout` | `00:00:05` | Timeout for calls to the transmitter; a long poll waits its hold time plus a margin regardless. |
 | `Http:UserAgent` | | `User-Agent` header for calls to the transmitter. |
@@ -584,7 +584,7 @@ it.
 | `SetValidation:SubjectCompatibility` | `Strict` | Requires the top-level `sub_id` claim of SSF 1.0. `Legacy` accepts SETs of transmitters following earlier drafts, which put the subject into the event. |
 | `SetValidation:ClockSkew` | `00:01:00` | Tolerance for `iat` in the future. |
 | `SetValidation:MaxAge` | | How long ago a SET may have been issued (`iat`). Not set, a SET may have any age: RFC 8417 does not limit it and a transmitter delivers a SET again with the `iat` it had, so a limit has to be longer than the transmitter keeps trying. No clock skew is added. A SET that is too old is refused with `invalid_request`. |
-| `SetValidation:EventMaxAge:<name>` | | The same for the events of a family (`Caep`, `Risc`, `Scim`, `Wise`, `Ssf`) or of one event type (`CaepSessionRevoked`), in any case. An event type comes before its family, that before `MaxAge`; of several events in a SET the shortest limit holds. A name that is neither fails the start. A configuration key cannot hold a URI: give the event type an alias with `EventAliases`, or say it in code, where what URIs start with (a name ending in `/` or `:`) can be given a limit as well. |
+| `SetValidation:EventMaxAge:<name>` | | The same for the events of a family (`Caep`, `Risc`, `Scim`, `Ssf` or a name of `EasySsf:EventFamilies`) or of one event type (`CaepSessionRevoked`), in any case. An event type comes before its family, that before `MaxAge`; of several events in a SET the shortest limit holds. A name that is neither fails the start. A configuration key cannot hold a URI: give the event type an alias with `EasySsf:EventAliases`, or its family a name with `EasySsf:EventFamilies`, or say it in code, where what URIs start with (a name ending in `/` or `:`) can be given a limit as well. |
 | `SetValidation:AllowAnyAudience` | `false` | Accepts SETs with any `aud` when no audience is configured or known from a stream. For a transmitter that sends no `aud` only; with it the receiver also accepts SETs the transmitter issued for other receivers. |
 | `Push:EndpointPath` | `/ssf/push` | Where `MapSsfPush()` maps the endpoint; a pattern given to `MapSsfPush` wins. Read from `EasySsf:Receiver:Push` only. |
 | `Push:Endpoints` | `Shared` | Which push endpoints `MapSsfPush()` maps: `Shared`, one for all transmitters at the endpoint path; `PerTransmitter`, one for each transmitter that delivers by push at the endpoint path followed by its name (`/ssf/push/default`, `/ssf/push/<name>`); or `Both`. See [An endpoint per transmitter](#an-endpoint-per-transmitter). Read from `EasySsf:Receiver:Push` only. |
@@ -939,10 +939,45 @@ SsfEventTypes.RegisterAlias("AcmeLogin", "https://events.acme.example/login");
 ```
 
 ```json
-{ "EasySsf": { "Receiver": { "EventAliases": { "AcmeLogin": "https://events.acme.example/login" } } } }
+{ "EasySsf": { "EventAliases": { "AcmeLogin": "https://events.acme.example/login" } } }
 ```
 
 The hosting package registers the configured aliases on startup.
+
+### Event types of your own
+
+Aliases and families of event types are kept once for an application, for its receiver and for a
+transmitter in it alike, so they are settings of their own, next to `EasySsf:Receiver`:
+
+| Setting, below `EasySsf` | |
+|---|---|
+| `EventAliases:<alias>` | An alias for an event type URI, usable wherever an event type is named. It adds to the built-in aliases and cannot redefine one. |
+| `EventFamilies:<name>` | A family of event types by the name it is referred to with: what the URIs of its event types start with, ending in `/` or `:`. A family that is named here can be named where `Caep` or `Risc` can, in `SetValidation:EventMaxAge` for instance. |
+
+```json
+{
+  "EasySsf": {
+    "EventFamilies": { "wise": "https://schemas.openid.net/secevent/wise/event-type/" },
+    "EventAliases": { "WiseCredentialRevoked": "https://schemas.openid.net/secevent/wise/event-type/credential-revoked" },
+    "Receiver": { "SetValidation": { "EventMaxAge": { "wise": "00:05:00" } } }
+  }
+}
+```
+
+The families of the specifications that are final are constants, `SsfEventFamily.Ssf`, `Caep`,
+`Risc` and `Scim`. Any other is registered: the event types of an application, or of a profile
+that is still a draft and whose namespace may change, which is why the Workload Identity Shared
+Events profile (OpenID WISE) is the example here and no constant. In code that is
+`SsfEventFamily.Register("wise", "https://schemas.openid.net/secevent/wise/event-type/")`, or an
+`SsfSettings` with both, applied before anything resolves an event type.
+
+A name is a family or an alias, whatever its case, and never both: where a configuration names
+one of the two, the name has to tell which. A family is not registered under the name or the
+namespace of another, and of two namespaces of which one begins with the other the longer one is
+the family of an event type. What the library refuses fails the start with the setting that names
+it. The hosting package reads these settings from the configuration of the host
+(`IConfiguration`); an application that hands `AddSsfReceiver()` a section and has no host
+registers them in code.
 
 ## Testing your receiver
 

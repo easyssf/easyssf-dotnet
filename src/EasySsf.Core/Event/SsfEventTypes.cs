@@ -6,8 +6,10 @@ namespace EasySsf.Core.Event;
 /// <summary>
 /// Event type URIs defined by OpenID SSF, CAEP and RISC, and by SCIM Events (RFC 9967), together
 /// with short aliases (for example <c>CaepSessionRevoked</c>) that can be used wherever an event
-/// type is expected. <see cref="SsfEventFamily"/> names the specifications; the event types of
-/// the WISE draft have a family and no constants yet.
+/// type is expected. The event types of an application, and those of a profile that is still a
+/// draft, OpenID WISE for instance, have no constants or aliases here: an application registers
+/// the ones it uses (<see cref="RegisterAlias"/>), and their family
+/// (<see cref="SsfEventFamily.Register"/>) if it wants to name them together.
 /// </summary>
 public static class SsfEventTypes
 {
@@ -142,7 +144,9 @@ public static class SsfEventTypes
 
     private static readonly ConcurrentDictionary<string, string> AliasByUri = new(StringComparer.Ordinal);
 
-    private static readonly Lock RegistrationLock = new();
+    // an alias is registered by one thread at a time, and not while a family is: the lock is the
+    // one of SsfEventFamily
+    private static Lock RegistrationLock => SsfEventFamily.Registration;
 
     private static readonly List<string> BuiltIn = [];
 
@@ -210,7 +214,8 @@ public static class SsfEventTypes
     /// </param>
     /// <param name="uri">the absolute event type URI</param>
     /// <exception cref="ArgumentException">
-    /// if the alias or the URI is not well-formed, or the alias is already mapped to another URI
+    /// if the alias or the URI is not well-formed, the alias is already mapped to another URI, or
+    /// it is the name of an event family (<see cref="SsfEventFamily"/>) in any case
     /// </exception>
     public static void RegisterAlias(string alias, string uri)
     {
@@ -226,6 +231,11 @@ public static class SsfEventTypes
         }
         lock (RegistrationLock)
         {
+            if (SsfEventFamily.Named(alias) is not null)
+            {
+                throw new ArgumentException($"The name '{alias}' is the one of an event family and cannot be an alias of an event type as well",
+                    nameof(alias));
+            }
             if (UriByAlias.TryGetValue(alias, out string? existing) && existing != uri)
             {
                 throw new ArgumentException(
@@ -262,18 +272,34 @@ public static class SsfEventTypes
     /// </returns>
     public static SsfEventFamily? FamilyOf(string? aliasOrUri)
     {
-        return (aliasOrUri is not null) ? SsfEventFamilies.Of(Resolve(aliasOrUri)) : null;
+        return (aliasOrUri is not null) ? SsfEventFamily.Of(Resolve(aliasOrUri)) : null;
     }
 
     /// <summary>
-    /// The event types of a specification that easyssf has a constant for.
+    /// Whether the name is an alias when the case of its letters is left aside, as
+    /// <see cref="ResolveName"/> finds one.
     /// </summary>
-    /// <param name="family">the specification</param>
-    /// <returns>the event type URIs, in the order of the specification</returns>
+    internal static bool IsAliasInAnyCase(string name)
+    {
+        return UriByAlias.Keys.Any(alias => alias.Equals(name, StringComparison.OrdinalIgnoreCase));
+    }
+
+    /// <summary>
+    /// The event types of a family that are known by name: of a specification, the ones easyssf
+    /// has a constant for; of a registered family, the ones an alias was registered for
+    /// (<see cref="RegisterAlias"/>).
+    /// </summary>
+    /// <param name="family">the family</param>
+    /// <returns>the event type URIs, in the order of the specification, or sorted for a registered family</returns>
     public static IReadOnlyList<string> EventTypes(SsfEventFamily family)
     {
-        string prefix = family.Namespace();
-        return BuiltIn.Where(eventType => eventType.StartsWith(prefix, StringComparison.Ordinal)).ToArray();
+        ArgumentNullException.ThrowIfNull(family);
+        if (family.IsBuiltIn)
+        {
+            return BuiltIn.Where(eventType => SsfEventFamily.Of(eventType) == family).ToArray();
+        }
+        return UriByAlias.Values.Where(eventType => SsfEventFamily.Of(eventType) == family).Distinct(StringComparer.Ordinal)
+            .Order(StringComparer.Ordinal).ToArray();
     }
 
     /// <summary>

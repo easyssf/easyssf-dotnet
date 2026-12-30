@@ -83,11 +83,17 @@ public sealed class SsfSetMaxAgePolicy : ISsfSetPolicy, IEquatable<SsfSetMaxAgeP
                 return ofNamespace;
             }
         }
-        if (SsfEventFamilies.Of(resolved) is { } family && _byFamily.TryGetValue(family, out TimeSpan ofFamily))
+        // of the families that have a limit, the one with the longest namespace: an application
+        // may have registered one inside another
+        SsfEventFamily? family = null;
+        foreach (SsfEventFamily limited in _byFamily.Keys)
         {
-            return ofFamily;
+            if (resolved.StartsWith(limited.Namespace, StringComparison.Ordinal) && (family is null || limited.Namespace.Length > family.Namespace.Length))
+            {
+                family = limited;
+            }
         }
-        return _maxAge;
+        return (family is not null) ? _byFamily[family] : _maxAge;
     }
 
     /// <summary>
@@ -199,10 +205,11 @@ public sealed class SsfSetMaxAgePolicy : ISsfSetPolicy, IEquatable<SsfSetMaxAgeP
         /// <summary>
         /// How old a SET with an event of a family may be.
         /// </summary>
-        /// <param name="family">a family of event types: CAEP, RISC, SCIM, WISE, or the events about a stream itself</param>
+        /// <param name="family">a family of event types: CAEP, RISC, SCIM, the events about a stream itself, or one that was registered (<see cref="SsfEventFamily.Register"/>)</param>
         /// <param name="maxAge">the age</param>
         public Builder MaxAge(SsfEventFamily family, TimeSpan maxAge)
         {
+            ArgumentNullException.ThrowIfNull(family);
             ByFamily[family] = Positive(maxAge);
             return this;
         }
@@ -243,7 +250,7 @@ public sealed class SsfSetMaxAgePolicy : ISsfSetPolicy, IEquatable<SsfSetMaxAgeP
 
         /// <summary>
         /// Says how old a SET may be by a name as a configuration has it: the name of a family
-        /// (<c>Caep</c>, <c>Risc</c>, <c>Scim</c>, <c>Wise</c>, <c>Ssf</c>, in any case), what the
+        /// (<c>Caep</c>, <c>Risc</c>, <c>Scim</c>, <c>Ssf</c> or a registered one, in any case), what the
         /// URIs of some event types start with if it ends with <c>/</c> or <c>:</c>, and an event
         /// type (alias or URI) otherwise. An alias is found whatever its case is, if only one
         /// alias is written that way: a configuration does not always keep the case of a name, an
@@ -257,7 +264,7 @@ public sealed class SsfSetMaxAgePolicy : ISsfSetPolicy, IEquatable<SsfSetMaxAgeP
         public Builder MaxAgeOf(string name, TimeSpan maxAge)
         {
             ArgumentException.ThrowIfNullOrWhiteSpace(name);
-            if (SsfEventFamilies.Named(name) is { } family)
+            if (SsfEventFamily.Named(name) is { } family)
             {
                 return MaxAge(family, maxAge);
             }
@@ -266,7 +273,7 @@ public sealed class SsfSetMaxAgePolicy : ISsfSetPolicy, IEquatable<SsfSetMaxAgeP
                 return MaxAgeOfNamespace(name, maxAge);
             }
             string eventType = SsfEventTypes.ResolveName(name) ?? throw new ArgumentException(
-                $"'{name}' is no event type: not the URI of one, no alias, no family (Caep, Risc, Scim, Wise, Ssf)"
+                $"'{name}' is no event type: not the URI of one, no alias, no family ({string.Join(", ", SsfEventFamily.Names)})"
                     + " and not what URIs start with, which ends in / or :", nameof(name));
             return MaxAge(eventType, maxAge);
         }

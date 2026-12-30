@@ -72,6 +72,12 @@ public static class SsfTransmitterServiceCollectionExtensions
             return services;
         }
         services.AddOptions<SsfTransmitterOptions>().ValidateOnStart();
+        // what an application settles once for both sides, at EasySsf: bound from the configuration
+        // of the host where there is one, and applied before the options are looked at, as their
+        // settings may name a family or an alias of it
+        services.AddOptions<SsfOptions>().Configure<IServiceProvider>((shared, provider) =>
+            provider.GetService<IConfiguration>()?.GetSection(SsfOptions.ConfigurationSection).Bind(shared));
+        services.AddOptions<SsfTransmitterOptions>().PostConfigure<IOptions<SsfOptions>>((_, shared) => shared.Value.Apply());
         services.TryAddEnumerable(ServiceDescriptor.Singleton<IValidateOptions<SsfTransmitterOptions>, SsfTransmitterOptionsValidator>());
         services.AddLogging();
         services.AddHttpClient(PushHttpClientName);

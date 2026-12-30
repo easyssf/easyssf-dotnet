@@ -470,12 +470,12 @@ public sealed class SsfSetValidationOptions
 
     /// <summary>
     /// How long ago a SET with an event may have been issued, by a family of event types
-    /// (<c>Caep</c>, <c>Risc</c>, <c>Scim</c>, <c>Wise</c>, <c>Ssf</c>) or an event type
+    /// (<c>Caep</c>, <c>Risc</c>, <c>Scim</c>, <c>Ssf</c> or a name of <c>EasySsf:EventFamilies</c>) or an event type
     /// (<c>CaepSessionRevoked</c>), in any case. What is said of an event type comes before its
     /// family, that before <see cref="MaxAge"/>; of several events in a SET the shortest holds. A
     /// key that is neither fails the start. A configuration key cannot hold a URI, as <c>:</c>
     /// separates its parts: an event type without an alias is given one with
-    /// <c>EasySsf:Receiver:EventAliases</c>, and what the URIs of some event types start with (a
+    /// <c>EasySsf:EventAliases</c>, and what the URIs of some event types start with (a
     /// key that ends in <c>/</c> or <c>:</c>) is said in code.
     /// </summary>
     public Dictionary<string, TimeSpan> EventMaxAge { get; } = new(StringComparer.OrdinalIgnoreCase);

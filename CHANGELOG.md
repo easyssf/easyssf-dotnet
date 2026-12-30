@@ -108,13 +108,22 @@ prereleases follow the Java development line (`0.7.0-alpha.N` alongside `0.7.0-S
   members of an error and the error codes (RFC 8935, section 2.4). `SsfSetVerificationException`
   has `AuthenticationFailed` and `AccessDenied` besides the four codes it had; the constants that
   existed stay and have the same values.
-- `SsfEventFamily` (`Ssf`, `Caep`, `Risc`, `Scim`, `Wise`) with `SsfEventFamilies.Namespace`, `Of`
+- `SsfEventFamily`, a family of event types known by the namespace their URIs begin with: `Ssf`,
+  `Caep`, `Risc` and `Scim` for the specifications that are final, with `Name`, `Namespace`, `Of`
   and `Named`, and on `SsfEventTypes` `FamilyOf(aliasOrUri)`, `EventTypes(family)` and
   `EventTypes()`, the event types a stream can deliver, in the order of their specifications.
-  `Wise` is the family of the event types of the Workload Identity Shared Events profile,
-  `https://schemas.openid.net/secevent/wise/event-type/`. The profile is a draft: there are no
-  constants and no aliases for its event types yet, an application registers the ones it uses with
-  `SsfEventTypes.RegisterAlias` or `EasySsf:Receiver:EventAliases`.
+  `SsfEventFamily.Register(name, namespace)` registers any other: of an application, or of a
+  profile that is still a draft and whose namespace may change, the Workload Identity Shared
+  Events profile (OpenID WISE) for instance, which is why that one is no constant. A registered
+  family is found and named like the others, in the age a SET may have for instance. A name is a
+  family or an alias of an event type, in any case, and never both, and of two namespaces of
+  which one begins with the other the longer one is the family of an event type.
+- `SsfSettings` in `EasySsf.Core` holds what an application settles once for its receiver and its
+  transmitter, the families and the aliases of its event types, and `Apply()` registers them; an
+  `SsfSettingsException` names the setting and the entry that was refused. The hosting packages
+  of both sides read them from `EasySsf:EventFamilies` and `EasySsf:EventAliases` and apply them
+  before anything else is looked at. `EasySsf:Receiver:EventAliases` is deprecated in favour of
+  `EasySsf:EventAliases`, still works, and is removed in 0.11.0.
 - `SsfEventTypes.ResolveName` finds the event type a configuration names: a URI, an alias, or an
   alias in another case if exactly one alias is written that way, as an environment variable has
   it, and `null` for a name that is no event type.

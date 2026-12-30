@@ -232,6 +232,13 @@ dotnet format --verify-no-changes               # formatting per .editorconfig
   also gets a member of `SsfCaepEventKind`/`SsfRiscEventKind` (before `Other`), a row in the
   `...Kinds` static class, an `On...Async` method of the handler, and a line in the two
   `DispatchesEveryKindToItsMethod` tests.
+- **A family of event types is registered, not enumerated.** `SsfEventFamily` has constants for
+  the specifications that are final and `Register(name, namespace)` for any other; a profile that
+  is a draft (OpenID WISE) gets no constant, as its namespace may change. Families and aliases are
+  static state of the process: a test registers under a name of its own, never under one another
+  test uses, and never expects one to be absent that it did not make up. What both sides of an
+  application share is in `SsfSettings`, which each hosting package binds from `EasySsf` with an
+  `SsfOptions` of its own, as neither depends on the other.
 - **Enums carry no data.** Where a Java enum has fields (`SsfCaepEventKind.eventType()`), the C#
   enum is plain and a static class of the plural name (`SsfCaepEventKinds`) holds the extension
   methods and the `Of(...)` lookup.

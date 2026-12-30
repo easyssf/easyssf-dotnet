@@ -75,6 +75,38 @@ public sealed class SsfTransmitterHostingTests
         Assert.Contains("EasySsf.Transmitter", references);
     }
 
+    // ---- what an application settles once for both sides
+
+    [Fact]
+    public async Task FamilyOrAliasTheLibraryRefusesStopsTheStartWithItsSetting()
+    {
+        foreach (((string Key, string? Value) setting, string named) in new ((string, string?), string)[]
+        {
+            (("EasySsf:EventFamilies:caep", "https://tx-shared.example/caep/"), "EasySsf:EventFamilies:caep"),
+            (("EasySsf:EventFamilies:tx-open", "https://tx-shared.example/events"), "EasySsf:EventFamilies:tx-open"),
+            (("EasySsf:EventAliases:CaepSessionRevoked", "https://tx-shared.example/other"), "EasySsf:EventAliases:CaepSessionRevoked"),
+        })
+        {
+            using IHost host = Host(null, setting);
+            OptionsValidationException ex = await Assert.ThrowsAsync<OptionsValidationException>(() => host.StartAsync());
+            Assert.Contains(named, ex.Message);
+        }
+    }
+
+    [Fact]
+    public async Task TransmitterSupportsTheEventTypesTheApplicationNamesForBothSides()
+    {
+        using IHost host = Host(null,
+            ("EasySsf:EventFamilies:tx-acme", "https://tx-acme.example/events/"),
+            ("EasySsf:EventAliases:TxAcmeLogin", "https://tx-acme.example/events/login"),
+            ("EasySsf:Transmitter:EventsSupported:1", "TxAcmeLogin"));
+        await host.StartAsync();
+        SsfTransmitter transmitter = host.Services.GetRequiredService<SsfTransmitter>();
+        Assert.Equal([SsfEventTypes.CaepSessionRevoked, "https://tx-acme.example/events/login"], transmitter.EventsSupported);
+        Assert.Same(SsfEventFamily.Named("TX-ACME"), SsfEventTypes.FamilyOf("TxAcmeLogin"));
+        await host.StopAsync();
+    }
+
     // ---- a worker
 
     [Fact]

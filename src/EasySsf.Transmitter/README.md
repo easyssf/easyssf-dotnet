@@ -133,6 +133,11 @@ await transmitter.PublishAsync(SsfCaepEvent.Of("CaepSessionRevoked", null)!, Ssf
 | `OAuth2:ClientCredentialsOnly` | `true` | Whether only tokens a client got for itself are accepted. |
 | `OAuth2:Dpop` | `true` | Whether tokens bound to a key are accepted with their proof. The proofs that were used are remembered in memory unless an `ISsfDpopProofStore` is registered. |
 
+An event type of the application is supported when `EventsSupported` names it, by its URI or by
+an alias. Aliases and families of event types are kept once for an application, for a receiver in
+it as well, and are read from `EasySsf:EventAliases` and `EasySsf:EventFamilies`, next to
+`EasySsf:Transmitter`, see the [README of the repository](../../README.md#event-types-of-your-own).
+
 Options a transmitter cannot be made of stop the start. What the application registers before
 `AddSsfTransmitter()` takes the place of the defaults: an `ISsfSetSigner`, an `ISsfStreamStore`, an
 `ISsfOutboxStore`, an `ISsfSetPusher`, an `ISsfSubjectMapper`, an `ISsfEventMapper`; every

@@ -78,6 +78,12 @@ public static class SsfReceiverServiceCollectionExtensions
         SsfReceiverMarker marker = new();
         services.AddSingleton(marker);
         services.AddOptions<SsfReceiverOptions>().ValidateOnStart();
+        // what an application settles once for both sides, at EasySsf: bound from the configuration
+        // of the host where there is one, and applied before the options are looked at, as their
+        // settings may name a family or an alias of it
+        services.AddOptions<SsfOptions>().Configure<IServiceProvider>((shared, provider) =>
+            provider.GetService<IConfiguration>()?.GetSection(SsfOptions.ConfigurationSection).Bind(shared));
+        services.AddOptions<SsfReceiverOptions>().PostConfigure<IOptions<SsfOptions>>((_, shared) => shared.Value.Apply());
         services.TryAddEnumerable(ServiceDescriptor.Singleton<IValidateOptions<SsfReceiverOptions>, SsfReceiverOptionsValidator>());
         services.AddLogging();
         services.AddHttpClient(SsfReceiverDefaults.HttpClientName).ConfigureHttpClient((provider, client) =>

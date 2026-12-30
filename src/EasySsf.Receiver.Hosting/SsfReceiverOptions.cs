@@ -22,9 +22,9 @@ public sealed class SsfReceiverOptions : SsfTransmitterOptions
     public bool Enabled { get; set; } = true;
 
     /// <summary>
-    /// Aliases for event type URIs, e.g. <c>AcmeLogin: https://events.acme.example/login</c>,
-    /// usable wherever an event type is named. They add to the built-in aliases of the SSF, CAEP
-    /// and RISC event types and cannot redefine one.
+    /// Aliases for event type URIs, as <c>EasySsf:EventAliases</c> (<see cref="SsfOptions"/>), which
+    /// is for the receiver and the transmitter of an application alike. Deprecated in favour of
+    /// it, and removed in 0.11.0.
     /// </summary>
     public Dictionary<string, string> EventAliases { get; } = new(StringComparer.Ordinal);
 
