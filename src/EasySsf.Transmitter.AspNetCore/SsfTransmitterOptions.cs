@@ -44,6 +44,14 @@ public sealed class SsfTransmitterOptions
     public string DefaultSubjects { get; set; } = SsfTransmitterSettings.DefaultSubjectsAll;
 
     /// <summary>
+    /// Whether receivers add subjects to their streams and remove them. Off, the transmitter has
+    /// no Add Subject and no Remove Subject Endpoint and its metadata names none. With
+    /// <c>DefaultSubjects</c> <c>NONE</c> a stream then gets the events of the subjects the
+    /// application registers for it itself only.
+    /// </summary>
+    public bool SubjectManagementEnabled { get; set; } = true;
+
+    /// <summary>
     /// How many streams a receiver may have.
     /// </summary>
     public int MaxStreamsPerReceiver { get; set; } = 1;
@@ -105,6 +113,7 @@ public sealed class SsfTransmitterOptions
             EventsSupported = (EventsSupported.Count > 0) ? [.. EventsSupported] : defaults.EventsSupported,
             DeliveryMethods = EffectiveDeliveryMethods,
             DefaultSubjects = DefaultSubjects,
+            SubjectManagementEnabled = SubjectManagementEnabled,
             MaxStreamsPerReceiver = MaxStreamsPerReceiver,
             MaxPollEvents = MaxPollEvents,
             MinVerificationInterval = MinVerificationInterval,

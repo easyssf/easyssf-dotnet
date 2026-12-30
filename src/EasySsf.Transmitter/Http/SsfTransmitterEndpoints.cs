@@ -47,7 +47,7 @@ public sealed record SsfEndpointResponse(int Status, IReadOnlyDictionary<string,
 /// <see cref="HandleAsync"/> every request below the issuer and the one for the metadata.
 /// <para>
 /// Below the issuer: <c>/jwks</c>, <c>/streams</c> (POST, GET, PATCH, PUT, DELETE),
-/// <c>/status</c> (GET, POST), <c>/subjects:add</c>, <c>/subjects:remove</c>, <c>/verify</c> and
+/// <c>/status</c> (GET, POST), <c>/subjects/add</c>, <c>/subjects/remove</c>, <c>/verify</c> and
 /// <c>/poll/{stream_id}</c>. The metadata is at <c>/.well-known/ssf-configuration</c>, before the
 /// path of the issuer (SSF 1.0, section 7.2). Metadata and keys are public; everything else asks
 /// the <see cref="ISsfReceiverAuthenticator"/> who is calling.
@@ -117,6 +117,12 @@ public sealed class SsfTransmitterEndpoints
         if (endpoint == "/jwks")
         {
             return (method == "GET") ? Json(200, _transmitter.JwkSet) : NotAllowed("GET");
+        }
+        if (!_transmitter.Settings.SubjectManagementEnabled && endpoint is SsfTransmitter.AddSubjectPath or SsfTransmitter.RemoveSubjectPath)
+        {
+            // not there, as the metadata says, whoever asks
+            return new SsfEndpointResponse(404, new Dictionary<string, string>(),
+                new JsonObject { ["error"] = "not_found", ["error_description"] = "There is no such endpoint" }.ToJsonString());
         }
         SsfReceiverIdentity? receiver;
         try
@@ -204,8 +210,8 @@ public sealed class SsfTransmitterEndpoints
                     return NotAllowed("GET, POST");
                 }
                 return !manage ? Forbidden() : Json(200, (await _transmitter.UpdateStatusAsync(name, Body(request), cancellationToken).ConfigureAwait(false)).ToJsonObject());
-            case "/subjects:add":
-            case "/subjects:remove":
+            case SsfTransmitter.AddSubjectPath:
+            case SsfTransmitter.RemoveSubjectPath:
             case "/verify":
                 if (method != "POST")
                 {
@@ -220,7 +226,7 @@ public sealed class SsfTransmitterEndpoints
                     await _transmitter.VerifyAsync(name, Body(request), cancellationToken).ConfigureAwait(false);
                     return SsfEndpointResponse.Empty(204);
                 }
-                if (endpoint == "/subjects:add")
+                if (endpoint == SsfTransmitter.AddSubjectPath)
                 {
                     await _transmitter.AddSubjectAsync(name, Body(request), cancellationToken).ConfigureAwait(false);
                     return SsfEndpointResponse.Empty(200);

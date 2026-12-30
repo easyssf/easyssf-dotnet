@@ -125,6 +125,16 @@ public sealed class SsfTransmitter : IAsyncDisposable
 
     private readonly ISsfSetSigner _signer;
 
+    /// <summary>
+    /// The endpoint to add a subject (SSF 1.0, section 8.1.3.2), below the issuer.
+    /// </summary>
+    public const string AddSubjectPath = "/subjects/add";
+
+    /// <summary>
+    /// The endpoint to remove a subject (SSF 1.0, section 8.1.3.3), below the issuer.
+    /// </summary>
+    public const string RemoveSubjectPath = "/subjects/remove";
+
     private readonly ISsfStreamStore _streams;
 
     private readonly ISsfStreamSubjectStore _subjects;
@@ -191,19 +201,25 @@ public sealed class SsfTransmitter : IAsyncDisposable
         _eventMapper = parts.EventMapper;
         _logger = parts.Logger ?? NullLogger<SsfTransmitter>.Instance;
         EventsSupported = settings.EventsSupported.Select(SsfEventTypes.Resolve).Distinct(StringComparer.Ordinal).ToArray();
-        Metadata = SsfTransmitterMetadata.CreateBuilder(settings.Issuer)
+        SsfTransmitterMetadata.Builder metadata = SsfTransmitterMetadata.CreateBuilder(settings.Issuer)
             .SpecVersion(SsfVersion.Ssf10)
             .JwksUri(Endpoint("/jwks"))
             .DeliveryMethodsSupported(settings.DeliveryMethods)
             .ConfigurationEndpoint(Endpoint("/streams"))
             .StatusEndpoint(Endpoint("/status"))
-            .AddSubjectEndpoint(Endpoint("/subjects:add"))
-            .RemoveSubjectEndpoint(Endpoint("/subjects:remove"))
             .VerificationEndpoint(Endpoint("/verify"))
             // how a receiver is authorized: a bearer token (RFC 6750)
             .AuthorizationSchemes(["urn:ietf:rfc:6750"])
-            .DefaultSubjects(settings.DefaultSubjects)
-            .Build();
+            .DefaultSubjects(settings.DefaultSubjects);
+        if (settings.SubjectManagementEnabled)
+        {
+            // both are optional (SSF 1.0, section 7.1): a transmitter whose receivers do not manage
+            // subjects names neither. The specification does not say where they are, a receiver
+            // has them from here; its examples have a colon in the path (/subjects:add), which
+            // some HTTP clients and proxies send percent-encoded, so these have none
+            metadata.AddSubjectEndpoint(Endpoint(AddSubjectPath)).RemoveSubjectEndpoint(Endpoint(RemoveSubjectPath));
+        }
+        Metadata = metadata.Build();
     }
 
     /// <summary>

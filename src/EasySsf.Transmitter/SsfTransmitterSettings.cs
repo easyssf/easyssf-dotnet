@@ -72,6 +72,18 @@ public sealed class SsfTransmitterSettings
     public string DefaultSubjects { get; init; } = DefaultSubjectsAll;
 
     /// <summary>
+    /// Whether receivers add subjects to their streams and remove them: the Add Subject and the
+    /// Remove Subject Endpoint, which SSF 1.0, section 7.1 has as optional. A transmitter that
+    /// delivers the events of all subjects and has no use for the two leaves them out: its
+    /// metadata does not name them and they are not there (404). Subjects that were registered
+    /// before stay in effect, and the application still manages them itself
+    /// (<c>SsfTransmitter.AddSubjectAsync</c>, <c>RemoveSubjectAsync</c>): with
+    /// <see cref="DefaultSubjectsNone"/> it is the only one that says whose events a stream gets.
+    /// On by default.
+    /// </summary>
+    public bool SubjectManagementEnabled { get; init; } = true;
+
+    /// <summary>
     /// The audiences of the SETs for a receiver, the <c>aud</c> of its stream; by default the name
     /// of the receiver.
     /// </summary>

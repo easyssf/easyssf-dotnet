@@ -43,8 +43,8 @@ public sealed class SsfTransmitterEndpointsTests : IAsyncDisposable
             ("PUT", "/streams", id + "}"),
             ("DELETE", "/streams?stream_id=" + streamId, ""),
             ("POST", "/status", id + ",\"status\":\"paused\"}"),
-            ("POST", "/subjects:add", id + ",\"subject\":{\"format\":\"opaque\",\"id\":\"s\"}}"),
-            ("POST", "/subjects:remove", id + ",\"subject\":{\"format\":\"opaque\",\"id\":\"s\"}}"),
+            ("POST", "/subjects/add", id + ",\"subject\":{\"format\":\"opaque\",\"id\":\"s\"}}"),
+            ("POST", "/subjects/remove", id + ",\"subject\":{\"format\":\"opaque\",\"id\":\"s\"}}"),
             ("POST", "/verify", id + "}"),
         })
         {

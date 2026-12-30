@@ -387,6 +387,17 @@ public sealed class SsfTransmitterAspNetCoreTests : IAsyncDisposable
         }
     }
 
+    [Fact]
+    public async Task SubjectManagementIsSwitchedOffByTheConfiguration()
+    {
+        (_, string issuer) = await StartAsync(("EasySsf:Transmitter:SubjectManagementEnabled", "false"));
+        Uri origin = new(issuer);
+        JsonElement metadata = (await CallAsync(HttpMethod.Get, origin.GetLeftPart(UriPartial.Authority) + "/.well-known/ssf-configuration/tenants/acme", null))
+            .Body!.Value;
+        Assert.False(metadata.TryGetProperty("add_subject_endpoint", out _));
+        Assert.Equal(HttpStatusCode.NotFound, (await CallAsync(HttpMethod.Post, issuer + "/subjects/add", "manage-token", "{}")).Status);
+    }
+
     // ---- what the configuration says of a receiver
 
     [Fact]

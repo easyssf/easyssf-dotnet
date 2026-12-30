@@ -100,6 +100,7 @@ await transmitter.PublishAsync(SsfCaepEvent.Of("CaepSessionRevoked", null)!, Ssf
 | `Signing:Key` | | The private key in PEM format, RSA or elliptic curve: a file, or the text. Without one a key is made at startup and lost at shutdown, with a warning. A key on the curve P-256 signs with `ES256`, which a receiver of this library and of easyssf for Java rejects unless it is [told to accept it](../../README.md#accepting-es256): prefer RSA, P-384 or P-521. |
 | `Signing:KeyPassword` | | The password of an encrypted key. |
 | `Signing:KeyId` | `ssf-1` | The `kid` of the key. |
+| `SubjectManagementEnabled` | `true` | Whether receivers add subjects to their streams and remove them. `false`: the transmitter has no Add Subject and no Remove Subject Endpoint (404) and its metadata names none, which SSF 1.0, section 7.1 allows. With `DefaultSubjects` `NONE` a stream then gets the events of the subjects the application registers for it itself only, which is warned of at the start. |
 | `Metrics:Enabled` | `true` | Record `easyssf.transmitter.*` with `System.Diagnostics.Metrics`. |
 | `Receivers:<name>:AccessToken` | | The fixed bearer token of a receiver. |
 | `Receivers:<name>:Access` | `Manage` | What the receiver may do with its fixed token: `Manage` or `Read`. |
@@ -139,7 +140,7 @@ ends TLS needs the certificate forwarding of ASP.NET Core.
 | `/jwks` | JWK Set, public |
 | `/streams` | stream configuration: `POST`, `GET`, `PATCH`, `PUT`, `DELETE` |
 | `/status` | stream status: `GET`, `POST` |
-| `/subjects:add`, `/subjects:remove` | subjects of a stream |
+| `/subjects/add`, `/subjects/remove` | subjects of a stream, unless the transmitter has them switched off; without the colon the examples of the specification have, which some HTTP clients and proxies send percent-encoded. A receiver has the endpoints from the metadata |
 | `/verify` | verification request |
 | `/poll/{stream_id}` | poll delivery |
 
@@ -217,6 +218,13 @@ A stream gets the events of every subject, or of none, as `DefaultSubjects` says
 subjects to leave out, with `NONE` it adds the ones to follow. These registrations are kept by an
 `ISsfStreamSubjectStore` (`SsfTransmitterParts.SubjectStore`), which is asked from the subject:
 one look-up for an event, however many streams and registrations there are.
+
+A transmitter that delivers the events of all subjects and has no use for the two endpoints
+leaves them out with `SubjectManagementEnabled = false`: its metadata names neither, which the
+specification allows as both are optional, and a request to them is answered with 404, whoever
+asks. Subjects that were registered before stay in effect, and the application still adds and
+removes them itself (`transmitter.AddSubjectAsync`, `RemoveSubjectAsync`): with `NONE` it is then
+the only one that says whose events a stream gets.
 
 A registration counts for an event if it is about the subject of the event, about one member of a
 complex subject by itself, or about a complex subject made of some of its members, so a stream

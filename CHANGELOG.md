@@ -231,7 +231,10 @@ prereleases follow the Java development line (`0.7.0-alpha.N` alongside `0.7.0-S
   transmitter records what it does on the meter `EasySsf.Transmitter`, under the names of the
   Java library (`easyssf.transmitter.events`, `.push`, `.dead.letters`, `.poll.*`,
   `.outbox.entries` and others), and `AddHealthChecks().AddSsfTransmitter()` says whether its
-  outbox can be read. `transmitter.OutboxAdministration` shows whoever operates the transmitter
+  outbox can be read. The endpoints to add and to remove a subject are `/subjects/add` and
+  `/subjects/remove`, without the colon of the examples of the specification, which some HTTP
+  clients and proxies send percent-encoded, and `SubjectManagementEnabled = false` leaves them out
+  of a transmitter that delivers the events of all subjects. `transmitter.OutboxAdministration` shows whoever operates the transmitter
   what waits and what was given up, and has a SET tried again or removed;
   `MapSsfTransmitterOutbox()` maps that over HTTP, and requires authorization. The
   `Authorization` header a receiver wants on its pushes is kept by an `ISsfSecretStore`, as in the

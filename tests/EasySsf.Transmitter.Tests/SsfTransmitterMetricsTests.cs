@@ -102,11 +102,11 @@ public sealed class SsfTransmitterMetricsTests : IAsyncDisposable
         // the same event under its key, an event the stream did not ask for, a subject it left out
         await PublishAsync(key: "logout-1");
         await PublishAsync("CaepCredentialChange");
-        await _fixture.CallAsync("POST", "/subjects:remove", Token, "{\"stream_id\":\"" + streamId + "\",\"subject\":" + Alice.Raw.GetRawText() + "}");
+        await _fixture.CallAsync("POST", "/subjects/remove", Token, "{\"stream_id\":\"" + streamId + "\",\"subject\":" + Alice.Raw.GetRawText() + "}");
         await PublishAsync();
         Assert.Equal(["events.suppressed 1 receiver=receiver,reason=duplicate", "events.suppressed 1 receiver=receiver,reason=event_not_requested",
             "events.suppressed 1 receiver=receiver,reason=subject"], Recorded());
-        await _fixture.CallAsync("POST", "/subjects:add", Token, "{\"stream_id\":\"" + streamId + "\",\"subject\":" + Alice.Raw.GetRawText() + "}");
+        await _fixture.CallAsync("POST", "/subjects/add", Token, "{\"stream_id\":\"" + streamId + "\",\"subject\":" + Alice.Raw.GetRawText() + "}");
         await _fixture.CallAsync("POST", "/status", Token, "{\"stream_id\":\"" + streamId + "\",\"status\":\"disabled\"}");
         Recorded();
         await PublishAsync();

@@ -93,7 +93,7 @@ public sealed class SsfStreamManagementTests : IAsyncDisposable
         Assert.Equal(404, (await _fixture.CallAsync("PATCH", "/streams", Token, "{\"stream_id\":\"nothing\"}")).Status);
         Assert.Equal(400, (await _fixture.CallAsync("POST", "/status", Token, id + ",\"status\":\"suspended\"}")).Status);
         Assert.Equal(400, (await _fixture.CallAsync("POST", "/status", Token, id + "}")).Status);
-        Assert.Equal(400, (await _fixture.CallAsync("POST", "/subjects:add", Token, id + ",\"subject\":\"alice\"}")).Status);
+        Assert.Equal(400, (await _fixture.CallAsync("POST", "/subjects/add", Token, id + ",\"subject\":\"alice\"}")).Status);
         Assert.Equal(400, (await _fixture.CallAsync("DELETE", "/streams", Token)).Status);
     }
 

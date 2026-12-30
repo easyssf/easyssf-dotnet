@@ -337,6 +337,13 @@ internal sealed class SsfTransmitterHostedService(IServiceProvider services, IOp
         SsfTransmitter transmitter = services.GetRequiredService<SsfTransmitter>();
         // made now, so that what cannot be made of the options stops the start
         services.GetRequiredService<SsfTransmitterEndpoints>();
+        if (!options.Value.SubjectManagementEnabled && options.Value.DefaultSubjects != SsfTransmitterSettings.DefaultSubjectsAll)
+        {
+            // not refused: the application may register the subjects of the streams itself
+            logger.LogWarning("{Section}:SubjectManagementEnabled=false with {Section}:DefaultSubjects=NONE: no receiver can add a subject, so a"
+                + " stream gets events only of the subjects the application registers for it itself, and none until it does",
+                SsfTransmitterOptions.ConfigurationSection, SsfTransmitterOptions.ConfigurationSection);
+        }
         // the receivers of the configuration are registered with what it says of them, before
         // the first of them calls; what was registered while the application ran stays
         foreach ((string name, SsfTransmitterReceiverOptions receiver) in options.Value.Receivers)

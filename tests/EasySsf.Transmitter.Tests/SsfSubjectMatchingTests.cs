@@ -92,6 +92,62 @@ public sealed class SsfSubjectMatchingTests
         Assert.Equal(1, await PublishAsync(transmitter, AliceInSession));
     }
 
+    // ---- a transmitter whose receivers do not manage subjects
+
+    [Fact]
+    public async Task TransmitterWithoutSubjectManagementHasNoSubjectEndpointsForAnybody()
+    {
+        await using TransmitterFixture fixture = new(settings => new SsfTransmitterSettings(settings.Issuer)
+        {
+            TimeProvider = settings.TimeProvider,
+            EventsSupported = settings.EventsSupported,
+            SubjectManagementEnabled = false,
+        });
+        string streamId = await fixture.CreateStreamAsync();
+        string body = "{\"stream_id\":\"" + streamId + "\",\"subject\":" + SsfSubject.ForIssSub(Idp, "alice").Raw.GetRawText() + "}";
+        // whoever asks: not told from a path the transmitter never had
+        foreach (string? token in new[] { TransmitterFixture.ManageToken, TransmitterFixture.ReadToken, "unknown", null })
+        {
+            foreach (string endpoint in new[] { "/subjects/add", "/subjects/remove" })
+            {
+                (int status, JsonElement? answer, _) = await fixture.CallAsync("POST", endpoint, token, body);
+                Assert.Equal(404, status);
+                Assert.Equal("not_found", answer!.Value.GetProperty("error").GetString());
+            }
+        }
+        // and the metadata names neither, which the specification allows (SSF 1.0, section 7.1)
+        JsonElement metadata = (await fixture.CallAsync("GET", "https://tx.example/.well-known/ssf-configuration/tenants/acme", null)).Body!.Value;
+        Assert.False(metadata.TryGetProperty("add_subject_endpoint", out _));
+        Assert.False(metadata.TryGetProperty("remove_subject_endpoint", out _));
+        Assert.True(metadata.TryGetProperty("verification_endpoint", out _));
+
+        // the application still says whose events a stream gets
+        Assert.Equal(1, await PublishAsync(fixture.Transmitter, SsfSubject.ForIssSub(Idp, "alice")));
+        await fixture.Transmitter.RemoveSubjectAsync("receiver", SsfJson.Parse(body));
+        Assert.Equal(0, await PublishAsync(fixture.Transmitter, SsfSubject.ForIssSub(Idp, "alice")));
+    }
+
+    [Fact]
+    public async Task SubjectEndpointsHaveNoColonInTheirPath()
+    {
+        await using TransmitterFixture fixture = new();
+        string streamId = await fixture.CreateStreamAsync();
+        string body = "{\"stream_id\":\"" + streamId + "\",\"subject\":" + SsfSubject.ForIssSub(Idp, "alice").Raw.GetRawText() + "}";
+        JsonElement metadata = (await fixture.CallAsync("GET", "https://tx.example/.well-known/ssf-configuration/tenants/acme", null)).Body!.Value;
+        Assert.Equal(TransmitterFixture.Issuer + "/subjects/add", metadata.GetProperty("add_subject_endpoint").GetString());
+        Assert.Equal(TransmitterFixture.Issuer + "/subjects/remove", metadata.GetProperty("remove_subject_endpoint").GetString());
+        // a receiver has them from the metadata: the paths of the examples of the specification are none here
+        foreach (string old in new[] { "/subjects:add", "/subjects:remove", "/subjects%3Aadd" })
+        {
+            Assert.Equal(404, (await fixture.CallAsync("POST", old, TransmitterFixture.ManageToken, body)).Status);
+        }
+        // SSF 1.0, section 8.1.3.3: 204 for a subject that was removed, section 8.1.3.2: 200 for one that was added
+        Assert.Equal(204, (await fixture.CallAsync("POST", "/subjects/remove", TransmitterFixture.ManageToken, body)).Status);
+        Assert.Equal(0, await PublishAsync(fixture.Transmitter, SsfSubject.ForIssSub(Idp, "alice")));
+        Assert.Equal(200, (await fixture.CallAsync("POST", "/subjects/add", TransmitterFixture.ManageToken, body)).Status);
+        Assert.Equal(1, await PublishAsync(fixture.Transmitter, SsfSubject.ForIssSub(Idp, "alice")));
+    }
+
     [Fact]
     public async Task ApplicationSaysWhatElseStandsForASubject()
     {

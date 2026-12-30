@@ -65,10 +65,10 @@ public sealed class SsfPublishAndDeliveryTests : IAsyncDisposable
         Assert.Empty((await _fixture.PollAsync(credentialsOnly, token: TransmitterFixture.OtherToken)).Jtis);
 
         // a subject that was removed is left out, others are not
-        await _fixture.CallAsync("POST", "/subjects:remove", Token, "{\"stream_id\":\"" + all + "\",\"subject\":" + Alice.Raw.GetRawText() + "}");
+        await _fixture.CallAsync("POST", "/subjects/remove", Token, "{\"stream_id\":\"" + all + "\",\"subject\":" + Alice.Raw.GetRawText() + "}");
         Assert.Equal(0, await Transmitter.PublishAsync(SessionRevoked(), Alice));
         Assert.Equal(1, await Transmitter.PublishAsync(SessionRevoked(), SsfSubject.ForIssSub("https://idp.example", "bob")));
-        await _fixture.CallAsync("POST", "/subjects:add", Token, "{\"stream_id\":\"" + all + "\",\"subject\":" + Alice.Raw.GetRawText() + "}");
+        await _fixture.CallAsync("POST", "/subjects/add", Token, "{\"stream_id\":\"" + all + "\",\"subject\":" + Alice.Raw.GetRawText() + "}");
         Assert.Equal(1, await Transmitter.PublishAsync(SessionRevoked(), Alice));
     }
 
@@ -81,7 +81,7 @@ public sealed class SsfPublishAndDeliveryTests : IAsyncDisposable
         });
         string streamId = await none.CreateStreamAsync();
         Assert.Equal(0, await none.Transmitter.PublishAsync(SessionRevoked(), Alice));
-        await none.CallAsync("POST", "/subjects:add", Token, "{\"stream_id\":\"" + streamId + "\",\"subject\":" + Alice.Raw.GetRawText() + "}");
+        await none.CallAsync("POST", "/subjects/add", Token, "{\"stream_id\":\"" + streamId + "\",\"subject\":" + Alice.Raw.GetRawText() + "}");
         Assert.Equal(1, await none.Transmitter.PublishAsync(SessionRevoked(), Alice));
         // a stream that follows a user is told of an event about a session of that user
         Assert.Equal(1, await none.Transmitter.PublishAsync(SessionRevoked(),
