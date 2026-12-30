@@ -248,6 +248,48 @@ public sealed class SsfTransmitter : IAsyncDisposable
     public ISsfOutboxStore Outbox => _outbox;
 
     /// <summary>
+    /// The streams as whoever operates the transmitter sees them: all of them, of every receiver,
+    /// to pause, disable, enable, delete or verify one.
+    /// </summary>
+    public SsfStreamAdministration StreamAdministration => new(this);
+
+    /// <summary>
+    /// All streams of the transmitter, for <see cref="SsfStreamAdministration"/>.
+    /// </summary>
+    internal ValueTask<IReadOnlyList<SsfEventStream>> AllStreamsAsync(CancellationToken cancellationToken)
+    {
+        return _streams.ListAsync(null, cancellationToken);
+    }
+
+    /// <summary>
+    /// A stream of whichever receiver, for <see cref="SsfStreamAdministration"/>.
+    /// </summary>
+    internal ValueTask<SsfEventStream?> FindStreamAsync(string streamId, CancellationToken cancellationToken)
+    {
+        return _streams.FindAsync(streamId, cancellationToken);
+    }
+
+    /// <summary>
+    /// Sends a verification event nobody asked for (SSF 1.0, section 8.1.4.1), for
+    /// <see cref="SsfStreamAdministration"/>.
+    /// </summary>
+    /// <returns>whether one was queued: a disabled stream gets none</returns>
+    internal async Task<bool> SendVerificationAsync(string streamId, CancellationToken cancellationToken)
+    {
+        SsfEventStream stream = await _streams.FindAsync(streamId, cancellationToken).ConfigureAwait(false)
+            ?? throw new SsfTransmitterException(404, "There is no such stream");
+        if (stream.Status == SsfStreamState.Disabled)
+        {
+            return false;
+        }
+        // without a state, which only a receiver that asks has; not counted for the interval a receiver has to keep
+        bool queued = await QueueAsync(stream, await _registrations.FindByNameAsync(stream.Receiver, cancellationToken).ConfigureAwait(false),
+            SsfStreamEvent.Verification(null), StreamSubject(stream), null, null, false, cancellationToken).ConfigureAwait(false);
+        WakeUp();
+        return queued;
+    }
+
+    /// <summary>
     /// The outbox as whoever operates the transmitter sees it: what waits, what was given up, and
     /// what to do about it. An entry that is queued anew is delivered at once.
     /// </summary>
@@ -595,7 +637,9 @@ public sealed class SsfTransmitter : IAsyncDisposable
     /// <summary>
     /// Sets the status of a stream for the application, which pauses and disables streams itself,
     /// and tells the receiver with a stream updated event (SSF 1.0, section 8.1.5), which goes out
-    /// whatever the status is.
+    /// whatever the status is. A stream that has the status already is left as it is and no event
+    /// is sent. See <see cref="StreamAdministration"/> for what else an application does with the
+    /// streams.
     /// </summary>
     /// <exception cref="SsfTransmitterException">404 if there is no such stream</exception>
     public async Task<SsfStreamStatus> SetStreamStatusAsync(string streamId, SsfStreamState state, string? reason, CancellationToken cancellationToken = default)
@@ -612,6 +656,11 @@ public sealed class SsfTransmitter : IAsyncDisposable
         {
             SsfEventStream stream = await _streams.FindAsync(streamId, cancellationToken).ConfigureAwait(false)
                 ?? throw new SsfTransmitterException(404, "There is no such stream");
+            if (tellReceiver && stream.Status == state)
+            {
+                // by the transmitter itself: nothing changes, and there is nothing to tell
+                return stream;
+            }
             long generation = stream.Generation;
             if (stream.Status != state)
             {

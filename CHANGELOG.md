@@ -251,7 +251,9 @@ prereleases follow the Java development line (`0.7.0-alpha.N` alongside `0.7.0-S
   clients and proxies send percent-encoded, and `SubjectManagementEnabled = false` leaves them out
   of a transmitter that delivers the events of all subjects. `transmitter.OutboxAdministration` shows whoever operates the transmitter
   what waits and what was given up, and has a SET tried again or removed;
-  `MapSsfTransmitterOutbox()` maps that over HTTP, and requires authorization. The
+  `MapSsfTransmitterOutbox()` maps that over HTTP, and requires authorization.
+  `transmitter.StreamAdministration` does the same for the streams: all of them, of every
+  receiver, to pause, disable, enable, delete or verify one. The
   `Authorization` header a receiver wants on its pushes is kept by an `ISsfSecretStore`, as in the
   Java library: with the stream in clear text by default, and encrypted with ASP.NET Core Data
   Protection with `AddSsfTransmitterSecretProtection()`.

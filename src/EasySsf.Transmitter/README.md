@@ -313,13 +313,31 @@ A SET is signed when its event is published and goes into the outbox. From there
 
 A paused stream holds its events until it is enabled again; a disabled stream gets none and keeps
 none (SSF 1.0, section 8.1.2). The events about the stream itself, the stream updated event the
-application's `SetStreamStatusAsync` sends (section 8.1.5), go out whatever the status is.
+transmitter sends when the application changes the status (section 8.1.5, see
+[Operating the streams](#operating-the-streams)), go out whatever the status is.
 
 A stream counts how often it was disabled, its **generation**, and a SET is queued with the
 generation of the stream its publisher read. A SET of an earlier generation is of before the stream
 was disabled and is dropped whenever it turns up, at push and at poll: a publisher that read its
 stream before it was disabled cannot deliver into the stream that was enabled again. A poll that
 drops such SETs reads again, five times at most, and builds its answer from the last read only.
+
+### Operating the streams
+
+`transmitter.StreamAdministration` is what the application itself does with the streams, as
+opposed to what a receiver does with its own: it is not behind the endpoints and asks for no
+receiver. Who may call it is for what calls it to decide.
+
+| | |
+|---|---|
+| `GetStreamsAsync()`, `FindStreamAsync(id)` | All streams, of every receiver, and one of them. |
+| `UpdateStatusAsync(id, state, reason)` | Pauses, disables or enables a stream and tells its receiver with a stream updated event (SSF 1.0, section 8.1.5), the one event a paused or disabled stream still gets. A stream that has the status already is left as it is and nothing is sent. The receiver may change the status back (section 8.1.2.2). |
+| `DeleteStreamAsync(id)` | Deletes a stream with what waits for it and what its receiver registered. The receiver is not told: its next request for the stream is answered with 404. |
+| `SendVerificationAsync(id)` | Sends a verification event the receiver did not ask for, to see that the stream delivers (section 8.1.4.1). Without a `state`, and not held against how often the receiver may ask; a disabled stream gets none. |
+
+A stream is shown with what stands for the header of its pushes, which is the header itself unless
+the transmitter has a secret store: `SsfEventStream.ToString()` leaves it out, and so should
+whatever shows streams to people.
 
 ### Publishing in a transaction of the application
 
@@ -529,9 +547,10 @@ Compared with the transmitter of easyssf for Java, this version leaves out:
 - of a registration: the profile of a receiver, and with it the legacy SSE profile, its inactivity
   timeout, a verification event after a stream was created or whatever the status of a stream is,
   and the propagation of a trace;
-- an administration of the streams for whoever operates a transmitter (pause, disable, delete or
-  verify a stream of any receiver), and an authorizer of its own: who may operate the outbox is
-  the authorization of ASP.NET Core here;
+- an authorizer of its own for what whoever operates a transmitter does: who may operate the
+  outbox is the authorization of ASP.NET Core here, and who may operate the streams is for what
+  calls `StreamAdministration` to decide; and streams that are paused, disabled or deleted after a
+  time without activity of their receiver;
 - of the machinery of the outbox: a drainer for each kind of entry with settings of its own, the
   claim of the oldest SET of each stream only, by which a stream is with one node at a time (here
   two nodes may push to one stream at once, each in the order of what it holds), handlers for
