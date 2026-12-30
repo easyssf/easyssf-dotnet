@@ -251,6 +251,33 @@ public sealed class DbSsfSchemaVersionsTests
         }
     }
 
+    /// <summary>
+    /// Tables that are there without a version are taken for those of an earlier release, and the
+    /// ones that are missing are created: in the types of the database, as a schema that is
+    /// created as a whole is.
+    /// </summary>
+    [Theory]
+    [MemberData(nameof(TestDatabase.All), MemberType = typeof(TestDatabase))]
+    public async Task MissingTablesUseTheTypesOfTheDatabaseWhenAdoptingAPartialSchema(string database)
+    {
+        await using TestDatabase partial = await TestDatabase.OpenAsync(database);
+        string? product = await partial.Db.DatabaseProductNameAsync();
+        foreach (string statement in DbSsfSchema.CreateProcessedSetTable(Prefix, product))
+        {
+            await partial.ExecuteAsync(statement);
+        }
+        await DbSsfSchema.MigrateAsync(partial.Db, Prefix);
+        Assert.Null(await DbSsfSchema.MismatchAsync(partial.Db, Prefix));
+        // the stores take the tables, also the two that were made for them
+        await new DbSsfJtiDedupStore(partial.Db, Prefix).PrepareTableAsync(false);
+        DbSsfTokenRevocationStore revocations = new(partial.Db, TimeSpan.FromMinutes(10), Prefix);
+        await revocations.PrepareTableAsync(false);
+        await new DbSsfPollAckStore(partial.Db, Prefix).PrepareTableAsync(false);
+        await revocations.RevokeSessionAsync("https://tx.example", "session-1 ");
+        Assert.True(await revocations.IsRevokedAsync("https://tx.example", "session-1 ", null, null));
+        Assert.False(await revocations.IsRevokedAsync("https://tx.example", "session-1", null, null));
+    }
+
     [Theory]
     [MemberData(nameof(TestDatabase.All), MemberType = typeof(TestDatabase))]
     public async Task TablesOfRelease0dot9dot0AreTakenForTheBaselineAndMigratedFromThere(string database)

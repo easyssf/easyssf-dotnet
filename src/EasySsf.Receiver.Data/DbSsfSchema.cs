@@ -306,10 +306,15 @@ public static partial class DbSsfSchema
             {
                 return false;
             }
-            await PrepareTableAsync(db, ProcessedSetTable(tablePrefix), CreateProcessedSetTable(tablePrefix), ProcessedSetUpgrades(tablePrefix), true,
-                null, cancellation).ConfigureAwait(false);
-            await PrepareTableAsync(db, RevocationTable(tablePrefix), CreateRevocationTable(tablePrefix), true, null, cancellation).ConfigureAwait(false);
-            await PrepareTableAsync(db, PollAckTable(tablePrefix), CreatePollAckTable(tablePrefix), true, null, cancellation).ConfigureAwait(false);
+            // a table that is missing is created in the types of the database, as a schema that
+            // is created as a whole is
+            string? database = await db.DatabaseProductNameAsync(cancellation).ConfigureAwait(false);
+            await PrepareTableAsync(db, ProcessedSetTable(tablePrefix), CreateProcessedSetTable(tablePrefix, database),
+                ProcessedSetUpgrades(tablePrefix), true, null, cancellation).ConfigureAwait(false);
+            await PrepareTableAsync(db, RevocationTable(tablePrefix), CreateRevocationTable(tablePrefix, database), true, null, cancellation)
+                .ConfigureAwait(false);
+            await PrepareTableAsync(db, PollAckTable(tablePrefix), CreatePollAckTable(tablePrefix, database), true, null, cancellation)
+                .ConfigureAwait(false);
             return true;
         }, cancellationToken).ConfigureAwait(false);
     }
