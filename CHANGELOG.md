@@ -412,6 +412,12 @@ prereleases follow the Java development line (`0.7.0-alpha.N` alongside `0.7.0-S
 
 ### Fixed
 
+- `DbSsfTokenRevocationStore` could keep an older time for a subject when several instances
+  learned of revocations of it at the same moment: an instance that found no row and then met the
+  row another one had just inserted took that row for the more recent revocation, whatever its
+  time. Tokens issued between the two times were accepted. Each update says which row it is for
+  now, and a revocation another instance got in the way of is tried again. The store of easyssf
+  for Java has the same statements.
 - A polled SET that a transmitter lists under an empty key was never reported and came again with
   every poll: an acknowledgement refused an empty `jti`, so the report was not made. It is kept
   by the poller itself now, as the report of any other key a database does not keep; Oracle

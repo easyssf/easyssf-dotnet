@@ -625,6 +625,30 @@ public sealed class DbSsfStoresTests
         Assert.Equal(1, await stores.Database.CountAsync("EASYSSF_REVOCATION"));
     }
 
+    /// <summary>
+    /// Several instances that learn of revocations of one subject at the same moment, each with
+    /// another time: the most recent one is what is kept, whoever writes last.
+    /// </summary>
+    [Theory]
+    [MemberData(nameof(TestDatabase.All), MemberType = typeof(TestDatabase))]
+    public async Task MostRecentOfRevocationsThatArriveAtTheSameMomentIsKept(string database)
+    {
+        await using Stores stores = await Stores.CreateAsync(database);
+        DbSsfTokenRevocationStore[] instances = [.. Enumerable.Range(0, 8).Select(_ => stores.RevocationStore())];
+        for (int round = 0; round < 25; round++)
+        {
+            string subject = "subject-" + round;
+            using Barrier together = new(instances.Length);
+            await Task.WhenAll(instances.Select((store, index) => Task.Run(async () =>
+            {
+                together.SignalAndWait(TimeSpan.FromSeconds(10));
+                await store.RevokeSubjectAsync(Issuer, subject, Now.AddSeconds(index));
+            })));
+            Assert.Equal(Now.AddSeconds(instances.Length - 1), await instances[0].GetSubjectRevokedAtAsync(Issuer, subject));
+        }
+        Assert.Equal(25, await stores.Database.CountAsync("EASYSSF_REVOCATION"));
+    }
+
     [Theory]
     [MemberData(nameof(TestDatabase.All), MemberType = typeof(TestDatabase))]
     public async Task RevocationsExpireAndAreRemoved(string database)

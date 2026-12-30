@@ -186,21 +186,32 @@ public sealed class DbSsfTokenRevocationStore : ISsfTokenRevocationStore, IDbSsf
         await PurgeExpiredAsync(cancellationToken).ConfigureAwait(false);
         long revokedAtMillis = revokedAt.ToUnixTimeMilliseconds();
         long expiresAt = (now + _ttl).ToUnixTimeMilliseconds();
-        if (await UpdateAsync(kind, issuer, id, revokedAtMillis, expiresAt, cancellationToken).ConfigureAwait(false))
+        // a row that is there is updated, one that is not is inserted, and whichever of the two
+        // another instance got in the way of is tried again: it inserted the row meanwhile, or
+        // removed one that had expired
+        for (int attempt = 1; ; attempt++)
         {
-            return;
-        }
-        try
-        {
-            await _db.UpdateAsync("INSERT INTO " + Table + " (KIND, ISSUER, ID, REVOKED_AT, EXPIRES_AT) VALUES (?, ?, ?, ?, ?)",
-                [kind, issuer, id, revokedAtMillis, expiresAt], cancellationToken).ConfigureAwait(false);
-        }
-        catch (SsfDbDuplicateKeyException)
-        {
-            // revoked by another instance at the same time
-            await UpdateAsync(kind, issuer, id, revokedAtMillis, expiresAt, cancellationToken).ConfigureAwait(false);
+            if (await UpdateAsync(kind, issuer, id, revokedAtMillis, expiresAt, cancellationToken).ConfigureAwait(false))
+            {
+                return;
+            }
+            try
+            {
+                await _db.UpdateAsync("INSERT INTO " + Table + " (KIND, ISSUER, ID, REVOKED_AT, EXPIRES_AT) VALUES (?, ?, ?, ?, ?)",
+                    [kind, issuer, id, revokedAtMillis, expiresAt], cancellationToken).ConfigureAwait(false);
+                return;
+            }
+            catch (SsfDbDuplicateKeyException) when (attempt < MaxAttempts)
+            {
+                // revoked by another instance at the same time: its row is updated with the next round
+            }
         }
     }
+
+    /// <summary>
+    /// How often a revocation is tried that another instance got in the way of.
+    /// </summary>
+    private const int MaxAttempts = 10;
 
     /// <summary>
     /// How an identifier is written into a column of this database, asked once.
@@ -212,6 +223,14 @@ public sealed class DbSsfTokenRevocationStore : ISsfTokenRevocationStore, IDbSsf
 
     private DbSsfIdentifiers? _identifiers;
 
+    /// <summary>
+    /// Writes a revocation into its row if there is one: the time of the revocation if the row has
+    /// an older one, and only how long it is kept if the row has a more recent one, which an event
+    /// delivered late must not set back. Each statement says which of the two rows it is for, so
+    /// that a row another instance inserts between them is taken for neither by mistake: one with
+    /// an older time would otherwise be kept as if it were the more recent.
+    /// </summary>
+    /// <returns>whether there was a row, which has the revocation now</returns>
     private async ValueTask<bool> UpdateAsync(string kind, string issuer, string id, long revokedAt, long expiresAt, CancellationToken cancellationToken)
     {
         int updated = await _db.UpdateAsync(
@@ -220,8 +239,8 @@ public sealed class DbSsfTokenRevocationStore : ISsfTokenRevocationStore, IDbSsf
         if (updated == 0)
         {
             // an event delivered late must not shorten a more recent revocation
-            updated = await _db.UpdateAsync("UPDATE " + Table + " SET EXPIRES_AT = ? WHERE KIND = ? AND ISSUER = ? AND ID = ?",
-                [expiresAt, kind, issuer, id], cancellationToken).ConfigureAwait(false);
+            updated = await _db.UpdateAsync("UPDATE " + Table + " SET EXPIRES_AT = ? WHERE KIND = ? AND ISSUER = ? AND ID = ? AND REVOKED_AT > ?",
+                [expiresAt, kind, issuer, id, revokedAt], cancellationToken).ConfigureAwait(false);
         }
         return updated > 0;
     }
