@@ -323,11 +323,14 @@ prereleases follow the Java development line (`0.7.0-alpha.N` alongside `0.7.0-S
   and `DbSsfSchema.CreateProcessedSetTable` and its two siblings take the name of the database.
   On SQL Server an identifier is kept with `|` behind it, which the stores add and take off: it is
   what makes two identifiers that differ in trailing spaces two. A character outside of the Basic
-  Multilingual Plane counts as one on Oracle Database as well. **Not run on either database in
-  this port**: `ExternalDatabaseStoresTests` is for a database somebody started
-  (`EASYSSF_EXTERNAL_DATABASE_TESTS=true`, which alone references the two drivers, and
-  `EASYSSF_TEST_SQLSERVER`, `EASYSSF_TEST_ORACLE`), and is part of no build and no CI job, as
-  running the databases takes accepting a license.
+  Multilingual Plane counts as one on Oracle Database as well. Both are tested with all the tests
+  of the stores, on a database somebody started (`EASYSSF_EXTERNAL_DATABASE_TESTS=true`, which
+  alone references the two drivers, and `EASYSSF_TEST_SQLSERVER`, `EASYSSF_TEST_ORACLE`), and by
+  no build and no CI job, as running the databases takes accepting a license. The stores of the
+  transmitter were run on both the same way, which found that a SET published in a
+  `TransactionScope` could keep the delivery from claiming on SQL Server: a connection from the
+  pool still had the SERIALIZABLE of the scope, which the claim is refused under, and the claim
+  says the level it needs now.
 - A database that is compatible with another and that the stores do not know by its provider can
   be taken for that other one. `SsfDbDatabase` in `EasySsf.Core.Data` names the databases the
   stores have tables and statements for (`Sqlite`, `PostgreSql`, `MySql`, `MariaDb`, `Oracle`,

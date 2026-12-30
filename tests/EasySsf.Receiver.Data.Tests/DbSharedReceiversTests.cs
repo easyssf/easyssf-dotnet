@@ -435,8 +435,8 @@ public sealed class DbSharedReceiversTests
         public static async Task<Setup> CreateAsync(string database)
         {
             TestDatabase db = await TestDatabase.OpenAsync(database);
-            await DbSsfSchema.PrepareTableAsync(db.Db, DbSsfSchema.ProcessedSetTable(Prefix), DbSsfSchema.CreateProcessedSetTable(Prefix), true, null);
-            await DbSsfSchema.PrepareTableAsync(db.Db, DbSsfSchema.PollAckTable(Prefix), DbSsfSchema.CreatePollAckTable(Prefix), true, null);
+            await DbSsfSchema.PrepareTableAsync(db.Db, DbSsfSchema.ProcessedSetTable(Prefix), DbSsfSchema.CreateProcessedSetTable(Prefix, await db.Db.DatabaseProductNameAsync()), true, null);
+            await DbSsfSchema.PrepareTableAsync(db.Db, DbSsfSchema.PollAckTable(Prefix), DbSsfSchema.CreatePollAckTable(Prefix, await db.Db.DatabaseProductNameAsync()), true, null);
             return new Setup(db);
         }
 
@@ -447,12 +447,12 @@ public sealed class DbSharedReceiversTests
 
         public async Task<string> StateAsync(string jti)
         {
-            return (await Database.QueryAsync("SELECT STATE FROM EASYSSF_PROCESSED_SET WHERE JTI = ?", reader => reader.GetString(0), jti))[0];
+            return (await Database.QueryAsync("SELECT STATE FROM EASYSSF_PROCESSED_SET WHERE JTI = ?", reader => reader.GetString(0), Database.Stored(jti)))[0];
         }
 
         public async Task<long> StateChangedAtAsync(string jti)
         {
-            return (await Database.QueryAsync("SELECT STATE_CHANGED_AT FROM EASYSSF_PROCESSED_SET WHERE JTI = ?", reader => Convert.ToInt64(reader.GetValue(0)), jti))[0];
+            return (await Database.QueryAsync("SELECT STATE_CHANGED_AT FROM EASYSSF_PROCESSED_SET WHERE JTI = ?", reader => Convert.ToInt64(reader.GetValue(0)), Database.Stored(jti)))[0];
         }
 
         public SsfEventToken Token(string jti)

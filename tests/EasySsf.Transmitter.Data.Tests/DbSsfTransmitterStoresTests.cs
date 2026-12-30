@@ -34,6 +34,12 @@ public sealed class DbSsfTransmitterStoresTests
     private static async Task<TestDatabase> OpenAsync(string kind)
     {
         TestDatabase database = await TestDatabase.OpenAsync(kind);
+        if (kind == TestDatabase.SqlServer)
+        {
+            // a reader of SQL Server waits for a transaction that is open unless the database
+            // keeps versions of its rows, which the stores of a transmitter need there
+            await database.ExecuteAsync("ALTER DATABASE CURRENT SET READ_COMMITTED_SNAPSHOT ON WITH ROLLBACK IMMEDIATE");
+        }
         await DbSsfTransmitterSchema.MigrateAsync(database.Db);
         return database;
     }
@@ -96,8 +102,10 @@ public sealed class DbSsfTransmitterStoresTests
         DbSsfOutboxStore outbox = new(database.Db, Issuer);
         await outbox.AddAsync(Entry("stream-1", "kept"));
         // as it was before version 3
-        await database.ExecuteAsync(database.IsMySqlOrMariaDb ? "DROP INDEX EASYSSF_OUTBOX_SETTLED ON EASYSSF_OUTBOX" : "DROP INDEX EASYSSF_OUTBOX_SETTLED");
-        await database.ExecuteAsync(database.IsMySqlOrMariaDb ? "DROP INDEX EASYSSF_OUTBOX_ISSUER ON EASYSSF_OUTBOX" : "DROP INDEX EASYSSF_OUTBOX_ISSUER");
+        // MySQL, MariaDB and SQL Server name the table of an index that is dropped
+        bool named = database.IsMySqlOrMariaDb || database.Kind == TestDatabase.SqlServer;
+        await database.ExecuteAsync(named ? "DROP INDEX EASYSSF_OUTBOX_SETTLED ON EASYSSF_OUTBOX" : "DROP INDEX EASYSSF_OUTBOX_SETTLED");
+        await database.ExecuteAsync(named ? "DROP INDEX EASYSSF_OUTBOX_ISSUER ON EASYSSF_OUTBOX" : "DROP INDEX EASYSSF_OUTBOX_ISSUER");
         await database.UpdateAsync("DELETE FROM EASYSSF_SCHEMA_VERSION WHERE COMPONENT = ? AND VERSION >= ?", "transmitter", 3);
         Assert.NotNull(await DbSsfTransmitterSchema.MismatchAsync(database.Db));
 

@@ -427,19 +427,22 @@ builder.AddSsfReceiver().AddDatabaseStores(() => new SqliteConnection(connection
   `DataSourceSsfDbOperations` for Oracle needs `ParameterPrefix = ":"`. SQL Server compares text
   without its trailing spaces in every collation, so on it the stores keep an identifier with `|`
   behind it, which they add and take off, and the columns have a binary collation: whoever reads
-  or writes these tables by other means has to do the same. **This port has not run the stores on
-  either database**: the Java library has, with the same tables and statements. The tests for
-  them are part of no build, as running the databases takes accepting a license:
+  or writes these tables by other means has to do the same. The stores are tested on both, Oracle
+  Database 23ai Free and SQL Server 2022, with all the tests the other databases have, but by no
+  build and no CI job: running the databases takes accepting a license, which is for whoever
+  runs them to do.
 
   ```sh
   # with a database somebody started, see the README of easyssf-transmitter-jdbc of easyssf for Java
   EASYSSF_EXTERNAL_DATABASE_TESTS=true \
   EASYSSF_TEST_SQLSERVER='Server=localhost,14330;User Id=sa;Password=...;Encrypt=True;TrustServerCertificate=True' \
   EASYSSF_TEST_ORACLE='User Id=system;Password=...;Data Source=localhost:15210/FREEPDB1' \
-  dotnet test tests/EasySsf.Receiver.Data.Tests --filter "FullyQualifiedName~ExternalDatabaseStoresTests"
+  dotnet test tests/EasySsf.Receiver.Data.Tests
   ```
 
-  Each test creates a database, on Oracle a user, of its own and drops it. Whatever the database,
+  `EASYSSF_EXTERNAL_DATABASE_TESTS=true` builds the tests with the two drivers, which no other
+  build resolves, and the other two variables say where a database is, as a user that may create
+  databases, on Oracle users. Each test creates one of its own and drops it. Whatever the database,
   a store checks how its table compares identifiers when the host starts, and does not start on
   one that takes two for one.
 - **Identifiers are compared exactly**: the issuer and `jti` of a SET, the id of a session and a

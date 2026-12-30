@@ -18,7 +18,9 @@ namespace EasySsf.Receiver.Data.Tests;
 /// An empty database for one test: none of the tables of the stores exist. SQLite is a file in the
 /// temporary directory, PostgreSQL, MySQL and MariaDB a database of its own in a Testcontainers
 /// container shared by the test run. These three cases only exist when
-/// <c>EASYSSF_DATABASE_TESTS</c> is set, so a normal <c>dotnet test</c> needs no Docker.
+/// <c>EASYSSF_DATABASE_TESTS</c> is set, so a normal <c>dotnet test</c> needs no Docker. Microsoft
+/// SQL Server and Oracle Database are two more, on a server somebody started, in a build that has
+/// their drivers (<c>EASYSSF_EXTERNAL_DATABASE_TESTS=true</c>).
 /// </summary>
 public sealed class TestDatabase : IAsyncDisposable
 {
@@ -94,6 +96,15 @@ public sealed class TestDatabase : IAsyncDisposable
                 all.Add(MySql);
                 all.Add(MariaDb);
             }
+            // on a database somebody started, in a build that has their drivers
+            if (HasExternal(SqlServer))
+            {
+                all.Add(SqlServer);
+            }
+            if (HasExternal(Oracle))
+            {
+                all.Add(Oracle);
+            }
             return all;
         }
     }
@@ -146,6 +157,37 @@ public sealed class TestDatabase : IAsyncDisposable
     /// <see cref="DbSsfSchema.ExactIdentifierStatements"/>.
     /// </summary>
     public bool IsMySqlOrMariaDb => Kind is MySql or MariaDb;
+
+    /// <summary>
+    /// Whether a release before the schema had versions had tables for this database: the tests
+    /// about tables of such a release are for the others only.
+    /// </summary>
+    public bool HadTablesBeforeTheSchemaHadVersions => HadTablesBeforeTheSchemaHadVersionsOn(Kind);
+
+    /// <summary>
+    /// The same for a kind of database, before a test opens one.
+    /// </summary>
+    public static bool HadTablesBeforeTheSchemaHadVersionsOn(string kind)
+    {
+        return kind is not (SqlServer or Oracle);
+    }
+
+    /// <summary>
+    /// An identifier as the stores write it into a column of this database: on Microsoft SQL
+    /// Server with what makes trailing spaces count.
+    /// </summary>
+    public string Stored(string identifier)
+    {
+        return (Kind == SqlServer) ? identifier + "|" : identifier;
+    }
+
+    /// <summary>
+    /// The identifier a column of this database keeps.
+    /// </summary>
+    public string Read(string stored)
+    {
+        return (Kind == SqlServer && stored.EndsWith('|')) ? stored[..^1] : stored;
+    }
 
     /// <summary>
     /// The types of a column that keeps 255 characters and takes two different texts for the same:
@@ -236,12 +278,25 @@ public sealed class TestDatabase : IAsyncDisposable
         DataSourceSsfDbOperations db = new(() => new Microsoft.Data.SqlClient.SqlConnection(connectionString));
         return new TestDatabase(SqlServer, db, async () =>
         {
-            Microsoft.Data.SqlClient.SqlConnection.ClearAllPools();
-            await using Microsoft.Data.SqlClient.SqlConnection connection = new(admin);
-            await connection.OpenAsync();
-            await using DbCommand drop = connection.CreateCommand();
-            drop.CommandText = "ALTER DATABASE " + database + " SET SINGLE_USER WITH ROLLBACK IMMEDIATE; DROP DATABASE " + database;
-            await drop.ExecuteNonQueryAsync();
+            for (int attempt = 1; ; attempt++)
+            {
+                try
+                {
+                    Microsoft.Data.SqlClient.SqlConnection.ClearAllPools();
+                    await using Microsoft.Data.SqlClient.SqlConnection connection = new(admin);
+                    await connection.OpenAsync();
+                    await using DbCommand drop = connection.CreateCommand();
+                    drop.CommandText = "ALTER DATABASE " + database + " SET SINGLE_USER WITH ROLLBACK IMMEDIATE; DROP DATABASE " + database;
+                    await drop.ExecuteNonQueryAsync();
+                    return;
+                }
+                catch (DbException) when (attempt < 20)
+                {
+                    // a connection of the test that took part in a transaction is still closing,
+                    // and took the place of the single user
+                    await Task.Delay(250);
+                }
+            }
         });
     }
 
@@ -277,9 +332,41 @@ public sealed class TestDatabase : IAsyncDisposable
             global::Oracle.ManagedDataAccess.Client.OracleConnection.ClearAllPools();
             await using global::Oracle.ManagedDataAccess.Client.OracleConnection connection = new(admin);
             await connection.OpenAsync();
-            await using DbCommand drop = connection.CreateCommand();
-            drop.CommandText = "DROP USER " + user + " CASCADE";
-            await drop.ExecuteNonQueryAsync();
+            for (int attempt = 1; ; attempt++)
+            {
+                try
+                {
+                    if (attempt > 1)
+                    {
+                        // a connection that took part in a transaction of a test may still be open
+                        List<string> sessions = [];
+                        await using (DbCommand find = connection.CreateCommand())
+                        {
+                            find.CommandText = "SELECT SID || ',' || SERIAL# FROM V$SESSION WHERE USERNAME = '" + user + "'";
+                            await using DbDataReader reader = await find.ExecuteReaderAsync();
+                            while (await reader.ReadAsync())
+                            {
+                                sessions.Add(reader.GetString(0));
+                            }
+                        }
+                        foreach (string session in sessions)
+                        {
+                            await using DbCommand kill = connection.CreateCommand();
+                            kill.CommandText = "ALTER SYSTEM KILL SESSION '" + session + "' IMMEDIATE";
+                            await kill.ExecuteNonQueryAsync();
+                        }
+                    }
+                    await using DbCommand drop = connection.CreateCommand();
+                    drop.CommandText = "DROP USER " + user + " CASCADE";
+                    await drop.ExecuteNonQueryAsync();
+                    return;
+                }
+                catch (DbException) when (attempt < 50)
+                {
+                    // ORA-01940: a connection of the test that was returned to its pool is still closing
+                    await Task.Delay(100);
+                }
+            }
         });
     }
 #endif

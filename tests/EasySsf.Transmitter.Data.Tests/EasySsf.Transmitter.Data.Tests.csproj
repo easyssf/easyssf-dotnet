@@ -20,6 +20,17 @@
     <PackageReference Include="xunit.runner.visualstudio" />
   </ItemGroup>
 
+  <!-- Oracle Database and Microsoft SQL Server, which a developer starts: their drivers are dependencies of a build
+       that asks for them alone, EASYSSF_EXTERNAL_DATABASE_TESTS=true, as for the stores of the receiver. -->
+  <PropertyGroup Condition="'$(EASYSSF_EXTERNAL_DATABASE_TESTS)' == 'true'">
+    <DefineConstants>$(DefineConstants);EXTERNAL_DATABASES</DefineConstants>
+  </PropertyGroup>
+
+  <ItemGroup Condition="'$(EASYSSF_EXTERNAL_DATABASE_TESTS)' == 'true'">
+    <PackageReference Include="Microsoft.Data.SqlClient" />
+    <PackageReference Include="Oracle.ManagedDataAccess.Core" />
+  </ItemGroup>
+
   <ItemGroup>
     <Using Include="Xunit" />
   </ItemGroup>

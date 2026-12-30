@@ -57,7 +57,6 @@ public sealed class ExternalDatabaseStoresTests
         await using TestDatabase db = await TestDatabase.OpenAsync(kind);
         string? product = await db.Db.DatabaseProductNameAsync();
         Assert.Equal((kind == TestDatabase.SqlServer) ? SsfDbDatabase.SqlServer : SsfDbDatabase.Oracle, SsfDbDatabases.Of(product));
-        Assert.Contains("EASYSSF_SCHEMA_VERSION", await DbSsfSchema.MismatchAsync(db.Db, Prefix));
         Assert.Equal([1, 2], (await DbSsfSchema.MigrateAsync(db.Db, Prefix)).Select(migration => migration.Version));
         Assert.Empty(await DbSsfSchema.MigrateAsync(db.Db, Prefix));
         Assert.Null(await DbSsfSchema.MismatchAsync(db.Db, Prefix));

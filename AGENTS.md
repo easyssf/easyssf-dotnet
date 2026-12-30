@@ -133,10 +133,15 @@ dotnet format --verify-no-changes               # formatting per .editorconfig
   multi-instance scenarios (two pollers, one database). Microsoft SQL Server ignores trailing
   spaces in every collation: there a store writes an identifier through `DbSsfIdentifiers.Stored`,
   with `|` behind it, and reads one through `Read`; a new statement with an identifier does the
-  same. Oracle Database and SQL Server are tested by `ExternalDatabaseStoresTests` alone, on a
-  database somebody started (`EASYSSF_EXTERNAL_DATABASE_TESTS=true` references the drivers,
-  `EASYSSF_TEST_SQLSERVER` and `EASYSSF_TEST_ORACLE` say where); never start those databases
-  yourself, running them takes accepting a license.
+  same. Oracle Database and SQL Server are two more cases of `TestDatabase.All`, for the stores of
+  both sides, on a database somebody started (`EASYSSF_EXTERNAL_DATABASE_TESTS=true` builds the
+  tests with the drivers, `EASYSSF_TEST_SQLSERVER` and `EASYSSF_TEST_ORACLE` say where); never
+  start those databases without being asked to, running them takes accepting a license. A test
+  that reads a table itself writes an identifier with `TestDatabase.Stored` and reads one with
+  `Read`, creates a table with `Create...Table(prefix, productName)`, and returns early where
+  `HadTablesBeforeTheSchemaHadVersionsOn` says the database had no tables of an earlier release.
+  A change of the SQL or of the schema is run on these two as well when they are at hand, and
+  the report says whether it was.
 - **A transmitter speaks for its own issuer only**, and for the `SubjectIssuers` it is given: a
   handler that acts on users, sessions or tokens checks `SsfEventContext.SubjectIssuers` and ignores
   a subject of another issuer. The signature of a SET proves who sent it, not that the sender is

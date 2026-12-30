@@ -166,6 +166,11 @@ public sealed class DbSsfStoresTests
     [MemberData(nameof(TestDatabase.All), MemberType = typeof(TestDatabase))]
     public async Task MigrationScriptsLeadToTheCurrentSchema(string database)
     {
+        if (!TestDatabase.HadTablesBeforeTheSchemaHadVersionsOn(database))
+        {
+            // no release before the schema had versions had tables for this database
+            return;
+        }
         await using TestDatabase fresh = await TestDatabase.OpenAsync(database);
         foreach (DbSsfMigration migration in DbSsfSchema.Migrations)
         {
@@ -203,6 +208,11 @@ public sealed class DbSsfStoresTests
     [MemberData(nameof(TestDatabase.All), MemberType = typeof(TestDatabase))]
     public async Task MissingColumnsAreAddedWhereTablesMayBeCreatedAndReportedOtherwise(string database)
     {
+        if (!TestDatabase.HadTablesBeforeTheSchemaHadVersionsOn(database))
+        {
+            // no release before the schema had versions had tables for this database
+            return;
+        }
         await using Stores stores = await Stores.CreateAsync(database);
         TestDatabase db = stores.Database;
         await db.ExecuteAsync("DROP TABLE EASYSSF_PROCESSED_SET");
@@ -234,6 +244,11 @@ public sealed class DbSsfStoresTests
     [MemberData(nameof(TestDatabase.All), MemberType = typeof(TestDatabase))]
     public async Task TableOf0dot3dot0IsUpgradedByRenamingTheColumn(string database)
     {
+        if (!TestDatabase.HadTablesBeforeTheSchemaHadVersionsOn(database))
+        {
+            // no release before the schema had versions had tables for this database
+            return;
+        }
         await using Stores stores = await Stores.CreateAsync(database);
         TestDatabase db = stores.Database;
         await db.ExecuteAsync("DROP TABLE EASYSSF_PROCESSED_SET");
@@ -270,7 +285,8 @@ public sealed class DbSsfStoresTests
         InvalidOperationException ex = await Assert.ThrowsAsync<InvalidOperationException>(() => DbSsfSchema.PrepareTableAsync(db,
             DbSsfSchema.RevocationTable("OTHER_"), DbSsfSchema.CreateRevocationTable("OTHER_"), false, null).AsTask());
         Assert.Contains("OTHER_REVOCATION", ex.Message);
-        Assert.Contains("schema.sql", ex.Message);
+        // the schema of this database
+        Assert.Contains(DbSsfSchema.SchemaLocationOf(await db.DatabaseProductNameAsync()), ex.Message);
     }
 
     [Theory]
@@ -279,7 +295,8 @@ public sealed class DbSsfStoresTests
     {
         await using Stores stores = await Stores.CreateAsync(database);
         ISsfDbOperations db = stores.Database.Db;
-        await DbSsfSchema.PrepareTableAsync(db, DbSsfSchema.ProcessedSetTable("APP_SSF_"), DbSsfSchema.CreateProcessedSetTable("APP_SSF_"), true, null);
+        await DbSsfSchema.PrepareTableAsync(db, DbSsfSchema.ProcessedSetTable("APP_SSF_"),
+            DbSsfSchema.CreateProcessedSetTable("APP_SSF_", await db.DatabaseProductNameAsync()), true, null);
         DbSsfJtiDedupStore store = new(db, "APP_SSF_");
         Assert.False(await SeenBeforeAsync(store, Set("jti-1")));
         Assert.Equal(1, await stores.Database.CountAsync("APP_SSF_PROCESSED_SET"));
@@ -331,13 +348,14 @@ public sealed class DbSsfStoresTests
     public async Task IssuerOfAsManyCharactersAsTheColumnKeepsIsNotRefusedForACharacterThatIsTwoInDotNet(string database)
     {
         await using Stores stores = await Stores.CreateAsync(database);
-        // 255 characters as PostgreSQL, MySQL and MariaDB count them, and 256 for string.Length: a
+        // 255 characters as PostgreSQL, MySQL, MariaDB and Oracle Database count them, and 256 for string.Length: a
         // key outside of the Basic Multilingual Plane; as a poll endpoint with a secret in its query
         string issuer = "https://idp.example/\U0001F511?token=s3cret&pad=" + new string('t', 216);
         Assert.Equal(255, issuer.EnumerateRunes().Count());
         Assert.Equal(256, issuer.Length);
         DbSsfPollAckStore acks = stores.AckStore();
-        if (database != TestDatabase.Sqlite)
+        // SQL Server counts as .NET does, and SQLite is taken to
+        if (database is not (TestDatabase.Sqlite or TestDatabase.SqlServer))
         {
             Assert.True((await stores.DedupStore().ClaimAsync(Set(issuer, "jti-1"))).IsNew);
             await acks.RecordAsync(issuer, SsfPendingAck.Ack("jti-1"));
@@ -497,6 +515,11 @@ public sealed class DbSsfStoresTests
     [MemberData(nameof(TestDatabase.All), MemberType = typeof(TestDatabase))]
     public async Task TableOfAnOldReleaseIsRejectedWithTheStatementsToRun(string database)
     {
+        if (!TestDatabase.HadTablesBeforeTheSchemaHadVersionsOn(database))
+        {
+            // no release before the schema had versions had tables for this database
+            return;
+        }
         await using Stores stores = await Stores.CreateAsync(database);
         TestDatabase db = stores.Database;
         await db.ExecuteAsync("DROP TABLE EASYSSF_PROCESSED_SET");
@@ -618,7 +641,7 @@ public sealed class DbSsfStoresTests
         Assert.Null(await store.GetSubjectRevokedAtAsync(Issuer, "alice"));
         Assert.False(await store.IsRevokedAsync(Issuer, "session-1", "alice", Now.AddSeconds(-60)));
         await store.RevokeSessionAsync(Issuer, "session-2");
-        Assert.Equal(["session-2"], await stores.Database.QueryAsync("SELECT ID FROM EASYSSF_REVOCATION", reader => reader.GetString(0)));
+        Assert.Equal(["session-2"], await stores.Database.QueryAsync("SELECT ID FROM EASYSSF_REVOCATION", reader => stores.Database.Read(reader.GetString(0))));
     }
 
     [Theory]
@@ -711,7 +734,7 @@ public sealed class DbSsfStoresTests
         await SeenBeforeAsync(dedupStore, Set("recent"));
         stores.Clock.Advance(TimeSpan.FromHours(12) + TimeSpan.FromSeconds(1));
         Assert.Equal(1, await dedupStore.PurgeExpiredAsync());
-        Assert.Equal(["recent"], await stores.Database.QueryAsync("SELECT JTI FROM EASYSSF_PROCESSED_SET", reader => reader.GetString(0)));
+        Assert.Equal(["recent"], await stores.Database.QueryAsync("SELECT JTI FROM EASYSSF_PROCESSED_SET", reader => stores.Database.Read(reader.GetString(0))));
         Assert.Equal(0, await dedupStore.PurgeExpiredAsync());
 
         // revocations for ten minutes
@@ -721,7 +744,7 @@ public sealed class DbSsfStoresTests
         await revocationStore.RevokeSessionAsync(Issuer, "recent-session");
         stores.Clock.Advance(TimeSpan.FromMinutes(5));
         Assert.Equal(1, await revocationStore.PurgeExpiredAsync());
-        Assert.Equal(["recent-session"], await stores.Database.QueryAsync("SELECT ID FROM EASYSSF_REVOCATION", reader => reader.GetString(0)));
+        Assert.Equal(["recent-session"], await stores.Database.QueryAsync("SELECT ID FROM EASYSSF_REVOCATION", reader => stores.Database.Read(reader.GetString(0))));
         Assert.Equal(0, await revocationStore.PurgeExpiredAsync());
     }
 
@@ -772,13 +795,25 @@ public sealed class DbSsfStoresTests
     {
         await using Stores stores = await Stores.CreateAsync(database);
         TestDatabase db = stores.Database;
+        string? product = await db.Db.DatabaseProductNameAsync();
         (string Name, IReadOnlyList<string> Create, Func<ValueTask> Prepare)[] tables =
         [
-            (DbSsfSchema.ProcessedSetTable(Prefix), DbSsfSchema.CreateProcessedSetTable(Prefix), () => stores.DedupStore().PrepareTableAsync(true)),
-            (DbSsfSchema.RevocationTable(Prefix), DbSsfSchema.CreateRevocationTable(Prefix), () => stores.RevocationStore().PrepareTableAsync(true)),
-            (DbSsfSchema.PollAckTable(Prefix), DbSsfSchema.CreatePollAckTable(Prefix), () => stores.AckStore().PrepareTableAsync(true)),
+            (DbSsfSchema.ProcessedSetTable(Prefix), DbSsfSchema.CreateProcessedSetTable(Prefix, product), () => stores.DedupStore().PrepareTableAsync(true)),
+            (DbSsfSchema.RevocationTable(Prefix), DbSsfSchema.CreateRevocationTable(Prefix, product), () => stores.RevocationStore().PrepareTableAsync(true)),
+            (DbSsfSchema.PollAckTable(Prefix), DbSsfSchema.CreatePollAckTable(Prefix, product), () => stores.AckStore().PrepareTableAsync(true)),
         ];
-        Assert.NotEmpty(db.TypesThatCompareInexactly);
+        // a database that has none in the configuration it comes with has nothing to tell
+        if (database != TestDatabase.Oracle)
+        {
+            Assert.NotEmpty(db.TypesThatCompareInexactly);
+        }
+        string schema = database switch
+        {
+            TestDatabase.MariaDb => "schema-mariadb.sql",
+            TestDatabase.Oracle => "schema-oracle.sql",
+            TestDatabase.SqlServer => "schema-sqlserver.sql",
+            _ => "schema-mysql.sql",
+        };
         foreach (string type in db.TypesThatCompareInexactly)
         {
             foreach ((string name, IReadOnlyList<string> create, Func<ValueTask> prepare) in tables)
@@ -788,14 +823,14 @@ public sealed class DbSsfStoresTests
                 // the table as a database with such a collation creates it
                 foreach (string statement in create)
                 {
-                    await db.ExecuteAsync(System.Text.RegularExpressions.Regex.Replace(statement, @"(ISSUER|JTI|ID) VARCHAR\(255\) NOT NULL",
-                        "$1 " + type + " NOT NULL"));
+                    await db.ExecuteAsync(System.Text.RegularExpressions.Regex.Replace(statement,
+                        @"(ISSUER|JTI|ID) N?VARCHAR2?\([^)]*\)( COLLATE \w+)? NOT NULL", "$1 " + type + " NOT NULL"));
                 }
                 // even with creation enabled, startup must not rebuild an existing table
                 Exception ex = await Assert.ThrowsAnyAsync<Exception>(() => prepare().AsTask());
                 Assert.True(ex is InvalidOperationException or SsfDbException, name + " as " + type + ": " + ex);
                 Assert.Contains(name, ex.Message);
-                Assert.Contains((database == TestDatabase.MariaDb) ? "schema-mariadb.sql" : "schema-mysql.sql", ex.Message);
+                Assert.Contains(schema, ex.Message);
                 // the statements as they are run, not as a list is printed
                 Assert.DoesNotContain("[ALTER", ex.Message);
                 if (db.IsMySqlOrMariaDb && ex is InvalidOperationException)
@@ -1005,7 +1040,7 @@ public sealed class DbSsfStoresTests
         await store.RevokeSessionAsync(Issuer, longSession);
         await store.RevokeSubjectAsync(Issuer, longSession, Now);
         Assert.Equal(["SESSION/ID", "SUBJECT/ID"],
-            (await db.QueryAsync("SELECT KIND FROM EASYSSF_REVOCATION WHERE ID = ?", reader => reader.GetString(0), hash)).Order(StringComparer.Ordinal));
+            (await db.QueryAsync("SELECT KIND FROM EASYSSF_REVOCATION WHERE ID = ?", reader => reader.GetString(0), db.Stored(hash))).Order(StringComparer.Ordinal));
         // the text the row of the long id holds is the id of another session
         Assert.False(await store.IsSessionRevokedAsync(Issuer, hash));
         Assert.Null(await store.GetSubjectRevokedAtAsync(Issuer, hash));
@@ -1025,7 +1060,7 @@ public sealed class DbSsfStoresTests
         Assert.False(await store.IsSessionRevokedAsync(longIssuer, hash));
         Assert.True(await store.IsSessionRevokedAsync(longIssuer, longSession));
         Assert.Equal(["SESSION/ISS", "SESSION/ISS+ID"],
-            (await db.QueryAsync("SELECT KIND FROM EASYSSF_REVOCATION WHERE ISSUER = ?", reader => reader.GetString(0), Sha256OfCharacters(longIssuer)))
+            (await db.QueryAsync("SELECT KIND FROM EASYSSF_REVOCATION WHERE ISSUER = ?", reader => reader.GetString(0), db.Stored(Sha256OfCharacters(longIssuer))))
                 .Order(StringComparer.Ordinal));
     }
 
@@ -1033,6 +1068,11 @@ public sealed class DbSsfStoresTests
     [MemberData(nameof(TestDatabase.All), MemberType = typeof(TestDatabase))]
     public async Task RevocationsOfEarlierReleasesStayInEffectWhateverTheIdLooksLike(string database)
     {
+        if (!TestDatabase.HadTablesBeforeTheSchemaHadVersionsOn(database))
+        {
+            // no release before the schema had versions had tables for this database
+            return;
+        }
         await using Stores stores = await Stores.CreateAsync(database);
         TestDatabase db = stores.Database;
         // 0.9.0 kept every id as it is, under the kinds SESSION and SUBJECT
@@ -1093,13 +1133,13 @@ public sealed class DbSsfStoresTests
         Assert.False(await store.IsSessionRevokedAsync(longIssuer + "x", "session-1"));
         // an id of 255 characters is kept as it is
         await store.RevokeSessionAsync(Issuer, new string('k', 255));
-        Assert.Single(await db.QueryAsync("SELECT ID FROM EASYSSF_REVOCATION WHERE ID = ?", reader => reader.GetString(0), new string('k', 255)));
+        Assert.Single(await db.QueryAsync("SELECT ID FROM EASYSSF_REVOCATION WHERE ID = ?", reader => reader.GetString(0), db.Stored(new string('k', 255))));
         // text that is not Unicode, as the sid of an access token may be: revoked, and told apart
         await store.RevokeSessionAsync(Issuer, "\uD800");
         Assert.True(await store.IsSessionRevokedAsync(Issuer, "\uD800"));
         Assert.False(await store.IsSessionRevokedAsync(Issuer, "\uD801"));
         Assert.False(await store.IsSessionRevokedAsync(Issuer, "\uFFFD"));
-        Assert.Single(await db.QueryAsync("SELECT KIND FROM EASYSSF_REVOCATION WHERE ID = ?", reader => reader.GetString(0), Sha256OfCharacters("\uD800")));
+        Assert.Single(await db.QueryAsync("SELECT KIND FROM EASYSSF_REVOCATION WHERE ID = ?", reader => reader.GetString(0), db.Stored(Sha256OfCharacters("\uD800"))));
     }
 
     /// <summary>
@@ -1160,9 +1200,9 @@ public sealed class DbSsfStoresTests
         public static async Task<Stores> CreateAsync(string database)
         {
             TestDatabase db = await TestDatabase.OpenAsync(database);
-            await DbSsfSchema.PrepareTableAsync(db.Db, DbSsfSchema.ProcessedSetTable(Prefix), DbSsfSchema.CreateProcessedSetTable(Prefix), true, null);
-            await DbSsfSchema.PrepareTableAsync(db.Db, DbSsfSchema.RevocationTable(Prefix), DbSsfSchema.CreateRevocationTable(Prefix), true, null);
-            await DbSsfSchema.PrepareTableAsync(db.Db, DbSsfSchema.PollAckTable(Prefix), DbSsfSchema.CreatePollAckTable(Prefix), true, null);
+            await DbSsfSchema.PrepareTableAsync(db.Db, DbSsfSchema.ProcessedSetTable(Prefix), DbSsfSchema.CreateProcessedSetTable(Prefix, await db.Db.DatabaseProductNameAsync()), true, null);
+            await DbSsfSchema.PrepareTableAsync(db.Db, DbSsfSchema.RevocationTable(Prefix), DbSsfSchema.CreateRevocationTable(Prefix, await db.Db.DatabaseProductNameAsync()), true, null);
+            await DbSsfSchema.PrepareTableAsync(db.Db, DbSsfSchema.PollAckTable(Prefix), DbSsfSchema.CreatePollAckTable(Prefix, await db.Db.DatabaseProductNameAsync()), true, null);
             return new Stores(db);
         }
 
@@ -1195,7 +1235,7 @@ public sealed class DbSsfStoresTests
 
         public async Task<string> StateAsync(string jti)
         {
-            return (await Database.QueryAsync("SELECT STATE FROM EASYSSF_PROCESSED_SET WHERE JTI = ?", reader => reader.GetString(0), jti))[0];
+            return (await Database.QueryAsync("SELECT STATE FROM EASYSSF_PROCESSED_SET WHERE JTI = ?", reader => reader.GetString(0), Database.Stored(jti)))[0];
         }
 
         public ValueTask DisposeAsync()

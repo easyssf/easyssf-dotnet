@@ -214,9 +214,10 @@ public sealed class DbSsfSchemaVersionsTests
     [MemberData(nameof(TestDatabase.All), MemberType = typeof(TestDatabase))]
     public async Task TablesAreCreatedInTheSchemaAPrefixNames(string database)
     {
-        if (database == TestDatabase.Sqlite)
+        if (database is TestDatabase.Sqlite or TestDatabase.Oracle)
         {
-            // a schema of SQLite is another database file that is attached per connection
+            // a schema of SQLite is another database file that is attached per connection, and
+            // one of Oracle Database is a user
             return;
         }
         await using TestDatabase fresh = await TestDatabase.OpenAsync(database);
@@ -282,6 +283,11 @@ public sealed class DbSsfSchemaVersionsTests
     [MemberData(nameof(TestDatabase.All), MemberType = typeof(TestDatabase))]
     public async Task TablesOfRelease0dot9dot0AreTakenForTheBaselineAndMigratedFromThere(string database)
     {
+        if (!TestDatabase.HadTablesBeforeTheSchemaHadVersionsOn(database))
+        {
+            // no release before the schema had versions had tables for this database
+            return;
+        }
         await using TestDatabase old = await TestDatabase.OpenAsync(database);
         // as 0.9.0 created them: nothing said about how identifiers are compared, so that MySQL and
         // MariaDB take two that differ in case for one, which version 2 changes
@@ -304,6 +310,11 @@ public sealed class DbSsfSchemaVersionsTests
     [MemberData(nameof(TestDatabase.All), MemberType = typeof(TestDatabase))]
     public async Task TablesOfTheFirstReleaseAreBroughtToTheBaselineFirst(string database)
     {
+        if (!TestDatabase.HadTablesBeforeTheSchemaHadVersionsOn(database))
+        {
+            // no release before the schema had versions had tables for this database
+            return;
+        }
         await using TestDatabase first = await TestDatabase.OpenAsync(database);
         // 0.1.0: no state of a SET, and no table of acknowledgements
         foreach (string statement in DbSsfSchema.Statements(DbSsfSchema.Migrations[0].Sql))

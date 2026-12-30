@@ -607,8 +607,20 @@ are compared exactly under every collation. Tested on SQLite, PostgreSQL, MySQL 
   statement it refuses. And the claim of due SETs that passes over the rows another node is
   taking (`FOR UPDATE SKIP LOCKED`), which PostgreSQL has; the others claim in two steps, a query
   and an update for each row, which is as safe and slower. Without statements a store asks the
-  database what it is and takes the dialect for it. `SsfDbDialect.SqlServer` is there as the Java
-  library has it; the stores were not run on SQL Server or Oracle.
+  database what it is and takes the dialect for it. `SsfDbDialect.SqlServer` claims with the hints of a
+  queue (`UPDLOCK, READPAST`), and says the isolation level it needs: a connection from the pool
+  may still have the SERIALIZABLE of a `TransactionScope` of the application, which `READPAST` is
+  refused under. Oracle Database claims in two steps.
+- **SQL Server and Oracle Database.** The stores are tested on SQL Server 2022 and Oracle
+  Database 23ai Free, by hand, see the [README of the repository](../../README.md): running the
+  databases takes accepting a license. On SQL Server the database needs
+  `READ_COMMITTED_SNAPSHOT ON`, which Azure SQL has: without it a reader waits for every
+  transaction that is open, and looking at the outbox waits for an application that published in
+  one. A `DataSourceSsfDbOperations` for Oracle needs `ParameterPrefix = ":"`.
+- **A look through the outbox waits for a transaction that queued a SET** and is still open, on
+  MySQL, MariaDB and SQL Server: its statements meet the row the transaction holds. It goes on
+  when the transaction ends, and fails if that takes longer than the database or the command
+  waits, to be tried again with the next look. Keep the transactions short that publish.
 - **A large outbox.** Every index of the outbox begins with the kind of its entries, pushed or
   polled, so the statements a look through the outbox runs name the kind, each kind by itself
   where a list of them has a database read the whole table. `OutboxQueryPlanTests` loads an outbox
@@ -703,8 +715,7 @@ Compared with the transmitter of easyssf for Java, this version leaves out:
 - rotation of the signing key beyond `SsfSetSigner.Retiring`, and an interface for a tracer of
   its own (`SsfTransmitterObservations` there): the activities of .NET are what a tracer listens
   to here;
-- Oracle Database and SQL Server: the scripts and the dialect are there, the stores were not run
-  on either.
+- the stores on Oracle Database and SQL Server as part of a build: they are run by hand.
 
 It has not been run against the transmitter plans of the OpenID conformance suite: the conformance
 harness of this repository has the receiver plans only.
