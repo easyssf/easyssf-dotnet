@@ -90,7 +90,7 @@ public sealed class IntrospectionSsfReceiverAuthenticator : AccessTokenSsfReceiv
         if (!MayBeCalled(introspectionEndpoint, options.InsecureUrlPatterns))
         {
             // the value is not named: an endpoint may carry credentials in its URL
-            throw new ArgumentException("The introspection endpoint of the authorization server " + issuer + " must use https", nameof(introspectionEndpoint));
+            throw new ArgumentException("The introspection endpoint of the authorization server " + SsfUris.ForMessage(issuer) + " must use https", nameof(introspectionEndpoint));
         }
         if (options.CacheDuration < TimeSpan.Zero)
         {

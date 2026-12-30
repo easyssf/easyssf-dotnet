@@ -28,6 +28,17 @@ namespace EasySsf.Transmitter.Http;
 public sealed record SsfEndpointRequest(string Method, Uri Url, string? AuthorizationHeader, ReadOnlyMemory<byte>? Body, string? DpopProof = null,
         System.Security.Cryptography.X509Certificates.X509Certificate2? ClientCertificate = null, IReadOnlyDictionary<string, string>? Headers = null)
 {
+    /// <summary>
+    /// The method, the URL without its query, where a receiver may have put a token (RFC 6750,
+    /// section 2.3), and what else there is by its name: never the credentials, nor the body.
+    /// </summary>
+    public override string ToString()
+    {
+        return "SsfEndpointRequest[method=" + Method + ", url=" + SsfUris.ForMessage(Url) + ", authorization=" + (AuthorizationHeader is not null)
+            + ", dpopProof=" + (DpopProof is not null) + ", clientCertificate=" + (ClientCertificate is not null) + ", body=" + (Body is not null)
+            + ", headers=[" + string.Join(", ", Headers?.Keys ?? []) + "]]";
+    }
+
     internal string? Header(string name)
     {
         if (Headers is null)

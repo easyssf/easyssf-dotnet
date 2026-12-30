@@ -423,6 +423,12 @@ prereleases follow the Java development line (`0.7.0-alpha.N` alongside `0.7.0-S
 
 ### Fixed
 
+- Experimental transmitter: `SsfEndpointRequest` and `SsfAuthenticationRequest` are records, and
+  the text of a record has all its members: the `Authorization` header, the DPoP proof and the
+  body of a request were printed by whatever logged one. Their text has the method, the URL
+  without its query, where a receiver may have put a token (RFC 6750, section 2.3), and which
+  credentials there are. An issuer of an authorization server, a location of its metadata and a
+  URL pattern that are refused are named without query, fragment and user information.
 - Experimental transmitter: a node whose push took longer than its claim on the SET held could
   overwrite what the node that took the SET after it had made of it, and turn a SET that was
   delivered into one that waits and is pushed again. An entry `DueAsync` of the database outbox

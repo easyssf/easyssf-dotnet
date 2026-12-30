@@ -1,6 +1,8 @@
 using System.Security.Cryptography;
 using System.Text;
 
+using EasySsf.Core.Support;
+
 namespace EasySsf.Transmitter.Auth;
 
 /// <summary>
@@ -38,7 +40,18 @@ public sealed record SsfReceiverIdentity(string Name, SsfReceiverAccess Access, 
 /// <param name="DpopProof">the <c>DPoP</c> header (RFC 9449), may be <see langword="null"/></param>
 /// <param name="ClientCertificate">the certificate the client presented in the TLS handshake (RFC 8705), may be <see langword="null"/></param>
 public sealed record SsfAuthenticationRequest(string Method, Uri Url, string? Authorization, string? DpopProof = null,
-        System.Security.Cryptography.X509Certificates.X509Certificate2? ClientCertificate = null);
+        System.Security.Cryptography.X509Certificates.X509Certificate2? ClientCertificate = null)
+{
+    /// <summary>
+    /// The method, the URL without its query, where a receiver may have put a token (RFC 6750,
+    /// section 2.3), and which credentials there are: never the credentials.
+    /// </summary>
+    public override string ToString()
+    {
+        return "SsfAuthenticationRequest[method=" + Method + ", url=" + SsfUris.ForMessage(Url) + ", authorization=" + (Authorization is not null)
+            + ", dpopProof=" + (DpopProof is not null) + ", clientCertificate=" + (ClientCertificate is not null) + "]";
+    }
+}
 
 /// <summary>
 /// Credentials that are known and do not allow anything at this transmitter: a token without one

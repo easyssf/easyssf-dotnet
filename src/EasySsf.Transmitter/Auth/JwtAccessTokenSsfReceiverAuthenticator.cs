@@ -122,22 +122,22 @@ public sealed class JwtAccessTokenSsfReceiverAuthenticator : AccessTokenSsfRecei
         string scheme = (colon > 0) ? issuer[..colon] : "";
         if (colon <= 0 || issuer.Any(char.IsWhiteSpace))
         {
-            throw new ArgumentException("The issuer " + issuer + " is no URL", nameof(issuer));
+            throw new ArgumentException("The issuer " + SsfUris.ForMessage(issuer) + " is no URL", nameof(issuer));
         }
         if (!scheme.Equals("https", StringComparison.OrdinalIgnoreCase) && !scheme.Equals("http", StringComparison.OrdinalIgnoreCase))
         {
-            throw new ArgumentException("The issuer " + issuer + " is no https URL", nameof(issuer));
+            throw new ArgumentException("The issuer " + SsfUris.ForMessage(issuer) + " is no https URL", nameof(issuer));
         }
         // not left to Uri, which takes https:/host/path for https://host/path
         if (!issuer.AsSpan(colon + 1).StartsWith("//") || !Uri.TryCreate(issuer, UriKind.Absolute, out Uri? uri) || string.IsNullOrEmpty(uri.Host)
                 || !string.IsNullOrEmpty(uri.UserInfo))
         {
-            throw new ArgumentException("The issuer " + issuer + " is no URL of an authorization server: it needs a host, as in https://host/path",
+            throw new ArgumentException("The issuer " + SsfUris.ForMessage(issuer) + " is no URL of an authorization server: it needs a host, as in https://host/path",
                 nameof(issuer));
         }
         if (issuer.Contains('?') || issuer.Contains('#'))
         {
-            throw new ArgumentException("The issuer " + issuer + " is no URL of an authorization server: it may have no query and no fragment",
+            throw new ArgumentException("The issuer " + SsfUris.ForMessage(issuer) + " is no URL of an authorization server: it may have no query and no fragment",
                 nameof(issuer));
         }
         return uri;
@@ -172,7 +172,7 @@ public sealed class JwtAccessTokenSsfReceiverAuthenticator : AccessTokenSsfRecei
             if (!MayBeCalled(location, insecureUrlPatterns))
             {
                 // the issuer is a URL of an authorization server; it is its metadata that may not be called
-                throw new ArgumentException("The metadata of the authorization server " + issuer + " may not be read without TLS: " + location,
+                throw new ArgumentException("The metadata of the authorization server " + SsfUris.ForMessage(issuer) + " may not be read without TLS: " + SsfUris.ForMessage(location),
                     nameof(issuer));
             }
         }
@@ -182,7 +182,7 @@ public sealed class JwtAccessTokenSsfReceiverAuthenticator : AccessTokenSsfRecei
     private Uri Allowed(Uri url, string what)
     {
         return MayBeCalled(url, _options.InsecureUrlPatterns) ? url
-            : throw new ArgumentException(what + " of the authorization server " + _issuer + " must use https: " + url);
+            : throw new ArgumentException(what + " of the authorization server " + SsfUris.ForMessage(_issuer) + " must use https: " + SsfUris.ForMessage(url));
     }
 
     /// <inheritdoc/>

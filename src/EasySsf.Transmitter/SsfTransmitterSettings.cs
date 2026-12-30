@@ -366,14 +366,14 @@ public static class SsfUrlPatterns
                     || uri.Fragment.Length > 0 || !RawPath(url).StartsWith('/'))
             {
                 throw new ArgumentException(
-                    "A URL pattern is a URL with scheme, host and path, with * at its end at most, or a scheme followed by ://*: " + pattern,
+                    "A URL pattern is a URL with scheme, host and path, with * at its end at most, or a scheme followed by ://*: " + SsfUris.ForMessage(pattern),
                     nameof(patterns));
             }
             // what a prefix is compared with is the path of a URL, which has no query: a prefix
             // with one would fit no URL
             if (pattern.EndsWith('*') && url.Contains('?'))
             {
-                throw new ArgumentException("A URL pattern that ends with * has no query, as it is the path a URL has to begin with: " + pattern,
+                throw new ArgumentException("A URL pattern that ends with * has no query, as it is the path a URL has to begin with: " + SsfUris.ForMessage(pattern),
                     nameof(patterns));
             }
             // a pattern that ends with a dot before its star still stands for names such as .well-known
