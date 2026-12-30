@@ -115,6 +115,11 @@ public sealed class SsfSubjectMatchingTests
                 Assert.Equal("not_found", answer!.Value.GetProperty("error").GetString());
             }
         }
+        // and whatever is sent: a body that is too large is not looked at either, as for any other
+        // path that is no endpoint, where an endpoint that is there says that it is too large
+        string tooLarge = new('x', Http.SsfTransmitterEndpoints.MaxRequestSize + 1);
+        Assert.Equal(404, (await fixture.CallAsync("POST", "/subjects/add", null, tooLarge)).Status);
+        Assert.Equal(413, (await fixture.CallAsync("POST", "/streams", null, tooLarge)).Status);
         // and the metadata names neither, which the specification allows (SSF 1.0, section 7.1)
         JsonElement metadata = (await fixture.CallAsync("GET", "https://tx.example/.well-known/ssf-configuration/tenants/acme", null)).Body!.Value;
         Assert.False(metadata.TryGetProperty("add_subject_endpoint", out _));

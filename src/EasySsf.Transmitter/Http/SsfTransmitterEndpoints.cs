@@ -103,12 +103,20 @@ public sealed class SsfTransmitterEndpoints
         {
             return SsfEndpointResponse.Empty(404);
         }
+        string method = request.Method.ToUpperInvariant();
+        string path = request.Url.AbsolutePath;
+        if (!_transmitter.Settings.SubjectManagementEnabled && path != WellKnown + _path
+                && path[_path.Length..] is SsfTransmitter.AddSubjectPath or SsfTransmitter.RemoveSubjectPath)
+        {
+            // not there, as the metadata says, whoever asks and whatever is sent: before the
+            // request is looked at, as for any other path that is no endpoint
+            return new SsfEndpointResponse(404, new Dictionary<string, string>(),
+                new JsonObject { ["error"] = "not_found", ["error_description"] = "There is no such endpoint" }.ToJsonString());
+        }
         if (request.Body is { Length: > MaxRequestSize })
         {
             return SsfEndpointResponse.Empty(413);
         }
-        string method = request.Method.ToUpperInvariant();
-        string path = request.Url.AbsolutePath;
         if (path == WellKnown + _path)
         {
             return (method == "GET") ? Json(200, JsonObject.Create(_transmitter.Metadata.Claims)!) : NotAllowed("GET");
@@ -117,12 +125,6 @@ public sealed class SsfTransmitterEndpoints
         if (endpoint == "/jwks")
         {
             return (method == "GET") ? Json(200, _transmitter.JwkSet) : NotAllowed("GET");
-        }
-        if (!_transmitter.Settings.SubjectManagementEnabled && endpoint is SsfTransmitter.AddSubjectPath or SsfTransmitter.RemoveSubjectPath)
-        {
-            // not there, as the metadata says, whoever asks
-            return new SsfEndpointResponse(404, new Dictionary<string, string>(),
-                new JsonObject { ["error"] = "not_found", ["error_description"] = "There is no such endpoint" }.ToJsonString());
         }
         SsfReceiverIdentity? receiver;
         try
