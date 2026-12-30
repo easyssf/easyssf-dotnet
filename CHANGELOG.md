@@ -219,7 +219,11 @@ prereleases follow the Java development line (`0.7.0-alpha.N` alongside `0.7.0-S
   application, and due SETs are claimed with `SKIP LOCKED`. Which stream follows or leaves out
   which subject is kept by an `ISsfStreamSubjectStore` that is asked from the subject of an event,
   one look-up however many streams there are (`DbSsfStreamSubjectStore` by the hash of the
-  subject), and an `ISsfSubjectMatcher` says what else stands for a subject. The
+  subject), and an `ISsfSubjectMatcher` says what else stands for a subject. What a receiver may
+  have is an `SsfReceiverRegistration`, in memory or in `EASYSSF_RECEIVER`
+  (`DbSsfReceiverRegistrationStore`): its audience, the events and delivery methods it may ask
+  for, where it may be pushed to, the most it may do, how often it may ask for a verification and
+  the status its stream starts in; `Receivers:<name>` in the configuration registers one. The
   `Authorization` header a receiver wants on its pushes is kept by an `ISsfSecretStore`, as in the
   Java library: with the stream in clear text by default, and encrypted with ASP.NET Core Data
   Protection with `AddSsfTransmitterSecretProtection()`.

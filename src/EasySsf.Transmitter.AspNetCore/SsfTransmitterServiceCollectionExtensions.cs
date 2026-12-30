@@ -4,6 +4,7 @@ using EasySsf.Transmitter.Auth;
 using EasySsf.Transmitter.Delivery;
 using EasySsf.Transmitter.Http;
 using EasySsf.Transmitter.Outbox;
+using EasySsf.Transmitter.Registration;
 using EasySsf.Transmitter.Set;
 using EasySsf.Transmitter.Stream;
 
@@ -75,6 +76,7 @@ public static class SsfTransmitterServiceCollectionExtensions
         services.AddHttpClient(OAuth2HttpClientName);
         services.TryAddSingleton<ISsfStreamStore, InMemorySsfStreamStore>();
         services.TryAddSingleton<ISsfStreamSubjectStore, InMemorySsfStreamSubjectStore>();
+        services.TryAddSingleton<ISsfReceiverRegistrationStore, InMemorySsfReceiverRegistrationStore>();
         services.TryAddSingleton<ISsfOutboxStore, InMemorySsfOutboxStore>();
         services.TryAddSingleton<ISsfSetSigner>(provider =>
         {
@@ -98,6 +100,7 @@ public static class SsfTransmitterServiceCollectionExtensions
             {
                 StreamStore = provider.GetRequiredService<ISsfStreamStore>(),
                 SubjectStore = provider.GetRequiredService<ISsfStreamSubjectStore>(),
+                Registrations = provider.GetRequiredService<ISsfReceiverRegistrationStore>(),
                 SubjectMatcher = SsfSubjectMatchers.AnyOf([.. provider.GetServices<ISsfSubjectMatcher>(), SsfSubjectMatchers.Exact]),
                 OutboxStore = provider.GetRequiredService<ISsfOutboxStore>(),
                 Pusher = provider.GetRequiredService<ISsfSetPusher>(),
@@ -146,6 +149,7 @@ public static class SsfTransmitterServiceCollectionExtensions
                     {
                         Receivers = clients,
                         UnknownClientsAreReceivers = oauth2.UnknownClientsAreReceivers,
+                        Registrations = provider.GetRequiredService<ISsfReceiverRegistrationStore>(),
                         ClientCredentialsOnly = oauth2.ClientCredentialsOnly,
                         DpopProofVerifier = dpop,
                         TimeProvider = timeProvider,
@@ -159,6 +163,7 @@ public static class SsfTransmitterServiceCollectionExtensions
                 {
                     Receivers = clients,
                     UnknownClientsAreReceivers = oauth2.UnknownClientsAreReceivers,
+                    Registrations = provider.GetRequiredService<ISsfReceiverRegistrationStore>(),
                     ClientCredentialsOnly = oauth2.ClientCredentialsOnly,
                     DpopProofVerifier = dpop,
                     TimeProvider = timeProvider,
@@ -311,19 +316,33 @@ internal sealed class SsfTransmitterHostedService(IServiceProvider services, IOp
 {
     private SsfTransmitter? _transmitter;
 
-    public Task StartAsync(CancellationToken cancellationToken)
+    public async Task StartAsync(CancellationToken cancellationToken)
     {
         if (!options.Value.Enabled)
         {
             logger.LogInformation("The SSF transmitter is disabled ({Section}:Enabled=false)", SsfTransmitterOptions.ConfigurationSection);
-            return Task.CompletedTask;
+            return;
         }
-        _transmitter = services.GetRequiredService<SsfTransmitter>();
+        SsfTransmitter transmitter = services.GetRequiredService<SsfTransmitter>();
         // made now, so that what cannot be made of the options stops the start
         services.GetRequiredService<SsfTransmitterEndpoints>();
+        // the receivers of the configuration are registered with what it says of them, before
+        // the first of them calls; what was registered while the application ran stays
+        foreach ((string name, SsfTransmitterReceiverOptions receiver) in options.Value.Receivers)
+        {
+            try
+            {
+                await transmitter.Registrations.SaveAsync(receiver.ToRegistration(name), cancellationToken).ConfigureAwait(false);
+            }
+            catch (ArgumentException ex)
+            {
+                throw new OptionsValidationException(nameof(SsfTransmitterOptions), typeof(SsfTransmitterOptions),
+                    [SsfTransmitterOptions.ConfigurationSection + ":Receivers:" + name + ": " + ex.Message]);
+            }
+        }
+        _transmitter = transmitter;
         _transmitter.Start();
         logger.LogInformation("SSF transmitter {Issuer} started (experimental, a proof of concept)", _transmitter.Settings.Issuer);
-        return Task.CompletedTask;
     }
 
     public async Task StopAsync(CancellationToken cancellationToken)

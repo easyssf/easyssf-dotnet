@@ -5,6 +5,7 @@ using EasySsf.Transmitter;
 using EasySsf.Transmitter.AspNetCore;
 using EasySsf.Transmitter.Data;
 using EasySsf.Transmitter.Outbox;
+using EasySsf.Transmitter.Registration;
 using EasySsf.Transmitter.Stream;
 
 using Microsoft.AspNetCore.DataProtection;
@@ -35,6 +36,7 @@ public static class TransmitterApplication
         DataSourceSsfDbOperations db = new(() => new SqliteConnection(connectionString));
         builder.Services.AddSingleton<ISsfStreamStore>(provider => new DbSsfStreamStore(db, Issuer(provider)));
         builder.Services.AddSingleton<ISsfStreamSubjectStore>(provider => new DbSsfStreamSubjectStore(db, Issuer(provider)));
+        builder.Services.AddSingleton<ISsfReceiverRegistrationStore>(provider => new DbSsfReceiverRegistrationStore(db, Issuer(provider)));
         builder.Services.AddSingleton<ISsfOutboxStore>(provider => new DbSsfOutboxStore(db, Issuer(provider)));
         builder.Services.AddSingleton<ISsfTransmitterLock>(new DbSsfTransmitterLock(db));
 

@@ -3,6 +3,7 @@ using System.Text.Json.Nodes;
 
 using EasySsf.Testing;
 using EasySsf.Transmitter.Auth;
+using EasySsf.Transmitter.Registration;
 
 namespace EasySsf.Transmitter.Tests;
 
@@ -99,6 +100,33 @@ public sealed class JwtAccessTokenSsfReceiverAuthenticatorTests : IDisposable
         Assert.Null(await _authenticator.AuthenticateAsync("Bearer not-a-jwt"));
         Assert.Null(await _authenticator.AuthenticateAsync("Basic dXNlcjpwYXNz"));
         Assert.Null(await _authenticator.AuthenticateAsync((string?)null));
+    }
+
+    /// <summary>
+    /// A receiver that is registered while the application runs is known by the client of its
+    /// registration, and no longer once the registration is gone.
+    /// </summary>
+    [Fact]
+    public async Task ClientIsTheReceiverItIsRegisteredAs()
+    {
+        InMemorySsfReceiverRegistrationStore registrations = new();
+        using JwtAccessTokenSsfReceiverAuthenticator authenticator = new(Issuer, Audience, _http, new SsfJwtAccessTokenOptions
+        {
+            Receivers = new Dictionary<string, string> { ["client-1"] = "receiver" },
+            Registrations = registrations,
+        });
+        JsonObject registered = Claims();
+        registered["client_id"] = "client-2";
+        registered["sub"] = "client-2";
+        await Assert.ThrowsAsync<SsfAccessDeniedException>(() => authenticator.AuthenticateAsync(Token(registered)).AsTask());
+        await registrations.SaveAsync(new SsfReceiverRegistration("tenant-b") { ClientId = "client-2" });
+        SsfReceiverIdentity? identity = await authenticator.AuthenticateAsync(Token(registered));
+        Assert.Equal("tenant-b", identity?.Name);
+        Assert.Equal("client-2", identity?.ClientId);
+        // what the configuration names stays what it is
+        Assert.Equal("receiver", (await authenticator.AuthenticateAsync(Token(Claims())))?.Name);
+        await registrations.DeleteAsync("tenant-b");
+        await Assert.ThrowsAsync<SsfAccessDeniedException>(() => authenticator.AuthenticateAsync(Token(registered)).AsTask());
     }
 
     [Fact]

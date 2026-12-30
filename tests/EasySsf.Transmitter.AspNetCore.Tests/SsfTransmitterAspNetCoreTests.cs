@@ -14,6 +14,8 @@ using EasySsf.Receiver.Set;
 using EasySsf.Receiver.Stream;
 using EasySsf.Receiver.Transmitter;
 using EasySsf.Transmitter.AspNetCore;
+using EasySsf.Transmitter.Auth;
+using EasySsf.Transmitter.Registration;
 using EasySsf.Transmitter.Stream;
 
 using Microsoft.AspNetCore.Builder;
@@ -194,6 +196,52 @@ public sealed class SsfTransmitterAspNetCoreTests : IAsyncDisposable
         JsonElement jwk = (await CallAsync(HttpMethod.Get, issuer + "/jwks", null)).Body!.Value.GetProperty("keys")[0];
         Assert.Equal("configured-key", jwk.GetProperty("kid").GetString());
         Assert.Equal(System.Buffers.Text.Base64Url.EncodeToString(rsa.ExportParameters(false).Modulus), jwk.GetProperty("n").GetString());
+    }
+
+    // ---- what the configuration says of a receiver
+
+    [Fact]
+    public async Task ReceiverGetsWhatTheConfigurationRegistersItWith()
+    {
+        (WebApplication app, string issuer) = await StartAsync(
+            ("EasySsf:Transmitter:EventsSupported:1", "CaepCredentialChange"),
+            ("EasySsf:Transmitter:Receivers:receiver:Description", "the first"),
+            ("EasySsf:Transmitter:Receivers:receiver:Audience:0", "https://receiver.example"),
+            ("EasySsf:Transmitter:Receivers:receiver:Events:0", "CaepCredentialChange"),
+            ("EasySsf:Transmitter:Receivers:receiver:DeliveryMethods:0", "Poll"),
+            ("EasySsf:Transmitter:Receivers:receiver:MinVerificationInterval", "00:00:05"),
+            ("EasySsf:Transmitter:Receivers:receiver:DefaultStreamStatus", "Paused"));
+        ISsfReceiverRegistrationStore registrations = app.Services.GetRequiredService<SsfTransmitter>().Registrations;
+        Assert.Equal(["auditor", "receiver"], (await registrations.ListAsync()).Select(registration => registration.Name));
+        Assert.Equal("the first", (await registrations.FindByNameAsync("receiver"))!.Description);
+        // the access of a receiver is the most it may do
+        Assert.Equal(SsfReceiverAccess.Read, (await registrations.FindByNameAsync("auditor"))!.Access);
+
+        Assert.Equal(HttpStatusCode.BadRequest, (await CallAsync(HttpMethod.Post, issuer + "/streams", "manage-token",
+            "{\"delivery\":{\"method\":\"urn:ietf:rfc:8935\",\"endpoint_url\":\"https://receiver.example/push\"}}")).Status);
+        (HttpStatusCode status, JsonElement? created, _) = await CallAsync(HttpMethod.Post, issuer + "/streams", "manage-token",
+            "{\"delivery\":{\"method\":\"urn:ietf:rfc:8936\"}}");
+        Assert.Equal(HttpStatusCode.Created, status);
+        SsfStreamConfiguration stream = new(created);
+        Assert.Equal(["https://receiver.example"], stream.Audience);
+        Assert.Equal(["https://schemas.openid.net/secevent/caep/event-type/credential-change"], stream.EventsSupported);
+        Assert.Equal(TimeSpan.FromSeconds(5), stream.MinVerificationInterval);
+        Assert.Equal("paused", (await CallAsync(HttpMethod.Get, issuer + "/status?stream_id=" + stream.StreamId, "manage-token")).Body!.Value
+            .GetProperty("status").GetString());
+    }
+
+    [Fact]
+    public async Task ReceiversThatCannotBeRegisteredStopTheStart()
+    {
+        // one client, two receivers
+        OptionsValidationException ex = await Assert.ThrowsAsync<OptionsValidationException>(() => StartAsync(
+            ("EasySsf:Transmitter:OAuth2:Issuer", "https://as.example"),
+            ("EasySsf:Transmitter:Receivers:receiver:ClientId", "client-1"),
+            ("EasySsf:Transmitter:Receivers:auditor:ClientId", "client-1")));
+        Assert.Contains("EasySsf:Transmitter:Receivers:", ex.Message);
+        ex = await Assert.ThrowsAsync<OptionsValidationException>(() => StartAsync(
+            ("EasySsf:Transmitter:Receivers:receiver:MinVerificationInterval", "-00:00:05")));
+        Assert.Contains("EasySsf:Transmitter:Receivers:receiver", ex.Message);
     }
 
     [Fact]

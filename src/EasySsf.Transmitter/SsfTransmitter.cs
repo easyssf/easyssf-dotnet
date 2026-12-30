@@ -11,6 +11,7 @@ using EasySsf.Core.Stream;
 using EasySsf.Core.Support;
 using EasySsf.Transmitter.Delivery;
 using EasySsf.Transmitter.Outbox;
+using EasySsf.Transmitter.Registration;
 using EasySsf.Transmitter.Set;
 using EasySsf.Transmitter.Stream;
 
@@ -53,6 +54,12 @@ public sealed class SsfTransmitterParts
     /// besides the subject itself and the members of a complex subject; by default none.
     /// </summary>
     public ISsfSubjectMatcher SubjectMatcher { get; init; } = SsfSubjectMatchers.Exact;
+
+    /// <summary>
+    /// Keeps what the transmitter knows of its receivers apart from their streams: what each may
+    /// have. A receiver without a registration gets what the transmitter offers to everybody.
+    /// </summary>
+    public ISsfReceiverRegistrationStore Registrations { get; init; } = new InMemorySsfReceiverRegistrationStore();
 
     /// <summary>
     /// Keeps the SETs that wait for delivery.
@@ -118,6 +125,8 @@ public sealed class SsfTransmitter : IAsyncDisposable
 
     private readonly ISsfSubjectMatcher _subjectMatcher;
 
+    private readonly ISsfReceiverRegistrationStore _registrations;
+
     private readonly ISsfOutboxStore _outbox;
 
     private readonly ISsfSetPusher? _pusher;
@@ -164,6 +173,7 @@ public sealed class SsfTransmitter : IAsyncDisposable
         _streams = parts.StreamStore;
         _subjects = parts.SubjectStore;
         _subjectMatcher = parts.SubjectMatcher;
+        _registrations = parts.Registrations;
         _outbox = parts.OutboxStore;
         _pusher = parts.Pusher;
         _lock = parts.Lock;
@@ -376,7 +386,8 @@ public sealed class SsfTransmitter : IAsyncDisposable
     public async Task<SsfStreamConfiguration> CreateStreamAsync(string receiver, string? clientId, JsonElement body, CancellationToken cancellationToken = default)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(receiver);
-        SsfStreamRequest request = Check(ParseRequest(body));
+        SsfReceiverRegistration? registration = await _registrations.FindByNameAsync(receiver, cancellationToken).ConfigureAwait(false);
+        SsfStreamRequest request = Check(ParseRequest(body), registration);
         await LockStreamsAsync(cancellationToken).ConfigureAwait(false);
         try
         {
@@ -390,7 +401,9 @@ public sealed class SsfTransmitter : IAsyncDisposable
             // the stream is kept with what stands for the header of its pushes
             SsfSecretContext secretOf = new(Settings.Issuer, receiver, streamId);
             request = await KeepSecretAsync(secretOf, request, cancellationToken).ConfigureAwait(false);
-            SsfEventStream stream = new(streamId, receiver, request, EventsDelivered(request), SsfStreamState.Enabled, null, 0, now, now, clientId);
+            // enabled, so that it delivers from the start, unless the receiver is registered otherwise
+            SsfEventStream stream = new(streamId, receiver, request, EventsDelivered(request, registration),
+                registration?.DefaultStreamStatus ?? SsfStreamState.Enabled, null, 0, now, now, clientId);
             try
             {
                 await _streams.SaveAsync(stream, cancellationToken).ConfigureAwait(false);
@@ -402,7 +415,7 @@ public sealed class SsfTransmitter : IAsyncDisposable
                 throw;
             }
             _logger.LogInformation("Created stream {StreamId} of {Receiver}, delivered by {Method}", stream.StreamId, receiver, stream.Delivery.Method);
-            return Configuration(stream);
+            return Configuration(stream, registration);
         }
         finally
         {
@@ -411,11 +424,18 @@ public sealed class SsfTransmitter : IAsyncDisposable
     }
 
     /// <summary>
+    /// What the transmitter knows of its receivers apart from their streams: an application
+    /// registers a receiver here with what it may have, while it runs as well.
+    /// </summary>
+    public ISsfReceiverRegistrationStore Registrations => _registrations;
+
+    /// <summary>
     /// The streams of a receiver (SSF 1.0, section 8.1.1.2).
     /// </summary>
     public async Task<IReadOnlyList<SsfStreamConfiguration>> GetStreamsAsync(string receiver, CancellationToken cancellationToken = default)
     {
-        return (await _streams.ListAsync(receiver, cancellationToken).ConfigureAwait(false)).Select(Configuration).ToArray();
+        SsfReceiverRegistration? registration = await _registrations.FindByNameAsync(receiver, cancellationToken).ConfigureAwait(false);
+        return (await _streams.ListAsync(receiver, cancellationToken).ConfigureAwait(false)).Select(stream => Configuration(stream, registration)).ToArray();
     }
 
     /// <summary>
@@ -424,7 +444,8 @@ public sealed class SsfTransmitter : IAsyncDisposable
     /// <exception cref="SsfTransmitterException">404 if the receiver has no such stream</exception>
     public async Task<SsfStreamConfiguration> GetStreamAsync(string receiver, string streamId, CancellationToken cancellationToken = default)
     {
-        return Configuration(await StreamOfAsync(receiver, streamId, cancellationToken).ConfigureAwait(false));
+        SsfEventStream stream = await StreamOfAsync(receiver, streamId, cancellationToken).ConfigureAwait(false);
+        return Configuration(stream, await _registrations.FindByNameAsync(stream.Receiver, cancellationToken).ConfigureAwait(false));
     }
 
     /// <summary>
@@ -446,16 +467,17 @@ public sealed class SsfTransmitter : IAsyncDisposable
             SsfEventStream stream = await StreamOfAsync(receiver, streamId, cancellationToken).ConfigureAwait(false);
             // a receiver may send back what the transmitter supplies, but it has to match (SSF 1.0,
             // sections 8.1.1.3 and 8.1.1.4)
-            if (Configuration(stream).MismatchOfTransmitterSupplied(body) is { } mismatch)
+            SsfReceiverRegistration? registration = await _registrations.FindByNameAsync(stream.Receiver, cancellationToken).ConfigureAwait(false);
+            if (Configuration(stream, registration).MismatchOfTransmitterSupplied(body) is { } mismatch)
             {
                 throw new SsfTransmitterException(400, mismatch + " is supplied by the transmitter and cannot be changed");
             }
             // checked as it was sent, and only then put away: a request that is refused keeps no secret
-            Check(replace ? changes : stream.Request.Merge(changes));
+            Check(replace ? changes : stream.Request.Merge(changes), registration);
             SsfSecretContext secretOf = new(Settings.Issuer, stream.Receiver, stream.StreamId);
             changes = await KeepSecretAsync(secretOf, changes, cancellationToken).ConfigureAwait(false);
             SsfStreamRequest request = replace ? changes : stream.Request.Merge(changes);
-            SsfEventStream updated = stream with { Request = request, EventsDelivered = EventsDelivered(request), UpdatedAt = Now };
+            SsfEventStream updated = stream with { Request = request, EventsDelivered = EventsDelivered(request, registration), UpdatedAt = Now };
             string? former = stream.Delivery.AuthorizationHeader;
             string? kept = updated.Delivery.AuthorizationHeader;
             try
@@ -476,7 +498,7 @@ public sealed class SsfTransmitter : IAsyncDisposable
                 await ForgetSecretAsync(secretOf, former).ConfigureAwait(false);
             }
             WakeUp();
-            return Configuration(updated);
+            return Configuration(updated, registration);
         }
         finally
         {
@@ -586,7 +608,8 @@ public sealed class SsfTransmitter : IAsyncDisposable
             await _streams.SaveAsync(updated, cancellationToken).ConfigureAwait(false);
             if (tellReceiver)
             {
-                await QueueAsync(updated, SsfStreamEvent.Updated(state.Value(), reason), StreamSubject(updated), null, null, true, cancellationToken)
+                await QueueAsync(updated, await _registrations.FindByNameAsync(updated.Receiver, cancellationToken).ConfigureAwait(false),
+                    SsfStreamEvent.Updated(state.Value(), reason), StreamSubject(updated), null, null, true, cancellationToken)
                     .ConfigureAwait(false);
             }
         }
@@ -660,17 +683,20 @@ public sealed class SsfTransmitter : IAsyncDisposable
         {
             return;
         }
+        SsfReceiverRegistration? registration = await _registrations.FindByNameAsync(stream.Receiver, cancellationToken).ConfigureAwait(false);
+        // of this receiver, if it is registered with one; zero is no limit
+        TimeSpan interval = registration?.MinVerificationInterval ?? Settings.MinVerificationInterval;
         DateTimeOffset now = Now;
         lock (_lastVerification)
         {
-            if (_lastVerification.TryGetValue(streamId, out DateTimeOffset last) && now - last < Settings.MinVerificationInterval)
+            if (_lastVerification.TryGetValue(streamId, out DateTimeOffset last) && now - last < interval)
             {
-                throw new SsfTransmitterException(429, "A verification may be asked for every " + (int)Settings.MinVerificationInterval.TotalSeconds
-                    + " seconds", Settings.MinVerificationInterval - (now - last));
+                throw new SsfTransmitterException(429, "A verification may be asked for every " + (int)interval.TotalSeconds
+                    + " seconds", interval - (now - last));
             }
             _lastVerification[streamId] = now;
         }
-        await QueueAsync(stream, SsfStreamEvent.Verification(state), StreamSubject(stream), null, null, false, cancellationToken).ConfigureAwait(false);
+        await QueueAsync(stream, registration, SsfStreamEvent.Verification(state), StreamSubject(stream), null, null, false, cancellationToken).ConfigureAwait(false);
         WakeUp();
     }
 
@@ -739,10 +765,14 @@ public sealed class SsfTransmitter : IAsyncDisposable
     /// <summary>
     /// Refuses a request for a delivery the transmitter does not offer, or to where it may not push.
     /// </summary>
-    private SsfStreamRequest Check(SsfStreamRequest request)
+    /// <summary>
+    /// Refuses a request for what the transmitter does not offer, or not to this receiver.
+    /// </summary>
+    private SsfStreamRequest Check(SsfStreamRequest request, SsfReceiverRegistration? registration)
     {
         SsfStreamDelivery delivery = request.Delivery ?? SsfStreamDelivery.Poll();
-        if (delivery.DeliveryMethod is not { } method || !Settings.DeliveryMethods.Contains(method))
+        IReadOnlyCollection<SsfDeliveryMethod> offered = registration?.DeliveryMethodsOutOf(Settings.DeliveryMethods) ?? Settings.DeliveryMethods;
+        if (delivery.DeliveryMethod is not { } method || !offered.Contains(method))
         {
             throw new SsfTransmitterException(400, "delivery.method is not one the transmitter offers");
         }
@@ -751,26 +781,49 @@ public sealed class SsfTransmitter : IAsyncDisposable
             // RFC 8935, section 5.1: TLS, unless the URL is named for development
             throw new SsfTransmitterException(400, "delivery.endpoint_url must be an https URL");
         }
+        if (method == SsfDeliveryMethod.Push && registration?.AllowsPushEndpoint(delivery.EndpointUrl!) == false)
+        {
+            // the receiver chooses the URL and the transmitter calls it: only where it was agreed
+            throw new SsfTransmitterException(400, "delivery.endpoint_url is not one the transmitter pushes the SETs of this receiver to");
+        }
         return request;
     }
 
-    private string[] EventsDelivered(SsfStreamRequest request)
+    /// <summary>
+    /// The event types the transmitter supports that this receiver may get.
+    /// </summary>
+    private IReadOnlyList<string> EventsFor(SsfReceiverRegistration? registration)
     {
-        return (request.EventsRequested is { } requested) ? requested.Where(EventsSupported.Contains).ToArray() : [.. EventsSupported];
+        return registration?.EventsOutOf(EventsSupported) ?? EventsSupported;
     }
 
-    private SsfStreamConfiguration Configuration(SsfEventStream stream)
+    private string[] EventsDelivered(SsfStreamRequest request, SsfReceiverRegistration? registration)
+    {
+        IReadOnlyList<string> supported = EventsFor(registration);
+        return (request.EventsRequested is { } requested) ? requested.Where(supported.Contains).ToArray() : [.. supported];
+    }
+
+    /// <summary>
+    /// The <c>aud</c> of the streams and the SETs of a receiver: its own if it is registered with
+    /// one, else what the transmitter gives every receiver.
+    /// </summary>
+    private IReadOnlyList<string> AudienceOf(string receiver, SsfReceiverRegistration? registration)
+    {
+        return (registration is { Audience.Count: > 0 }) ? registration.Audience : Settings.Audience(receiver);
+    }
+
+    private SsfStreamConfiguration Configuration(SsfEventStream stream, SsfReceiverRegistration? registration)
     {
         // the poll endpoint is the transmitter's to say
         SsfStreamDelivery delivery = stream.Delivery.IsPoll ? stream.Delivery.WithEndpointUrl(Endpoint("/poll/" + stream.StreamId)) : stream.Delivery;
         return SsfStreamConfiguration.CreateBuilder(stream.Request)
             .StreamId(stream.StreamId)
             .Issuer(Settings.Issuer)
-            .Audience(Settings.Audience(stream.Receiver))
-            .EventsSupported(EventsSupported)
+            .Audience(AudienceOf(stream.Receiver, registration))
+            .EventsSupported(EventsFor(registration))
             .EventsDelivered(stream.EventsDelivered)
             .Delivery(delivery)
-            .MinVerificationInterval(Settings.MinVerificationInterval)
+            .MinVerificationInterval(registration?.MinVerificationInterval ?? Settings.MinVerificationInterval)
             .Build();
     }
 
@@ -844,14 +897,20 @@ public sealed class SsfTransmitter : IAsyncDisposable
         List<SsfSubject> matching = [.. SsfSubjects.Matching(subject), .. _subjectMatcher.StandingFor(subject) ?? []];
         IReadOnlySet<string> registered = await _subjects.FindStreamsAsync(matching,
             Settings.DefaultsToNoSubjects ? SsfSubjectRegistration.Followed : SsfSubjectRegistration.Excluded, cancellationToken).ConfigureAwait(false);
+        // what each receiver is registered with, read once for the event
+        Dictionary<string, SsfReceiverRegistration> registrations = (await _registrations.ListAsync(cancellationToken).ConfigureAwait(false))
+            .ToDictionary(registration => registration.Name, StringComparer.Ordinal);
         foreach (SsfEventStream stream in await _streams.ListAsync(null, cancellationToken).ConfigureAwait(false))
         {
+            SsfReceiverRegistration? registration = registrations.GetValueOrDefault(stream.Receiver);
+            // an event type the receiver may no longer get is not delivered to a stream that still names it
             if (stream.Status == SsfStreamState.Disabled || !stream.Delivers(ssfEvent.EventType)
+                    || registration?.Events?.Contains(ssfEvent.EventType) == false
                     || registered.Contains(stream.StreamId) != Settings.DefaultsToNoSubjects)
             {
                 continue;
             }
-            if (await QueueAsync(stream, ssfEvent, subject, txn, publication?.IdempotencyKey, false, cancellationToken).ConfigureAwait(false))
+            if (await QueueAsync(stream, registration, ssfEvent, subject, txn, publication?.IdempotencyKey, false, cancellationToken).ConfigureAwait(false))
             {
                 queued.Add(stream.StreamId);
             }
@@ -876,7 +935,7 @@ public sealed class SsfTransmitter : IAsyncDisposable
     /// Signs a SET for a stream and queues it, with the generation of the stream as it was read.
     /// </summary>
     /// <returns>whether it was queued; not a SET the stream has under its idempotency key</returns>
-    private async Task<bool> QueueAsync(SsfEventStream stream, ISsfEvent ssfEvent, SsfSubject subject, string? txn, string? idempotencyKey,
+    private async Task<bool> QueueAsync(SsfEventStream stream, SsfReceiverRegistration? registration, ISsfEvent ssfEvent, SsfSubject subject, string? txn, string? idempotencyKey,
             bool aboutStream, CancellationToken cancellationToken)
     {
         // the same event under the same key is the same SET for a stream, however often it is published
@@ -895,7 +954,7 @@ public sealed class SsfTransmitter : IAsyncDisposable
             ["iat"] = now.ToUnixTimeSeconds(),
         };
         JsonArray audience = [];
-        foreach (string one in Settings.Audience(stream.Receiver))
+        foreach (string one in AudienceOf(stream.Receiver, registration))
         {
             audience.Add((JsonNode)one);
         }

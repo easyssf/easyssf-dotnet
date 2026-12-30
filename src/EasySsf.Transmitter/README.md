@@ -103,6 +103,13 @@ await transmitter.PublishAsync(SsfCaepEvent.Of("CaepSessionRevoked", null)!, Ssf
 | `Receivers:<name>:AccessToken` | | The fixed bearer token of a receiver. |
 | `Receivers:<name>:Access` | `Manage` | What the receiver may do with its fixed token: `Manage` or `Read`. |
 | `Receivers:<name>:ClientId` | | The client the receiver is at the authorization server of `OAuth2`. |
+| `Receivers:<name>:Description` | | What the receiver is, for whoever operates the transmitter. |
+| `Receivers:<name>:Audience` | the name | The `aud` of the streams and SETs of the receiver. |
+| `Receivers:<name>:Events` | all | The event types the receiver may get, out of `EventsSupported`. |
+| `Receivers:<name>:DeliveryMethods` | all | The delivery methods the receiver may ask for, out of `DeliveryMethods`. |
+| `Receivers:<name>:PushEndpointPatterns` | any | Where the SETs of the receiver may be pushed: a URL, or a URL with `*` at its end. |
+| `Receivers:<name>:MinVerificationInterval` | | In place of `MinVerificationInterval` for this receiver; zero for no limit. |
+| `Receivers:<name>:DefaultStreamStatus` | `Enabled` | The status of a stream of the receiver when it was created: `Enabled`, `Paused` or `Disabled`. |
 | `OAuth2:Issuer` | | The authorization server whose access tokens receivers call with. |
 | `OAuth2:Audience` | the issuer of the transmitter | What tokens for this transmitter are issued for (`aud`). |
 | `OAuth2:JwkSetUri` | from the metadata | Where the keys of the authorization server are. |
@@ -166,6 +173,41 @@ set. A token that is bound to its holder is accepted from that holder only:
   `SsfDpopProofVerifier` has to be given (`DpopProofVerifier`); it takes a proof once, and its
   `ISsfDpopProofStore` is in memory, so several nodes need one they share;
 - bound in another way: refused, as it cannot be checked here.
+
+## What a receiver may have
+
+What the transmitter knows of a receiver apart from its streams is an `SsfReceiverRegistration`,
+kept by an `ISsfReceiverRegistrationStore` (`SsfTransmitterParts.Registrations`,
+`transmitter.Registrations`). A receiver need not be registered: one that is not gets what the
+transmitter offers to everybody. A registration is the transmitter's: the receiver cannot read or
+change it, and sees it only in what its stream configuration says the stream can deliver.
+
+| | A registered receiver |
+|---|---|
+| `Audience` | has this `aud` on its streams and SETs, in place of its name |
+| `Events` | is offered these event types only (`events_supported`), and gets no other, also on a stream that named one before it was taken away |
+| `DeliveryMethods` | may ask for these only |
+| `PushEndpointPatterns` | is pushed to a URL that fits one of them only: the receiver chooses the URL and the transmitter calls it, so a receiver whose credentials are in the wrong hands cannot have its events sent anywhere. Within what the transmitter pushes to at all |
+| `Access` | does no more than this, whatever its credentials allow |
+| `MinVerificationInterval` | may ask for a verification this often; zero for no limit |
+| `DefaultStreamStatus` | has its stream start paused, which keeps what is published until the stream is enabled, or disabled, which does not |
+| `ClientId` | is known by the access tokens of this client, see `SsfAccessTokenOptions.Registrations` |
+| `Description`, `Attributes` | for whoever operates the transmitter; the transmitter does not look at them |
+
+```csharp
+await transmitter.Registrations.SaveAsync(new SsfReceiverRegistration("tenant-b")
+{
+    ClientId = "client-of-tenant-b",
+    Events = ["CaepSessionRevoked"],
+    PushEndpointPatterns = ["https://ssf.tenant-b.example/*"],
+});
+```
+
+In an ASP.NET Core application the receivers under `Receivers` are registered with what the
+configuration says of them when the application starts, and others can be registered while it
+runs; with `DbSsfReceiverRegistrationStore` all nodes know them, and so does the application after
+a restart. Removing a registration leaves the streams of the receiver, which is a receiver as
+every one that is not registered from then on.
 
 ## Which streams an event is for
 
@@ -272,6 +314,7 @@ SsfTransmitter transmitter = new(settings, signer, new SsfTransmitterParts
 {
     StreamStore = new DbSsfStreamStore(db, settings.Issuer),
     SubjectStore = new DbSsfStreamSubjectStore(db, settings.Issuer),
+    Registrations = new DbSsfReceiverRegistrationStore(db, settings.Issuer),
     OutboxStore = new DbSsfOutboxStore(db, settings.Issuer),
     Lock = new DbSsfTransmitterLock(db),
     Pusher = new HttpSsfSetPusher(httpClient),
@@ -279,14 +322,15 @@ SsfTransmitter transmitter = new(settings, signer, new SsfTransmitterParts
 ```
 
 In an ASP.NET Core application the stores and the lock are registered as `ISsfStreamStore`,
-`ISsfStreamSubjectStore`,
-`ISsfOutboxStore`, `ISsfTransmitterLock` and `ISsfSecretStore` before `AddSsfTransmitter()`.
+`ISsfStreamSubjectStore`, `ISsfReceiverRegistrationStore`, `ISsfOutboxStore`, `ISsfTransmitterLock`
+and `ISsfSecretStore` before `AddSsfTransmitter()`.
 
 | Store | Table | Holds |
 |---|---|---|
 | `DbSsfOutboxStore` | `EASYSSF_OUTBOX` | The SETs that wait for delivery and what became of them |
 | `DbSsfStreamStore` | `EASYSSF_STREAM` | The streams: request and configuration as JSON, status, receiver, times, generation |
 | `DbSsfStreamSubjectStore` | `EASYSSF_STREAM_SUBJECT` | A row for every subject a stream follows or leaves out, found by the hash of the subject |
+| `DbSsfReceiverRegistrationStore` | `EASYSSF_RECEIVER` | What the transmitter knows of a receiver, as JSON, found by its name or its client |
 | `DbSsfTransmitterLock` | `EASYSSF_LOCK` | Which node changes the streams of a transmitter right now |
 
 The tables are those of `easyssf-transmitter-jdbc` of the Java library, from the same scripts, in
@@ -297,7 +341,7 @@ have other names, and numbered migrations in `schema/migration/` (`V1__baseline`
 `EASYSSF_SCHEMA_VERSION` as the component `transmitter`, next to the versions of a receiver in the
 same database. `MismatchAsync` says whether the tables are where the release needs them without
 changing anything. The rows are not promised to be read by the Java transmitter: what is kept as
-JSON in them is this library's. `EASYSSF_RECEIVER` is created and not used.
+JSON in them is this library's.
 Everything that is looked up is looked up by a column ending in `_KEY`, a SHA-256, so identifiers
 are compared exactly under every collation. Tested on SQLite, PostgreSQL, MySQL and MariaDB.
 
@@ -374,9 +418,24 @@ are compared exactly under every collation. Tested on SQLite, PostgreSQL, MySQL 
 
 ## Limits
 
-Compared with the transmitter of easyssf for Java, this version leaves out: several transmitters behind one set of endpoints, the legacy SSE profile, long
-polling, a
-registration of receivers with what each may have, inactivity timeouts, rotation of the signing key
-beyond `SsfSetSigner.Retiring`, metrics and tracing. It has not
-been run against the transmitter plans of the OpenID conformance suite: the conformance harness of
-this repository has the receiver plans only.
+Compared with the transmitter of easyssf for Java, this version leaves out:
+
+- several transmitters behind one set of endpoints, added and removed while the application runs
+  (`SsfTransmitters` there): an application has one transmitter;
+- of a registration: the profile of a receiver, and with it the legacy SSE profile, its inactivity
+  timeout, a verification event after a stream was created or whatever the status of a stream is,
+  and the propagation of a trace;
+- what whoever operates a transmitter does with it: an administration of the streams and of the
+  outbox (look at what was given up, try it again, remove it), and who may do that;
+- the machinery of the outbox: a drainer for each kind of entry with settings of its own, delivery
+  in the order of each stream by one node at a time, handlers for entries of the application, a
+  listener;
+- parts an application replaces there: the delivery of SETs as a whole, the poll service (long
+  polling), how a push is authorized beyond the header the receiver names, a filter for the events
+  of a stream, the paths of the endpoints, the threads;
+- rotation of the signing key beyond `SsfSetSigner.Retiring`, metrics, tracing and a health check;
+- Oracle Database and SQL Server: the scripts and the dialect are there, the stores were not run
+  on either.
+
+It has not been run against the transmitter plans of the OpenID conformance suite: the conformance
+harness of this repository has the receiver plans only.

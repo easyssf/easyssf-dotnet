@@ -155,7 +155,9 @@ public sealed class SsfTransmitterEndpoints
             CancellationToken cancellationToken)
     {
         string name = receiver.Name;
-        bool manage = receiver.Access == SsfReceiverAccess.Manage;
+        // the most the receiver may do, whatever its credentials allow
+        bool manage = receiver.Access == SsfReceiverAccess.Manage
+            && (await _transmitter.Registrations.FindByNameAsync(name, cancellationToken).ConfigureAwait(false))?.Access != SsfReceiverAccess.Read;
         string? streamId = Query(request.Url, "stream_id");
         switch (endpoint)
         {

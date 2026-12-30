@@ -1,5 +1,7 @@
 using EasySsf.Core;
+using EasySsf.Core.Stream;
 using EasySsf.Transmitter.Auth;
+using EasySsf.Transmitter.Registration;
 
 namespace EasySsf.Transmitter.AspNetCore;
 
@@ -183,6 +185,70 @@ public sealed class SsfTransmitterReceiverOptions
     /// The client the receiver is at the authorization server of <c>OAuth2</c>.
     /// </summary>
     public string? ClientId { get; set; }
+
+    /// <summary>
+    /// What the receiver is, for whoever operates the transmitter.
+    /// </summary>
+    public string? Description { get; set; }
+
+    /// <summary>
+    /// The audiences of the SETs for the receiver, the <c>aud</c> of its streams; none for the
+    /// one the transmitter gives every receiver, its name.
+    /// </summary>
+    public List<string> Audience { get; } = [];
+
+    /// <summary>
+    /// The event types the receiver may get, as aliases or URIs; none if it may get all the
+    /// transmitter supports.
+    /// </summary>
+    public List<string> Events { get; } = [];
+
+    /// <summary>
+    /// The delivery methods the receiver may ask for, <c>Push</c> and <c>Poll</c>; none if it may
+    /// ask for all the transmitter offers.
+    /// </summary>
+    public List<SsfDeliveryMethod> DeliveryMethods { get; } = [];
+
+    /// <summary>
+    /// Where the transmitter may push the SETs of the receiver: a URL, or a URL with <c>*</c> at
+    /// its end. None if it may push wherever the receiver says, within what the transmitter
+    /// pushes to at all.
+    /// </summary>
+    public List<string> PushEndpointPatterns { get; } = [];
+
+    /// <summary>
+    /// How long this receiver has to wait between two verification requests, in place of
+    /// <c>MinVerificationInterval</c> of the transmitter; zero for no limit.
+    /// </summary>
+    public TimeSpan? MinVerificationInterval { get; set; }
+
+    /// <summary>
+    /// The status a stream of this receiver has when it was created: <c>Enabled</c>, the default,
+    /// <c>Paused</c> or <c>Disabled</c>.
+    /// </summary>
+    public SsfStreamState? DefaultStreamStatus { get; set; }
+
+    /// <summary>
+    /// What the transmitter knows of the receiver, as it is registered when the application
+    /// starts.
+    /// </summary>
+    /// <param name="name">the name of the receiver</param>
+    /// <exception cref="ArgumentException">if a setting cannot be: an interval below zero for instance</exception>
+    public SsfReceiverRegistration ToRegistration(string name)
+    {
+        return new SsfReceiverRegistration(name)
+        {
+            ClientId = string.IsNullOrWhiteSpace(ClientId) ? null : ClientId,
+            Description = Description,
+            Audience = Audience,
+            Events = (Events.Count == 0) ? null : Events,
+            DeliveryMethods = (DeliveryMethods.Count == 0) ? null : DeliveryMethods.ToHashSet(),
+            Access = Access,
+            PushEndpointPatterns = PushEndpointPatterns,
+            MinVerificationInterval = MinVerificationInterval,
+            DefaultStreamStatus = DefaultStreamStatus,
+        };
+    }
 }
 
 /// <summary>

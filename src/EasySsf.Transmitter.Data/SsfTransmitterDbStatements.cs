@@ -101,6 +101,11 @@ public class SsfTransmitterDbStatements
     public virtual string StreamSubjectTable => DbSsfTransmitterSchema.Table(TablePrefix, "STREAM_SUBJECT");
 
     /// <summary>
+    /// The name of the receiver table.
+    /// </summary>
+    public virtual string ReceiverTable => DbSsfTransmitterSchema.Table(TablePrefix, "RECEIVER");
+
+    /// <summary>
     /// The name of the lock table.
     /// </summary>
     public virtual string LockTable => DbSsfTransmitterSchema.Table(TablePrefix, "LOCK");
@@ -325,6 +330,47 @@ public class SsfTransmitterDbStatements
         return "SELECT DISTINCT STREAM_ID FROM " + StreamSubjectTable + " WHERE ISSUER_KEY = ? AND KIND = ? AND SUBJECT_KEY IN ("
             + string.Join(", ", Enumerable.Repeat("?", subjects)) + ")";
     }
+
+    // ---- the receivers
+
+    /// <summary>
+    /// The registration of a receiver: one column, <c>REGISTRATION</c>.
+    /// <para>Parameters: ISSUER_KEY, NAME_KEY.</para>
+    /// </summary>
+    public virtual string ReceiverSelectByName => "SELECT REGISTRATION FROM " + ReceiverTable + " WHERE ISSUER_KEY = ? AND NAME_KEY = ?";
+
+    /// <summary>
+    /// The registration of the receiver that is a client: one column, <c>REGISTRATION</c>.
+    /// <para>Parameters: ISSUER_KEY, CLIENT_KEY.</para>
+    /// </summary>
+    public virtual string ReceiverSelectByClient => "SELECT REGISTRATION FROM " + ReceiverTable + " WHERE ISSUER_KEY = ? AND CLIENT_KEY = ?";
+
+    /// <summary>
+    /// The registrations of a transmitter, by the name of the receiver: one column, <c>REGISTRATION</c>.
+    /// <para>Parameters: ISSUER_KEY.</para>
+    /// </summary>
+    public virtual string ReceiverSelectAll => "SELECT REGISTRATION FROM " + ReceiverTable + " WHERE ISSUER_KEY = ? ORDER BY NAME";
+
+    /// <summary>
+    /// Stores the registration of a receiver that has one. Refused by the key of the clients if
+    /// another receiver is that client.
+    /// <para>Parameters: CLIENT_KEY, REGISTRATION, ISSUER_KEY, NAME_KEY.</para>
+    /// </summary>
+    public virtual string ReceiverUpdate => "UPDATE " + ReceiverTable + " SET CLIENT_KEY = ?, REGISTRATION = ? WHERE ISSUER_KEY = ? AND NAME_KEY = ?";
+
+    /// <summary>
+    /// Stores the registration of a receiver that had none; does nothing, or is refused by the
+    /// key, when another node stored it in between.
+    /// <para>Parameters: ISSUER_KEY, NAME_KEY, ISSUER, NAME, CLIENT_KEY, REGISTRATION.</para>
+    /// </summary>
+    public virtual string ReceiverInsert => Dialect.InsertIgnoringDuplicates(ReceiverTable,
+        ["ISSUER_KEY", "NAME_KEY", "ISSUER", "NAME", "CLIENT_KEY", "REGISTRATION"], ["ISSUER_KEY", "NAME_KEY"]);
+
+    /// <summary>
+    /// Removes the registration of a receiver.
+    /// <para>Parameters: ISSUER_KEY, NAME_KEY.</para>
+    /// </summary>
+    public virtual string ReceiverDelete => "DELETE FROM " + ReceiverTable + " WHERE ISSUER_KEY = ? AND NAME_KEY = ?";
 
     // ---- the lock
 

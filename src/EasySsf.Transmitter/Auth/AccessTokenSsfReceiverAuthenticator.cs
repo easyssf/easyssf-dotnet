@@ -38,6 +38,14 @@ public class SsfAccessTokenOptions
     public bool UnknownClientsAreReceivers { get; init; }
 
     /// <summary>
+    /// The registrations of the transmitter: a client that <see cref="Receivers"/> does not name
+    /// is the receiver that is registered with it
+    /// (<see cref="Registration.SsfReceiverRegistration.ClientId"/>), so that receivers can be
+    /// added while the application runs. None by default.
+    /// </summary>
+    public Registration.ISsfReceiverRegistrationStore? Registrations { get; init; }
+
+    /// <summary>
     /// Whether only a token the client got for itself is accepted, which is the default: a token a
     /// user gave a client says what the user may do, not that the client is a receiver.
     /// </summary>
@@ -111,11 +119,20 @@ public abstract class AccessTokenSsfReceiverAuthenticator : ISsfReceiverAuthenti
         }
         if (!_options.Receivers.TryGetValue(accessToken.ClientId, out string? receiver))
         {
-            if (!_options.UnknownClientsAreReceivers)
+            // registered while the application runs, perhaps
+            if (_options.Registrations is { } registrations
+                    && await registrations.FindByClientIdAsync(accessToken.ClientId, cancellationToken).ConfigureAwait(false) is { } registration)
+            {
+                receiver = registration.Name;
+            }
+            else if (!_options.UnknownClientsAreReceivers)
             {
                 throw new SsfAccessDeniedException("The client is no receiver of this transmitter");
             }
-            receiver = accessToken.ClientId;
+            else
+            {
+                receiver = accessToken.ClientId;
+            }
         }
         if (accessToken.Scopes.Contains(SsfReceiverAuthenticators.ManageScope))
         {

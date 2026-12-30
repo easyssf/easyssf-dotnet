@@ -10,6 +10,7 @@ using EasySsf.Receiver.Data;
 using EasySsf.Receiver.Data.Tests;
 using EasySsf.Transmitter.Delivery;
 using EasySsf.Transmitter.Outbox;
+using EasySsf.Transmitter.Registration;
 using EasySsf.Transmitter.Set;
 using EasySsf.Transmitter.Stream;
 
@@ -314,6 +315,65 @@ public sealed class DbSsfTransmitterStoresTests
         Assert.Empty(await new DbSsfStreamSubjectStore(database.Db, "https://tx.example/tenants/other").FindStreamsAsync([Alice], SsfSubjectRegistration.Excluded));
     }
 
+    // ---- the receivers
+
+    /// <summary>
+    /// The registrations of receivers: the store in memory and the one on a database answer the
+    /// same.
+    /// </summary>
+    [Theory]
+    [MemberData(nameof(Databases))]
+    public async Task ReceiversAreFoundByTheirNameAndByTheirClient(string kind)
+    {
+        await using TestDatabase database = await OpenAsync(kind);
+        foreach (ISsfReceiverRegistrationStore receivers in new ISsfReceiverRegistrationStore[]
+        {
+            new InMemorySsfReceiverRegistrationStore(), new DbSsfReceiverRegistrationStore(database.Db, Issuer),
+        })
+        {
+            Assert.Null(await receivers.FindByNameAsync("receiver"));
+            Assert.Null(await receivers.FindByClientIdAsync("client-1"));
+            Assert.Empty(await receivers.ListAsync());
+            Assert.False(await receivers.DeleteAsync("receiver"));
+
+            await receivers.SaveAsync(new SsfReceiverRegistration("receiver") { ClientId = "client-1", Description = "Tëst \U0001F600", Events = ["CaepSessionRevoked"] });
+            await receivers.SaveAsync(new SsfReceiverRegistration("Receiver") { Audience = ["https://other.example"] });
+            await receivers.SaveAsync(new SsfReceiverRegistration("another"));
+            SsfReceiverRegistration found = (await receivers.FindByNameAsync("receiver"))!;
+            Assert.Equal("Tëst \U0001F600", found.Description);
+            Assert.Equal([SsfEventTypes.CaepSessionRevoked], found.Events);
+            Assert.Equal("receiver", (await receivers.FindByClientIdAsync("client-1"))!.Name);
+            // names and clients are compared exactly
+            Assert.Equal(["https://other.example"], (await receivers.FindByNameAsync("Receiver"))!.Audience);
+            Assert.Null(await receivers.FindByNameAsync("RECEIVER"));
+            Assert.Null(await receivers.FindByClientIdAsync("CLIENT-1"));
+            Assert.Equal(["Receiver", "another", "receiver"], (await receivers.ListAsync()).Select(one => one.Name).Order(StringComparer.Ordinal));
+
+            // a client is one receiver
+            await Assert.ThrowsAsync<ArgumentException>(() => receivers.SaveAsync(new SsfReceiverRegistration("another") { ClientId = "client-1" }).AsTask());
+            await Assert.ThrowsAsync<ArgumentException>(() => receivers.SaveAsync(new SsfReceiverRegistration("new") { ClientId = "client-1" }).AsTask());
+            Assert.Null(await receivers.FindByNameAsync("new"));
+            Assert.Null((await receivers.FindByNameAsync("another"))!.ClientId);
+
+            // a registration is replaced as a whole, its client with it
+            await receivers.SaveAsync(new SsfReceiverRegistration("receiver") { ClientId = "client-2" });
+            Assert.Null(await receivers.FindByClientIdAsync("client-1"));
+            Assert.Null((await receivers.FindByClientIdAsync("client-2"))!.Events);
+            await receivers.SaveAsync(new SsfReceiverRegistration("another") { ClientId = "client-1" });
+            Assert.Equal("another", (await receivers.FindByClientIdAsync("client-1"))!.Name);
+
+            Assert.True(await receivers.DeleteAsync("receiver"));
+            Assert.False(await receivers.DeleteAsync("receiver"));
+            Assert.Null(await receivers.FindByClientIdAsync("client-2"));
+        }
+        Assert.Equal(2, await database.CountAsync("EASYSSF_RECEIVER"));
+        // another transmitter on the same table has its own receivers, and may know the same client
+        DbSsfReceiverRegistrationStore other = new(database.Db, "https://tx.example/tenants/other");
+        Assert.Empty(await other.ListAsync());
+        await other.SaveAsync(new SsfReceiverRegistration("theirs") { ClientId = "client-1" });
+        Assert.Equal("theirs", (await other.FindByClientIdAsync("client-1"))!.Name);
+    }
+
     // ---- the lock
 
     [Theory]
@@ -383,6 +443,7 @@ public sealed class DbSsfTransmitterStoresTests
         {
             StreamStore = new DbSsfStreamStore(database.Db, Issuer),
             SubjectStore = new DbSsfStreamSubjectStore(database.Db, Issuer),
+            Registrations = new DbSsfReceiverRegistrationStore(database.Db, Issuer),
             OutboxStore = new DbSsfOutboxStore(database.Db, Issuer),
             Lock = new DbSsfTransmitterLock(database.Db),
             Pusher = pusher,
