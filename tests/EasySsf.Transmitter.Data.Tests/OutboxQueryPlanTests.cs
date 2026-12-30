@@ -33,12 +33,15 @@ public sealed class DatabasePerformanceTheoryAttribute : TheoryAttribute
 /// person to read: the times say nothing by themselves, they differ with the machine.
 /// <para>
 /// No build runs it. The number of entries is <c>EASYSSF_TEST_OUTBOX_ENTRIES</c>, 200000 by
-/// default. Run it when a statement of the outbox or one of its indexes changes.
+/// default and a million at most. Run it when a statement of the outbox or one of its indexes changes.
 /// </para>
 /// </summary>
 public sealed class OutboxQueryPlanTests
 {
     private const string Table = "EASYSSF_OUTBOX";
+
+    /// <summary>what <see cref="LoadAsync"/> can make</summary>
+    private const int MaxEntries = 1_000_000;
 
     /// <summary>the streams the entries are for, of both kinds</summary>
     private const int Owners = 400;
@@ -93,6 +96,7 @@ public sealed class OutboxQueryPlanTests
         }
         report.Append('\n');
         List<string> wholeTable = [];
+        bool usesIssuerIndex = false;
         foreach ((string name, string text, object?[] args) in statements)
         {
             IReadOnlyList<Dictionary<string, string>> plan = await database.QueryAsync("EXPLAIN " + text, reader =>
@@ -107,6 +111,14 @@ public sealed class OutboxQueryPlanTests
                 }
                 return row;
             }, args);
+            if (name == "count")
+            {
+                // PostgreSQL names the index it finds the entries by; MySQL and MariaDB also list
+                // the indexes they did not choose, in possible_keys, so it is the column key that is read
+                usesIssuerIndex = (kind == TestDatabase.Postgres)
+                    ? plan.Any(row => row.Values.Any(value => value.Contains("easyssf_outbox_issuer", StringComparison.OrdinalIgnoreCase)))
+                    : plan.Any(row => row.TryGetValue("key", out string? key) && key.Equals("EASYSSF_OUTBOX_ISSUER", StringComparison.OrdinalIgnoreCase));
+            }
             bool scan = ReadsTheWholeTable(kind, plan) || ReadsTooManyRows(kind, name, plan);
             report.Append("== ").Append(name).Append(scan ? "   <-- reads the whole table" : "").Append('\n').Append(text).Append('\n');
             foreach (Dictionary<string, string> row in plan)
@@ -128,11 +140,8 @@ public sealed class OutboxQueryPlanTests
         Assert.True(wholeTable.Count == 0,
             "Statements that read the whole outbox on " + kind + ": " + string.Join(", ", wholeTable) + ", see " + file + "\n" + report);
         // the count for the metrics reads the entries of its issuer, by the index that has the
-        // issuer (schema version 4): PostgreSQL names the index it finds them by
-        if (kind == TestDatabase.Postgres)
-        {
-            Assert.Matches("(?is)== count\\b.*?easyssf_outbox_issuer", report.ToString());
-        }
+        // issuer (schema version 4)
+        Assert.True(usesIssuerIndex, "The count of one issuer does not use the index EASYSSF_OUTBOX_ISSUER on " + kind + ", see " + file + "\n" + report);
     }
 
     /// <summary>
@@ -145,6 +154,9 @@ public sealed class OutboxQueryPlanTests
             + " UNION ALL SELECT 5 UNION ALL SELECT 6 UNION ALL SELECT 7 UNION ALL SELECT 8 UNION ALL SELECT 9)";
         const string numbers = "(SELECT a.d + 10 * b.d + 100 * c.d + 1000 * e.d + 10000 * f.d + 100000 * g.d AS n FROM " + digits + " a CROSS JOIN "
             + digits + " b CROSS JOIN " + digits + " c CROSS JOIN " + digits + " e CROSS JOIN " + digits + " f CROSS JOIN " + digits + " g) numbers";
+        // the numbers below have six digits: more entries than that would not be made, and the
+        // report would name a size the outbox does not have
+        Assert.InRange(Entries, 1, MaxEntries);
         static string n(long value) => value.ToString(CultureInfo.InvariantCulture);
         // the status changes with every pass through the streams: by the number of an entry
         // alone, all entries of a stream would have the same status
