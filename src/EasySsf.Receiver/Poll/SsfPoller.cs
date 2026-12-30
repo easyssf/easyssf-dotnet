@@ -692,11 +692,12 @@ public sealed class SsfPoller : IDisposable
     /// <see cref="SsfSetVerifierOptions.MaxJtiLength"/>, the length of the column of the database
     /// store, not one that is not Unicode, a surrogate without its pair (RFC 8259, section 8.2),
     /// which a database refuses or replaces, and not one with U+0000, which is Unicode but which
-    /// PostgreSQL does not take in a text column.
+    /// PostgreSQL does not take in a text column. Oracle Database takes an empty string for NULL,
+    /// which the column of the <c>jti</c> does not allow.
     /// </summary>
     private static bool IsStorable(string jti)
     {
-        return jti.Length <= SsfSetVerifierOptions.MaxJtiLength && SsfUnicode.IsWellFormed(jti) && !jti.Contains('\0');
+        return jti.Length > 0 && jti.Length <= SsfSetVerifierOptions.MaxJtiLength && SsfUnicode.IsWellFormed(jti) && !jti.Contains('\0');
     }
 
     /// <summary>

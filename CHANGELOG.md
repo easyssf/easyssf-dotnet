@@ -387,6 +387,11 @@ prereleases follow the Java development line (`0.7.0-alpha.N` alongside `0.7.0-S
 
 ### Fixed
 
+- A polled SET that a transmitter lists under an empty key was never reported and came again with
+  every poll: an acknowledgement refused an empty `jti`, so the report was not made. It is kept
+  by the poller itself now, as the report of any other key a database does not keep; Oracle
+  Database takes an empty string for NULL, which the column of the `jti` does not allow. As in
+  easyssf for Java, which found it there.
 - `DbSsfTokenRevocationStore` failed on the id of a session or a subject, or an issuer, longer than
   255 characters on a database that enforces the column, and on PostgreSQL on one with U+0000: the
   revocation did not take effect, the handler failed and the SET was delivered again for good. Such

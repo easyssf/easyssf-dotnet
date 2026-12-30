@@ -12,7 +12,9 @@ public sealed record SsfPendingAck
     /// <param name="errorDescription">a description of the error, may be <see langword="null"/></param>
     public SsfPendingAck(string jti, string? errorCode, string? errorDescription)
     {
-        ArgumentException.ThrowIfNullOrWhiteSpace(jti);
+        // whatever the transmitter listed a SET under, an empty key as well: a SET that cannot
+        // be reported is delivered again for good
+        ArgumentNullException.ThrowIfNull(jti);
         if (errorCode is null && errorDescription is not null)
         {
             throw new ArgumentException("an acknowledgement has no error description", nameof(errorDescription));

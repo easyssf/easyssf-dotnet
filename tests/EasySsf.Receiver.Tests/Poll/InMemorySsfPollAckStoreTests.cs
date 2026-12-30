@@ -48,7 +48,9 @@ public class InMemorySsfPollAckStoreTests
     {
         Assert.ThrowsAny<ArgumentException>(() => SsfPendingAck.Error("jti", null!, "x"));
         Assert.Throws<ArgumentException>(() => new SsfPendingAck("jti", null, "description without code"));
-        Assert.Throws<ArgumentException>(() => SsfPendingAck.Ack(""));
+        Assert.Throws<ArgumentNullException>(() => SsfPendingAck.Ack(null!));
+        // whatever a transmitter listed a SET under is reported under it, an empty key as well
+        Assert.Equal("", SsfPendingAck.Error("", "invalid_request", null).Jti);
         Assert.False(SsfPendingAck.Ack("jti").IsError);
     }
 }

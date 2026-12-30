@@ -138,6 +138,30 @@ public sealed class DbSharedReceiversTests
     }
 
     /// <summary>
+    /// Oracle Database takes an empty string for NULL, which the column of the jti does not
+    /// allow: the poller keeps the report for an empty key itself, on every database, as it does
+    /// for any other key a database does not keep.
+    /// </summary>
+    [Theory]
+    [MemberData(nameof(TestDatabase.All), MemberType = typeof(TestDatabase))]
+    public async Task SetListedUnderAnEmptyKeyIsReportedAndNotDeliveredAgain(string database)
+    {
+        await using Setup setup = await Setup.CreateAsync(database);
+        Receiver receiver = setup.Receiver();
+        setup.Transmitter.QueueSet("", "not-a-set");
+        Assert.Equal(1, await receiver.Poller.PollNowAsync());
+        Assert.Equal([""], setup.Transmitter.ReportedErrors.Keys);
+        // the store is not asked
+        Assert.Equal(0, await setup.AckStore.CountAsync(setup.Transmitter.Issuer));
+        Assert.Equal(0, await receiver.Poller.PollNowAsync());
+        // a key of blanks is a key as any other, which a store keeps
+        setup.Transmitter.QueueSet("  ", "not-a-set");
+        Assert.Equal(1, await receiver.Poller.PollNowAsync());
+        Assert.Equal(["", "  "], setup.Transmitter.ReportedErrors.Keys);
+        Assert.Equal(0, await receiver.Poller.PollNowAsync());
+    }
+
+    /// <summary>
     /// The acknowledgement table keeps the jti in a column of 255 characters, which PostgreSQL
     /// enforces and SQLite does not. A SET with a longer one is rejected, and the rejection reaches
     /// the transmitter all the same, so that the SET is not delivered again and again.
