@@ -298,6 +298,14 @@ public sealed class SsfDataOptions
     public string TablePrefix { get; set; } = "EASYSSF_";
 
     /// <summary>
+    /// The database to take the one of the application for, where it is compatible with another
+    /// and is known under a name of its own, or under none: <c>PostgreSql</c>, <c>MySql</c>,
+    /// <c>MariaDb</c>, <c>Oracle</c>, <c>SqlServer</c> or <c>Sqlite</c>. The tables and statements
+    /// are the ones of that database. By default the one the provider of the connections names.
+    /// </summary>
+    public EasySsf.Core.Data.SsfDbDatabase? Database { get; set; }
+
+    /// <summary>
     /// How often expired rows (processed SETs past <c>Dedup:Retention</c>, revocations past
     /// <c>Revocation:Ttl</c>, acknowledgements past <see cref="AckRetention"/>) are purged. The
     /// stores also purge when they are written to; zero turns the periodic cleanup off. 15 minutes

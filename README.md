@@ -597,6 +597,7 @@ it.
 | `Data:Enabled` | `true` | Keep the state in the database once `AddDatabaseStores()` was called. |
 | `Data:InitializeSchema` | `Embedded` | When to create the tables and apply the numbered migrations of their schema: `Embedded` (SQLite), `Always` or `Never`. With `Never` a version table that says the tables are behind this release fails the start. |
 | `Data:TablePrefix` | `EASYSSF_` | Prefix of the table names. |
+| `Data:Database` | the one the provider of the connections names | The database to take the one of the application for, where it is compatible with another and known under a name of its own, or under none: `PostgreSql`, `MySql`, `MariaDb`, `Oracle`, `SqlServer` or `Sqlite`, in any case. The tables and statements are the ones of that database. |
 | `Data:CleanupInterval` | `00:15:00` | How often expired rows are purged; `00:00:00` turns it off. |
 | `Data:AckRetention` | `7.00:00:00` | How long the database store keeps a poll acknowledgement no request managed to deliver. |
 | `Data:AckDeleteBatchSize` | `100` | How many delivered acknowledgements one `DELETE` of the database store removes at once. |

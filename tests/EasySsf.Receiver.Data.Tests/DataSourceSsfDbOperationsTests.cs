@@ -42,6 +42,85 @@ public sealed class DataSourceSsfDbOperationsTests
         await Assert.ThrowsAsync<ArgumentException>(() => jdbc.UpdateAsync("INSERT INTO T (ID, NOTE) VALUES (?, ?)", ["d", "e", "f"]).AsTask());
     }
 
+    /// <summary>
+    /// Operations that note what they are asked to run, of a database the stores do not know.
+    /// </summary>
+    private sealed class NotingDb(List<string> run) : ISsfDbOperations
+    {
+        public ValueTask<int> UpdateAsync(string sql, object?[] args, CancellationToken cancellationToken = default)
+        {
+            run.Add("update " + sql + " [" + string.Join(", ", args) + "]");
+            return ValueTask.FromResult(3);
+        }
+
+        public ValueTask<IReadOnlyList<T>> QueryAsync<T>(string sql, int maxRows, Func<System.Data.Common.DbDataReader, T> mapper, object?[] args,
+                CancellationToken cancellationToken = default)
+        {
+            run.Add("query " + sql + " at most " + maxRows);
+            return ValueTask.FromResult<IReadOnlyList<T>>([]);
+        }
+
+        public ValueTask<IReadOnlyList<T>> QueryAsync<T>(string sql, Func<System.Data.Common.DbDataReader, T> mapper, object?[] args,
+                CancellationToken cancellationToken = default)
+        {
+            run.Add("query " + sql + " [" + string.Join(", ", args) + "]");
+            return ValueTask.FromResult<IReadOnlyList<T>>([]);
+        }
+
+        public ValueTask ExecuteAsync(string sql, CancellationToken cancellationToken = default)
+        {
+            run.Add("execute " + sql);
+            return ValueTask.CompletedTask;
+        }
+
+        public ValueTask<bool> TableExistsAsync(string table, CancellationToken cancellationToken = default)
+        {
+            return ValueTask.FromResult(table == "THERE");
+        }
+
+        public ValueTask<string?> DatabaseProductNameAsync(CancellationToken cancellationToken = default)
+        {
+            return ValueTask.FromResult<string?>("EnterpriseDB");
+        }
+    }
+
+    [Fact]
+    public async Task OperationsUnderAnotherNameRunEverythingAsTheOnesTheyAreOf()
+    {
+        List<string> run = [];
+        ISsfDbOperations database = new NotingDb(run);
+        ISsfDbOperations named = database.WithDatabase(SsfDbDatabase.PostgreSql);
+        Assert.Equal("PostgreSQL", await named.DatabaseProductNameAsync());
+        Assert.Equal("EnterpriseDB", await database.DatabaseProductNameAsync());
+        Assert.Equal(3, await named.UpdateAsync("U", [1, "a"]));
+        await named.QueryAsync("Q", reader => reader.GetString(0), [2]);
+        // with the limit of the database, not cut after all rows were read
+        await named.QueryAsync("L", 5, reader => reader.GetString(0), []);
+        await named.ExecuteAsync("E");
+        Assert.True(await named.TableExistsAsync("THERE"));
+        Assert.False(await named.TableExistsAsync("ELSEWHERE"));
+        Assert.Equal(["update U [1, a]", "query Q [2]", "query L at most 5", "execute E"], run);
+        // named once more, it is the database under the new name, and under none its own
+        Assert.Equal("MySQL", await named.WithDatabase(SsfDbDatabase.MySql).DatabaseProductNameAsync());
+        Assert.Same(database, named.WithDatabase(null));
+        Assert.Same(database, database.WithDatabase(null));
+    }
+
+    [Fact]
+    public void DatabasesAreKnownByTheNamesOfTheirProductsInAnyCase()
+    {
+        Assert.Equal(SsfDbDatabase.SqlServer, SsfDbDatabases.Of("microsoft sql server"));
+        Assert.Equal("Microsoft SQL Server", SsfDbDatabase.SqlServer.ProductName());
+        Assert.Equal(SsfDbDatabase.PostgreSql, SsfDbDatabases.Of("PostgreSQL"));
+        Assert.Null(SsfDbDatabases.Of("EnterpriseDB"));
+        Assert.Null(SsfDbDatabases.Of(null));
+        // every one of them by its own name, which is the one the scripts and the dialects go by
+        Assert.All(Enum.GetValues<SsfDbDatabase>(), database => Assert.Equal(database, SsfDbDatabases.Of(database.ProductName())));
+        Assert.Equal("mariadb", DbSsfScripts.Database(SsfDbDatabase.MariaDb.ProductName()));
+        Assert.Equal("mysql", DbSsfScripts.Database(SsfDbDatabase.MySql.ProductName()));
+        Assert.Throws<ArgumentOutOfRangeException>(() => ((SsfDbDatabase)99).ProductName());
+    }
+
     [Fact]
     public void TellsEmbeddedDatabasesApart()
     {

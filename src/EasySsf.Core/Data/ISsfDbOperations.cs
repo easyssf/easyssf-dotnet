@@ -78,4 +78,21 @@ public interface ISsfDbOperations
     {
         return ValueTask.FromResult<string?>(null);
     }
+
+    /// <summary>
+    /// These operations for a database that is to be taken for another one than it is known as:
+    /// a database that speaks the SQL of PostgreSQL or of MySQL through a provider the stores do
+    /// not know, for instance. The stores choose their statements and their schema by the name,
+    /// so a database they do not know by its name gets the ones of the database it is compatible
+    /// with.
+    /// </summary>
+    /// <param name="database">the database to take this one for; <see langword="null"/> for the one it is known as</param>
+    /// <returns>
+    /// operations that run everything as these do and answer <see cref="DatabaseProductNameAsync"/>
+    /// with the name of the given database; these operations for <see langword="null"/>
+    /// </returns>
+    ISsfDbOperations WithDatabase(SsfDbDatabase? database)
+    {
+        return (database is { } named) ? new NamedSsfDbOperations(this, named.ProductName()) : this;
+    }
 }

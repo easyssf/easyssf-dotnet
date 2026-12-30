@@ -631,6 +631,9 @@ are compared exactly under every collation. Tested on SQLite, PostgreSQL, MySQL 
   on `(KIND, ISSUER_KEY, STATUS, NEXT_ATTEMPT_AT)`, and the count takes some twenty milliseconds
   there. On MySQL and MariaDB the test also looks at how many rows a statement is expected to
   read, as they say `ref` or `range` for an index they read half of.
+- **A database that is compatible with another**, PostgreSQL or MySQL for instance, and that
+  the stores do not know by the provider of its connections gets the statements and the scripts
+  of that one: give the stores `db.WithDatabase(SsfDbDatabase.PostgreSql)`.
 - **Several transmitters** share the tables: every row has its issuer, and a store is made for one.
 - **Several nodes.** `DbSsfOutboxStore.DueAsync` hands a SET to one node at a time: a node claims
   the rows it was handed for `ClaimLease`, five minutes, and writes back what became of them. A

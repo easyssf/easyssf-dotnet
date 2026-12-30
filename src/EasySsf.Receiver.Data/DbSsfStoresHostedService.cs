@@ -27,7 +27,7 @@ public sealed class DbSsfStoresHostedService(IServiceProvider services, IOptions
         }
         DbSsfStores stores = services.GetService(typeof(DbSsfStores)) as DbSsfStores
             ?? throw new InvalidOperationException("DbSsfStores is not registered, call AddDatabaseStores()");
-        bool create = SsfReceiverDataExtensions.CreateTables(receiver.Data, stores.Db);
+        bool create = SsfReceiverDataExtensions.CreateTables(receiver.Data, stores);
         await PrepareSchemaAsync(stores.Db, receiver.Data.TablePrefix, create, cancellationToken).ConfigureAwait(false);
         List<IDbSsfExpiringStore> expiring = [];
         if (receiver.Dedup.Enabled)

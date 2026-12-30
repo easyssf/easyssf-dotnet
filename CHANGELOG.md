@@ -289,6 +289,15 @@ prereleases follow the Java development line (`0.7.0-alpha.N` alongside `0.7.0-S
   application that passes on what it hears as SETs of its own. No Docker and no Keycloak.
 - The README says how a receiver accepts SETs signed with `ES256`, which stays off by default as
   in the Java library ("Accepting ES256").
+- A database that is compatible with another and that the stores do not know by its provider can
+  be taken for that other one. `SsfDbDatabase` in `EasySsf.Core.Data` names the databases the
+  stores have tables and statements for (`Sqlite`, `PostgreSql`, `MySql`, `MariaDb`, `Oracle`,
+  `SqlServer`), `SsfDbDatabases.ProductName` gives the name each is known by, and
+  `ISsfDbOperations.WithDatabase(database)` returns operations that answer with that name, by
+  which the stores choose. For the stores of the receiver: `EasySsf:Receiver:Data:Database`,
+  `postgresql` for a database that speaks its SQL for instance. A MariaDB server behind a
+  provider of MySQL needs no setting, it is told by the version it reports. As in easyssf for
+  Java.
 - **For code that produces what a receiver reads**, in `EasySsf.Core`:
   `SsfTransmitterMetadata.CreateBuilder(issuer)` writes the metadata of a transmitter, a method for
   each member of SSF 1.0, section 7.1 and `Claim(name, value)` for any other, and `Parse` and the

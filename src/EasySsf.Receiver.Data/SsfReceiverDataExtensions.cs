@@ -78,11 +78,17 @@ public static class SsfReceiverDataExtensions
         {
             SsfReceiverOptions options = provider.GetRequiredService<IOptions<SsfReceiverOptions>>().Value;
             SsfDataOptions data = options.Data;
-            ISsfDbOperations db = operations(provider);
+            // under the name the configuration gives it, where it is to be taken for a database it is compatible with
+            ISsfDbOperations given = operations(provider);
+            ISsfDbOperations db = given.WithDatabase(data.Database);
             DbSsfJtiDedupStore dedupStore = new(db, data.TablePrefix) { Retention = options.Dedup.Retention, Lease = options.Dedup.Lease };
             DbSsfTokenRevocationStore revocationStore = new(db, options.Revocation.Ttl, data.TablePrefix);
             DbSsfPollAckStore ackStore = new(db, data.TablePrefix) { Retention = data.AckRetention, DeleteBatchSize = data.AckDeleteBatchSize };
-            return new DbSsfStores(db, dedupStore, revocationStore, ackStore);
+            // asked of the operations as they are: what they are taken for does not make a database embedded
+            return new DbSsfStores(db, dedupStore, revocationStore, ackStore)
+            {
+                Embedded = given is DataSourceSsfDbOperations dataSource && dataSource.IsEmbeddedDatabase(),
+            };
         });
         builder.ReplaceDefaultStore<ISsfJtiDedupStore>(provider =>
         {
@@ -110,13 +116,13 @@ public static class SsfReceiverDataExtensions
     /// <summary>
     /// Whether the tables are to be created, by <c>Data:InitializeSchema</c>.
     /// </summary>
-    internal static bool CreateTables(SsfDataOptions data, ISsfDbOperations db)
+    internal static bool CreateTables(SsfDataOptions data, DbSsfStores stores)
     {
         return data.InitializeSchema switch
         {
             SsfSchemaInitialization.Always => true,
             SsfSchemaInitialization.Never => false,
-            _ => db is DataSourceSsfDbOperations dataSource && dataSource.IsEmbeddedDatabase(),
+            _ => stores.Embedded,
         };
     }
 
@@ -135,6 +141,12 @@ public sealed class DbSsfStores
         RevocationStore = revocationStore;
         AckStore = ackStore;
     }
+
+    /// <summary>
+    /// Whether the database is an embedded one (SQLite), which the tables are created in by
+    /// default.
+    /// </summary>
+    internal bool Embedded { get; init; }
 
     /// <summary>
     /// What the stores run their statements with.

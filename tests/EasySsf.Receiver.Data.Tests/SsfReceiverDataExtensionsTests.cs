@@ -51,6 +51,31 @@ public sealed class SsfReceiverDataExtensionsTests : IClassFixture<TestTransmitt
     }
 
     [Fact]
+    public async Task DatabaseIsTakenForTheOneTheConfigurationNamesAndStaysEmbeddedIfItIs()
+    {
+        await using TestDatabase db = await TestDatabase.OpenAsync(TestDatabase.Sqlite);
+        ServiceCollection services = new();
+        services.AddReceiver(ReceiverServices.Settings(_transmitter, ("EasySsf:Receiver:Data:Database", "postgresql")), _transmitter)
+            .AddDatabaseStores(_ => db.Db);
+        await using ServiceProvider provider = services.BuildServiceProvider();
+        DbSsfStores stores = provider.GetRequiredService<DbSsfStores>();
+        Assert.Equal("PostgreSQL", await stores.Db.DatabaseProductNameAsync());
+        Assert.Equal("SQLite", await db.Db.DatabaseProductNameAsync());
+        // what it is taken for does not change where the tables are created by default
+        await StartAsync(provider);
+        Assert.True(await db.Db.TableExistsAsync("EASYSSF_PROCESSED_SET"));
+        await provider.GetRequiredService<ISsfTokenRevocationStore>().RevokeSessionAsync(_transmitter.Issuer, "s1");
+        Assert.Equal(1, await db.CountAsync("EASYSSF_REVOCATION"));
+        await StopAsync(provider);
+
+        // without the setting it is the database the provider of the connections names
+        ServiceCollection plain = new();
+        plain.AddReceiver(ReceiverServices.Settings(_transmitter), _transmitter).AddDatabaseStores(_ => db.Db);
+        await using ServiceProvider unnamed = plain.BuildServiceProvider();
+        Assert.Same(db.Db, unnamed.GetRequiredService<DbSsfStores>().Db);
+    }
+
+    [Fact]
     public async Task TablesAreOnlyCreatedWhereConfiguredAndAMissingTableFailsTheStartWithTheStatements()
     {
         await using TestDatabase db = await TestDatabase.OpenAsync(TestDatabase.Sqlite);
