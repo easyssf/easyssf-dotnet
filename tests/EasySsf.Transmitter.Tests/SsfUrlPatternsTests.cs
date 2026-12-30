@@ -31,6 +31,9 @@ public sealed class SsfUrlPatternsTests
     [InlineData("https://receiver.example/ssf/#fragment")]
     [InlineData("*")]
     [InlineData("://*")]
+    // a prefix is the path a URL begins with, which has no query
+    [InlineData("https://receiver.example/push?tenant=*")]
+    [InlineData("https://receiver.example/push?*")]
     // a pattern no push endpoint fits: its path is one no URL may have
     [InlineData("https://receiver.example/ssf/.")]
     [InlineData("https://receiver.example/ssf/..")]
@@ -88,6 +91,17 @@ public sealed class SsfUrlPatternsTests
         Assert.False(SsfUrlPatterns.Matches(wellKnown, new Uri("https://receiver.example/./push")));
         Assert.False(SsfUrlPatterns.Matches(wellKnown, new Uri("https://receiver.example/../push")));
         Assert.False(SsfUrlPatterns.Matches(wellKnown, new Uri("https://receiver.example/.")));
+    }
+
+    [Fact]
+    public void QueryOfAUrlIsWhateverItIsUnderAPrefixAndPartOfAUrlThatIsNamedExactly()
+    {
+        string[] patterns = ["https://receiver.example/ssf/*", "https://receiver.example/exact?tenant=a"];
+        SsfUrlPatterns.Validate(patterns);
+        Assert.True(SsfUrlPatterns.Matches(patterns, new Uri("https://receiver.example/ssf/push?tenant=b")));
+        Assert.True(SsfUrlPatterns.Matches(patterns, new Uri("https://receiver.example/exact?tenant=a")));
+        Assert.False(SsfUrlPatterns.Matches(patterns, new Uri("https://receiver.example/exact?tenant=b")));
+        Assert.False(SsfUrlPatterns.Matches(patterns, new Uri("https://receiver.example/exact")));
     }
 
     [Fact]

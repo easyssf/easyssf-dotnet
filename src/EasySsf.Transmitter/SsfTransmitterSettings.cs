@@ -333,9 +333,10 @@ public sealed class SsfOutboxSettings
 /// <list type="bullet">
 /// <item>a URL with scheme, host and path, which a URL has to be exactly:
 /// <c>https://receiver.example/ssf/push</c></item>
-/// <item>such a URL followed by <c>*</c>, which a URL has to begin with:
+/// <item>such a URL without a query, followed by <c>*</c>, which a URL has to begin with:
 /// <c>https://receiver.example/ssf/*</c>. Scheme, host and port are always the ones of the
-/// pattern; there is no wildcard for a part of a host</item>
+/// pattern; there is no wildcard for a part of a host. It is the path that is compared, so the
+/// query of the URL is whatever the receiver chose</item>
 /// <item>a scheme followed by <c>://*</c>, for every URL of that scheme: <c>http://*</c>. It says
 /// nothing about where, so it is for development</item>
 /// </list>
@@ -366,6 +367,13 @@ public static class SsfUrlPatterns
             {
                 throw new ArgumentException(
                     "A URL pattern is a URL with scheme, host and path, with * at its end at most, or a scheme followed by ://*: " + pattern,
+                    nameof(patterns));
+            }
+            // what a prefix is compared with is the path of a URL, which has no query: a prefix
+            // with one would fit no URL
+            if (pattern.EndsWith('*') && url.Contains('?'))
+            {
+                throw new ArgumentException("A URL pattern that ends with * has no query, as it is the path a URL has to begin with: " + pattern,
                     nameof(patterns));
             }
             // a pattern that ends with a dot before its star still stands for names such as .well-known

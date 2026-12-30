@@ -133,7 +133,7 @@ await transmitter.PublishAsync(SsfCaepEvent.Of("CaepSessionRevoked", null)!, Ssf
 | `Receivers:<name>:Audience` | the name | The `aud` of the streams and SETs of the receiver. |
 | `Receivers:<name>:Events` | all | The event types the receiver may get, out of `EventsSupported`; the name of an event family for all of its. |
 | `Receivers:<name>:DeliveryMethods` | all | The delivery methods the receiver may ask for, out of `DeliveryMethods`. |
-| `Receivers:<name>:PushEndpointPatterns` | any | Where the SETs of the receiver may be pushed: a URL with a path, or such a URL with `*` at its end. Scheme, host and port are always the ones of the pattern. |
+| `Receivers:<name>:PushEndpointPatterns` | any | Where the SETs of the receiver may be pushed: a URL with a path, or such a URL without a query and with `*` at its end, under which the query of the endpoint is whatever the receiver chose. Scheme, host and port are always the ones of the pattern. |
 | `Receivers:<name>:MinVerificationInterval` | | In place of `MinVerificationInterval` for this receiver; zero for no limit. |
 | `Receivers:<name>:DefaultStreamStatus` | `Enabled` | The status of a stream of the receiver when it was created: `Enabled`, `Paused` or `Disabled`. |
 | `Receivers:<name>:InactivityTimeout` | | In place of `InactivityTimeout` for this receiver; zero for a stream that does not expire. |
