@@ -220,6 +220,12 @@ public sealed class DbSsfTokenRevocationStore : ISsfTokenRevocationStore, IDbSsf
             {
                 // revoked by another instance at the same time: its row is updated with the next round
             }
+            catch (SsfDbDuplicateKeyException ex)
+            {
+                // not recorded: the handler fails and the SET is delivered again
+                throw new SsfDbException("The revocation could not be recorded, as other instances kept changing it; it is tried again when the SET"
+                    + " is delivered again", null, ex);
+            }
         }
     }
 

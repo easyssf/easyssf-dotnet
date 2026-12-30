@@ -626,6 +626,131 @@ public sealed class DbSsfStoresTests
     }
 
     /// <summary>
+    /// Two instances get a revocation of the same subject at the same moment, the events of two
+    /// sessions for instance. The one with the more recent time finds no row yet, and the other one
+    /// writes its older row before the first goes on.
+    /// </summary>
+    [Theory]
+    [MemberData(nameof(TestDatabase.All), MemberType = typeof(TestDatabase))]
+    public async Task MoreRecentRevocationIsKeptWhenAnOlderOneIsWrittenBetweenItsStatements(string database)
+    {
+        await using Stores stores = await Stores.CreateAsync(database);
+        DbSsfTokenRevocationStore other = stores.RevocationStore();
+        DateTimeOffset older = Now.AddSeconds(-60);
+        string update = new SsfReceiverDbStatements(Prefix).RevocationUpdate;
+        bool interleaved = false;
+        DbSsfTokenRevocationStore store = new(new Interleaving(stores.Database.Db, async (sql, updated) =>
+        {
+            if (sql == update && updated == 0 && !interleaved)
+            {
+                interleaved = true;
+                await other.RevokeSubjectAsync(Issuer, "alice", older);
+            }
+            return updated;
+        }), TimeSpan.FromMinutes(10), Prefix, stores.Clock);
+
+        await store.RevokeSubjectAsync(Issuer, "alice", Now);
+
+        Assert.True(interleaved);
+        // a token issued between the two revocations is revoked: the older row alone would let it through
+        Assert.Equal(Now, await store.GetSubjectRevokedAtAsync(Issuer, "alice"));
+        Assert.True(await store.IsRevokedAsync(Issuer, null, "alice", Now.AddSeconds(-30)));
+    }
+
+    [Theory]
+    [MemberData(nameof(TestDatabase.All), MemberType = typeof(TestDatabase))]
+    public async Task RevocationThatLosesTheInsertToAMoreRecentOneLeavesThatOne(string database)
+    {
+        await using Stores stores = await Stores.CreateAsync(database);
+        DbSsfTokenRevocationStore other = stores.RevocationStore();
+        DateTimeOffset later = Now.AddSeconds(60);
+        string update = new SsfReceiverDbStatements(Prefix).RevocationUpdate;
+        bool interleaved = false;
+        DbSsfTokenRevocationStore store = new(new Interleaving(stores.Database.Db, async (sql, updated) =>
+        {
+            if (sql == update && updated == 0 && !interleaved)
+            {
+                interleaved = true;
+                await other.RevokeSubjectAsync(Issuer, "alice", later);
+            }
+            return updated;
+        }), TimeSpan.FromMinutes(10), Prefix, stores.Clock);
+
+        await store.RevokeSubjectAsync(Issuer, "alice", Now);
+
+        Assert.True(interleaved);
+        Assert.Equal(later, await store.GetSubjectRevokedAtAsync(Issuer, "alice"));
+    }
+
+    /// <summary>
+    /// A revocation other instances keep getting in the way of is not taken for recorded: it
+    /// fails after some attempts, its handler with it, and the SET is delivered again.
+    /// </summary>
+    [Theory]
+    [MemberData(nameof(TestDatabase.All), MemberType = typeof(TestDatabase))]
+    public async Task RevocationThatCannotBeRecordedFailsAndSaysSo(string database)
+    {
+        await using Stores stores = await Stores.CreateAsync(database);
+        await stores.RevocationStore().RevokeSubjectAsync(Issuer, "alice", Now);
+        SsfReceiverDbStatements statements = new(Prefix);
+        int rounds = 0;
+        // a row that is there for the insert and gone for every update, as one that other
+        // instances remove and write again
+        DbSsfTokenRevocationStore store = new(new Interleaving(stores.Database.Db, (sql, updated) =>
+        {
+            rounds += (sql == statements.RevocationUpdate) ? 1 : 0;
+            return ValueTask.FromResult((sql == statements.RevocationUpdate || sql == statements.RevocationExtend) ? 0 : updated);
+        }), TimeSpan.FromMinutes(10), Prefix, stores.Clock);
+
+        SsfDbException ex = await Assert.ThrowsAnyAsync<SsfDbException>(() => store.RevokeSubjectAsync(Issuer, "alice", Now.AddSeconds(-60)).AsTask());
+
+        Assert.IsNotType<SsfDbDuplicateKeyException>(ex);
+        Assert.Contains("could not be recorded", ex.Message);
+        Assert.DoesNotContain("alice", ex.Message);
+        Assert.Equal(10, rounds);
+    }
+
+    /// <summary>
+    /// The operations of a test, with something that happens right after a statement ran and
+    /// that says how many rows the store is told it changed: what another instance does between
+    /// two statements of a store.
+    /// </summary>
+    private sealed class Interleaving(ISsfDbOperations db, Func<string, int, ValueTask<int>> afterUpdate) : ISsfDbOperations
+    {
+        public async ValueTask<int> UpdateAsync(string sql, object?[] args, CancellationToken cancellationToken = default)
+        {
+            return await afterUpdate(sql, await db.UpdateAsync(sql, args, cancellationToken));
+        }
+
+        public ValueTask<IReadOnlyList<T>> QueryAsync<T>(string sql, int maxRows, Func<System.Data.Common.DbDataReader, T> mapper, object?[] args,
+                CancellationToken cancellationToken = default)
+        {
+            return db.QueryAsync(sql, maxRows, mapper, args, cancellationToken);
+        }
+
+        public ValueTask<IReadOnlyList<T>> QueryAsync<T>(string sql, Func<System.Data.Common.DbDataReader, T> mapper, object?[] args,
+                CancellationToken cancellationToken = default)
+        {
+            return db.QueryAsync(sql, mapper, args, cancellationToken);
+        }
+
+        public ValueTask ExecuteAsync(string sql, CancellationToken cancellationToken = default)
+        {
+            return db.ExecuteAsync(sql, cancellationToken);
+        }
+
+        public ValueTask<bool> TableExistsAsync(string table, CancellationToken cancellationToken = default)
+        {
+            return db.TableExistsAsync(table, cancellationToken);
+        }
+
+        public ValueTask<string?> DatabaseProductNameAsync(CancellationToken cancellationToken = default)
+        {
+            return db.DatabaseProductNameAsync(cancellationToken);
+        }
+    }
+
+    /// <summary>
     /// Several instances that learn of revocations of one subject at the same moment, each with
     /// another time: the most recent one is what is kept, whoever writes last.
     /// </summary>
