@@ -3,6 +3,7 @@ using System.Text.Json;
 using EasySsf.Core.Metadata;
 using EasySsf.Transmitter.Auth;
 using EasySsf.Transmitter.Http;
+using EasySsf.Transmitter.Set;
 
 namespace EasySsf.Transmitter.Tests;
 
@@ -33,6 +34,30 @@ public sealed class SsfTransmitterEndpointsTests : IAsyncLifetime
             ["Access-Control-Request-Method"] = "GET",
             ["Access-Control-Request-Headers"] = "x-requested-with",
         }));
+    }
+
+    /// <summary>
+    /// A published key is for verifying and says nothing that keeps a verifier from taking it: a
+    /// JWK that names the operations of the private key, <c>"key_ops":["sign"]</c>, is refused by
+    /// Web Crypto when it is imported to verify with (RFC 7517, section 4.3).
+    /// </summary>
+    [Fact]
+    public void PublishedKeysAreForVerifyingAlsoTheOneOfASignerThatWasReplaced()
+    {
+        using SsfSetSigner former = new(System.Security.Cryptography.ECDsa.Create(System.Security.Cryptography.ECCurve.NamedCurves.nistP384), "ec-1");
+        using SsfSetSigner current = SsfSetSigner.Generate("rsa-2").Retiring(former);
+        System.Text.Json.Nodes.JsonArray keys = current.JwkSet()["keys"]!.AsArray();
+        Assert.Equal(["alg", "e", "kid", "kty", "n", "use"], keys[0]!.AsObject().Select(member => member.Key).Order(StringComparer.Ordinal));
+        Assert.Equal(["alg", "crv", "kid", "kty", "use", "x", "y"], keys[1]!.AsObject().Select(member => member.Key).Order(StringComparer.Ordinal));
+        Assert.All(keys, key =>
+        {
+            // for signatures, which a verifier reads as "verify with it"; no operations, and nothing private
+            Assert.Equal("sig", key!["use"]!.GetValue<string>());
+            Assert.Null(key["key_ops"]);
+            Assert.Null(key["d"]);
+        });
+        Assert.Equal(("rsa-2", "RS256", "ec-1", "ES384"), (keys[0]!["kid"]!.GetValue<string>(), keys[0]!["alg"]!.GetValue<string>(),
+            keys[1]!["kid"]!.GetValue<string>(), keys[1]!["alg"]!.GetValue<string>()));
     }
 
     // ---- a page of another origin (CORS)
