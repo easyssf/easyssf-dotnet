@@ -281,6 +281,35 @@ public sealed class RevocationTests : IDisposable
         Assert.Contains("validated alice", seen);
     }
 
+    /// <summary>
+    /// A receiver that is switched off takes no SETs: neither is there a push endpoint, shared or
+    /// of a transmitter, nor is anything handled or revoked.
+    /// </summary>
+    [Theory]
+    [InlineData("Shared")]
+    [InlineData("Both")]
+    public async Task ReceiverThatIsSwitchedOffTakesNoPush(string endpoints)
+    {
+        List<string> handled = [];
+        await using ReceiverApp app = await ReceiverApp.StartAsync(new Dictionary<string, string?>
+        {
+            ["EasySsf:Receiver:Enabled"] = "false",
+            ["EasySsf:Receiver:TransmitterIssuer"] = _transmitter.Issuer,
+            ["EasySsf:Receiver:ExpectedAudience"] = TestTransmitter.Audience,
+            ["EasySsf:Receiver:Push:Endpoints"] = endpoints,
+        }, configure: builder => builder.Services.AddSingleton(EasySsf.Receiver.Event.SsfEventHandler.For("CaepSessionRevoked", (context, _) =>
+        {
+            handled.Add(context.EventToken.Jti);
+            return Task.CompletedTask;
+        })), transmitters: _transmitter);
+        string set = _transmitter.Set("CaepSessionRevoked", Complex(IssSub(_transmitter.Issuer, "alice"), Opaque("session-1")));
+        Assert.Equal(HttpStatusCode.NotFound, (await app.PushAsync(set)).StatusCode);
+        Assert.Equal(HttpStatusCode.NotFound, (await app.PushAsync(set, path: "/ssf/push/default")).StatusCode);
+        Assert.Empty(handled);
+        EasySsf.Receiver.Revocation.ISsfTokenRevocationStore revocations = app.Services.GetRequiredService<EasySsf.Receiver.Revocation.ISsfTokenRevocationStore>();
+        Assert.False(await revocations.IsRevokedAsync(_transmitter.Issuer, "session-1", "alice", DateTimeOffset.UtcNow.AddMinutes(-1)));
+    }
+
     [Fact]
     public async Task CookiesThatOutliveTheRevocationTtlFailTheStart()
     {

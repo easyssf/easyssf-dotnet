@@ -29,6 +29,7 @@ public static class SsfPushEndpointRouteBuilderExtensions
     /// <item><c>Both</c>.</item>
     /// </list>
     /// Requires <see cref="SsfReceiverServiceCollectionExtensions.AddSsfReceiver(IServiceCollection)"/>.
+    /// A receiver that is switched off (<c>Enabled=false</c>) has no push endpoint.
     /// </summary>
     /// <param name="endpoints">the endpoints of the application</param>
     /// <param name="pattern">the path of the shared endpoint, from which the ones per transmitter are derived; <see cref="SsfPushOptions.EndpointPath"/> if <see langword="null"/></param>
@@ -37,6 +38,14 @@ public static class SsfPushEndpointRouteBuilderExtensions
     {
         ArgumentNullException.ThrowIfNull(endpoints);
         SsfReceiverOptions options = endpoints.ServiceProvider.GetRequiredService<IOptions<SsfReceiverOptions>>().Value;
+        if (!options.Enabled)
+        {
+            // switched off entirely: no endpoint, so that no SET is verified, handled or acted on
+            endpoints.ServiceProvider.GetService<ILoggerFactory>()?.CreateLogger(typeof(SsfPushEndpointRouteBuilderExtensions))
+                .LogInformation("The SSF receiver is switched off ({Key}=false): no push endpoint is mapped",
+                    SsfReceiverDefaults.ConfigurationSection + ":Enabled");
+            return endpoints.MapGroup("");
+        }
         string path = pattern ?? options.Push.EndpointPath;
         if (string.IsNullOrWhiteSpace(path) || !path.StartsWith('/'))
         {

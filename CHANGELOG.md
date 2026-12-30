@@ -412,6 +412,9 @@ prereleases follow the Java development line (`0.7.0-alpha.N` alongside `0.7.0-S
 
 ### Fixed
 
+- `MapSsfPush()` mapped the push endpoints of a receiver that was switched off
+  (`EasySsf:Receiver:Enabled=false`), which then verified SETs, ran the handlers and recorded
+  revocations. A receiver that is switched off has no push endpoint now.
 - `DbSsfTokenRevocationStore` could keep an older time for a subject when several instances
   learned of revocations of it at the same moment: an instance that found no row and then met the
   row another one had just inserted took that row for the more recent revocation, whatever its
