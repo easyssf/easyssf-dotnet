@@ -123,7 +123,9 @@ prereleases follow the Java development line (`0.7.0-alpha.N` alongside `0.7.0-S
   A family names its event types with `RegisterEventTypes("workload-disabled", ...)`, each by what
   follows the namespace in its URI. Each gets the alias the event types of the specifications
   have, the name of the family and its own in Pascal case (`WiseWorkloadDisabled`, see `AliasOf`),
-  so no URI is written twice. And the name of a family stands for all its event types where
+  so no URI is written twice. A name that makes no absolute URI with the namespace is refused,
+  and a family of a specification answers with the alias its event type has
+  (`SsfStreamVerification`). And the name of a family stands for all its event types where
   several are listed: the event types a stream asks for
   (`SsfStreamRequest.CreateBuilder().EventsRequested("wise")`,
   `EasySsf:Receiver:Stream:EventsRequested`) and, on the transmitter, the ones it supports and a

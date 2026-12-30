@@ -287,6 +287,32 @@ public class SsfEventTypesTests
     }
 
     [Fact]
+    public void MalformedEventTypeIsRefusedBeforeItsAliasIsRegistered()
+    {
+        SsfEventFamily family = SsfEventFamily.Register("bad-uri-demo", "https://events.example.org/bad-uri-demo/");
+        Assert.Throws<ArgumentException>(() => family.RegisterEventTypes("broken%zz"));
+        Assert.Equal("BadUriDemoBrokenZz", SsfEventTypes.Resolve("BadUriDemoBrokenZz"));
+        Assert.Empty(SsfEventTypes.EventTypes(family));
+        Assert.Throws<ArgumentException>(() => family.EventType("half%2"));
+        Assert.Equal(family.Namespace + "value%20changed", family.EventType("value%20changed"));
+    }
+
+    [Fact]
+    public void FamilyAliasesResolveBackToTheBuiltInEventTypes()
+    {
+        // some aliases spell out more than the URI: SsfStreamVerification for .../ssf/event-type/verification
+        Assert.Equal("SsfStreamVerification", SsfEventFamily.Ssf.AliasOf("verification"));
+        foreach (SsfEventFamily family in SsfEventFamily.Values.Where(family => family.IsBuiltIn))
+        {
+            Assert.NotEmpty(SsfEventTypes.EventTypes(family));
+            foreach (string uri in SsfEventTypes.EventTypes(family))
+            {
+                Assert.Equal(uri, SsfEventTypes.Resolve(family.AliasOf(uri)));
+            }
+        }
+    }
+
+    [Fact]
     public void EventTypesOfAFamilyGetTheAliasesTheOnesOfTheSpecificationsHave()
     {
         // as the built-in ones are named

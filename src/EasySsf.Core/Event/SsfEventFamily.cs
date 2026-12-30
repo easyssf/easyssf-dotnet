@@ -176,20 +176,36 @@ public sealed class SsfEventFamily
         {
             throw new ArgumentException($"The name of an event type must not be empty and not hold whitespace: '{eventName}'", nameof(eventName));
         }
+        if (!IsUri(Namespace + name))
+        {
+            throw new ArgumentException($"The event type of the family {Name} must be an absolute URI: {Namespace}{name}", nameof(eventName));
+        }
         return name;
     }
 
     /// <summary>
     /// The alias of an event type of this family, as the event types of the specifications have
     /// theirs: the name of the family and the name of the event type, each word with a capital,
-    /// without what is between the words. <c>session-revoked</c> of <c>CAEP</c> is
+    /// without what is between the words. An alias an event type of a specification has takes
+    /// precedence, as some spell out more than the URI: <c>verification</c> of <c>SSF</c> is
+    /// <c>SsfStreamVerification</c>. <c>session-revoked</c> of <c>CAEP</c> is
     /// <c>CaepSessionRevoked</c>, <c>prov:create:full</c> of <c>SCIM</c> is
     /// <c>ScimProvCreateFull</c>.
     /// </summary>
     /// <param name="eventName">the name of the event type, as it ends its URI, or what <see cref="EventType"/> takes for it</param>
     public string AliasOf(string eventName)
     {
-        return PascalCase(Name) + PascalCase(EventName(eventName));
+        string name = EventName(eventName);
+        if (IsBuiltIn)
+        {
+            string uri = Namespace + name;
+            string alias = SsfEventTypes.AliasOf(uri);
+            if (alias != uri)
+            {
+                return alias;
+            }
+        }
+        return PascalCase(Name) + PascalCase(name);
     }
 
     private static string PascalCase(string name)
@@ -334,6 +350,35 @@ public sealed class SsfEventFamily
     public override string ToString()
     {
         return Name;
+    }
+
+    /// <summary>
+    /// Whether a text is an absolute URI as RFC 3986 writes one: with a scheme, every <c>%</c>
+    /// followed by two hexadecimal digits (section 2.1), and without the characters of ASCII a
+    /// URI does not have, a space, a quote, a brace or a backslash for instance (section 2).
+    /// </summary>
+    private static bool IsUri(string text)
+    {
+        if (!IsAbsoluteUri(text))
+        {
+            return false;
+        }
+        for (int i = 0; i < text.Length; i++)
+        {
+            char c = text[i];
+            if (c == '%')
+            {
+                if (i + 2 >= text.Length || !char.IsAsciiHexDigit(text[i + 1]) || !char.IsAsciiHexDigit(text[i + 2]))
+                {
+                    return false;
+                }
+            }
+            else if (c <= ' ' || c == 0x7F || "\"<>\\^`{|}".Contains(c))
+            {
+                return false;
+            }
+        }
+        return true;
     }
 
     private static bool IsAbsoluteUri(string @namespace)
