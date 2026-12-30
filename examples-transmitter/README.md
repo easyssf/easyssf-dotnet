@@ -1,8 +1,9 @@
 # Examples of the transmitter
 
-An application that is an SSF transmitter and nothing else, and one that is a receiver and a
-transmitter at once: it hears from the first and tells the services behind it. No Docker, no
-Keycloak: two ASP.NET Core applications on one machine. Not published, like the
+An application that is an SSF transmitter and nothing else; one that is a receiver and a
+transmitter at once, which hears from the first and tells the services behind it; and a trust
+domain authority that tells its relying parties what happens to its workloads, with the events
+of the OpenID WISE profile. No Docker, no Keycloak: ASP.NET Core applications on one machine. Not published, like the
 [transmitter](../src/EasySsf.Transmitter) they show, which is experimental and a proof of concept.
 The examples of the receiver are in [`examples-receiver/`](../examples-receiver).
 
@@ -10,6 +11,7 @@ The examples of the receiver are in [`examples-receiver/`](../examples-receiver)
 |---|---|---|
 | [`EasySsf.Examples.Transmitter/`](EasySsf.Examples.Transmitter) | 9003 | The place to start: `AddSsfTransmitter()` and `MapSsfTransmitter()`, two receivers, streams and SETs in a SQLite file, the header of a push encrypted. Stands on its own, see [Just a transmitter](#just-a-transmitter). |
 | [`EasySsf.Examples.Relay/`](EasySsf.Examples.Relay) | 9004 | A receiver and a transmitter in one application: it polls the transmitter above and passes the events on as SETs of its own. See [Receiver and transmitter in one](#receiver-and-transmitter-in-one). |
+| [`EasySsf.Examples.WiseTransmitter/`](EasySsf.Examples.WiseTransmitter) | 9005 | A transmitter for workload identity events, as the OpenID WISE profile (a draft) has them: all its event types, workloads and trust domains as subjects. Stands on its own, see [Workload identity events](#workload-identity-events). |
 
 ```
  curl ── something happens to a user ──▶ EasySsf.Examples.Transmitter :9003
@@ -139,6 +141,104 @@ The relay keeps everything in memory: after a restart it finds its stream at the
 again, and its services create theirs anew. It takes the subject of an event as it came; an
 application that tells its services about users under other identifiers than its identity
 provider uses registers an `ISsfSubjectMapper`.
+
+## Workload identity events
+
+`EasySsf.Examples.WiseTransmitter` is the transmitter of a trust domain authority. It tells its
+relying parties what happens to the workloads of the trust domain `trust.example.com` with the
+events of the [Workload Identity Shared Events profile](https://github.com/openid/ssf-wise-profile)
+(OpenID WISE). The profile is a **draft**: the library has no constants for its event types, as
+their names and their namespace may still change, and this example shows that none are needed.
+What is of the profile is in three places, which are what changes when the draft does:
+
+- [`appsettings.json`](EasySsf.Examples.WiseTransmitter/appsettings.json) names the family with
+  its namespace and its 26 event types (`EasySsf:EventFamilies:wise`), each by what follows the
+  namespace, and the transmitter supports the family (`EventsSupported: [ "wise" ]`). Every event
+  type has an alias from that, `WiseWorkloadDisabled`.
+- [`WiseEventType`](EasySsf.Examples.WiseTransmitter/WiseEventType.cs) says of each event type
+  whether it is about a workload or about a trust domain, and which members its payload has to
+  have.
+- [`WorkloadEvents`](EasySsf.Examples.WiseTransmitter/WorkloadEvents.cs) publishes them, built
+  member by member with `SsfGenericEvent.CreateBuilder`.
+
+How the transmitter is set up for what the profile asks of one:
+
+| The profile | In the example |
+|---|---|
+| The subject is a top-level `sub_id` in the `uri` format: a workload by its Workload Identifier, `wimse://trust.example.com/workload/payment-service` (`spiffe://...` for SPIFFE) | `SsfSubject.From(SsfSubjectIdentifiers.Uri(...))` |
+| An event about a trust domain as a whole has its origin as the subject, `wimse://trust.example.com` | the same, without a path; for the events about a federation it is the trust domain of the partner |
+| Events of one occurrence share a `txn` | `new SsfPublication(txn)`: a workload that is disabled and its credential that is revoked with it |
+| Every event has an `event_timestamp`, in seconds | `SsfGenericEvent.CreateBuilder(...).EventTimestamp(DateTimeOffset.UtcNow)` |
+| A transmitter verifies that a receiver may have the events of a subject | `DefaultSubjects: NONE`: a stream gets the events of the subjects its receiver added, and nothing before |
+| | `SsfSubjectMatchers.UriOrigin` as a service: a receiver that added the trust domain follows every workload under it |
+
+```sh
+dotnet run --project examples-transmitter/EasySsf.Examples.WiseTransmitter
+```
+
+A relying party creates a stream, follows the trust domain, and fetches what happens:
+
+```sh
+T=http://localhost:9005
+AUTH='Authorization: Bearer demo-token'
+
+# without events_requested the stream asks for every event type of the profile
+STREAM=$(curl -s -X POST $T/streams -H "$AUTH" -H 'Content-Type: application/json' \
+  -d '{"delivery":{"method":"urn:ietf:rfc:8936"}}')
+ID=$(echo "$STREAM" | jq -r .stream_id); POLL=$(echo "$STREAM" | jq -r .delivery.endpoint_url)
+
+# nothing yet: the relying party follows no subject
+curl -s -X POST "$T/workloads/payment-service/disable?reason=compromise" | jq .sets
+
+# it follows the trust domain, and with it every workload of the trust domain
+curl -s -X POST $T/subjects/add -H "$AUTH" -H 'Content-Type: application/json' \
+  -d "{\"stream_id\":\"$ID\",\"subject\":{\"format\":\"uri\",\"uri\":\"wimse://trust.example.com\"}}"
+
+# a workload is disabled and its credential revoked with it: two SETs with one txn
+curl -s -X POST "$T/workloads/payment-service/disable?reason=compromise" | jq
+
+# any other event of the profile, by its name; one about the trust domain needs no workload
+curl -s -X POST "$T/events/workload-degraded?workload=payment-service" -H 'Content-Type: application/json' \
+  -d '{"trust_level":"restricted","previous_trust_level":"full","reason":"anomaly_detected"}' | jq
+curl -s -X POST $T/events/trust-anchor-rotated -H 'Content-Type: application/json' \
+  -d '{"anchor_type":"jwks","trust_domain":"trust.example.com","new_key_id":"kid:signing-2025-q1"}' | jq
+
+# the relying party fetches the SETs and looks into them
+curl -s -X POST "$POLL" -H "$AUTH" -H 'Content-Type: application/json' -d '{}' \
+  | jq -r '.sets[]' | cut -d. -f2 | jq -R 'gsub("-";"+") | gsub("_";"/") | @base64d | fromjson | {txn, sub_id, events}'
+```
+
+The answer to a publication says how many SETs were made (`sets`), none for a stream that does not
+follow the subject or did not ask for the event.
+[`example-wise-transmitter.http`](EasySsf.Examples.WiseTransmitter/example-wise-transmitter.http)
+has a request for each of the 26 event types, with the payloads of the examples in the profile,
+for the HTTP client of an IDE.
+
+A receiver names the family the same way and holds the SETs to an age, as the profile has a
+receiver refuse events that are unreasonably old:
+
+```json
+{
+  "EasySsf": {
+    "EventFamilies": {
+      "wise": {
+        "Namespace": "https://schemas.openid.net/secevent/wise/event-type/",
+        "EventTypes": [ "workload-disabled", "credential-revoked" ]
+      }
+    },
+    "Receiver": {
+      "Stream": { "EventsRequested": [ "wise" ] },
+      "SetValidation": { "EventMaxAge": { "wise": "00:05:00" } }
+    }
+  }
+}
+```
+
+Its handlers get the events as `SsfGenericEvent`, by their type and with their payload as JSON.
+
+What the example leaves out: it has one receiver with a token and delivers any subject that
+receiver adds, and it keeps everything in memory. An authority decides which relying party may
+follow which workload, with a receiver registration for each.
 
 ## What is not here
 

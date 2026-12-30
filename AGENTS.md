@@ -40,7 +40,7 @@ order:
 | `src/EasySsf.Testing.Conformance` | The conformance harness: the suite in Testcontainers, its API client, the receiver plans, the scenarios a receiver plays (`ConformanceRun`), the expected outcome per module and `ConformancePlanRunner` | Receiver, Testcontainers |
 | `tests/EasySsf.Conformance.Receiver` | The receiver under test for the suite, an ASP.NET Core application (`CtsApplication`) with the `/cts/*` control endpoints and `/ssf/push`; also runs by hand against a local suite | Testing.Conformance, ASP.NET Core |
 | `examples-receiver/` | A resource server and an OIDC client against Keycloak (`keycloak/compose.yaml`, realm `ssf-demo`) and a SCIM provisioning example with the in-process `TestTransmitter`; not published, built with the solution | AspNetCore, Hosting, Testing |
-| `examples-transmitter/` | A transmitter on its own (SQLite stores, a signing key that is kept, push headers encrypted) and a relay that is a receiver of it and a transmitter for its services; no Docker; not published, built with the solution | Transmitter.AspNetCore, Transmitter.Data, Receiver.Hosting |
+| `examples-transmitter/` | A transmitter on its own (SQLite stores, a signing key that is kept, push headers encrypted), a relay that is a receiver of it and a transmitter for its services, and a transmitter for the events of a draft profile (OpenID WISE) that the library has no constants for; no Docker; not published, built with the solution | Transmitter.AspNetCore, Transmitter.Data, Receiver.Hosting |
 | `tests/EasySsf.*.Tests` | xUnit tests, ported from the Java modules; the AspNetCore tests start Kestrel on a random port, the Data tests run on SQLite files and, opted in, PostgreSQL, MySQL and MariaDB in Docker | the project under test, Testing |
 
 New protocol behaviour goes into `EasySsf.Receiver`, new vocabulary into `EasySsf.Core`, framework
@@ -260,6 +260,11 @@ dotnet format --verify-no-changes               # formatting per .editorconfig
   also gets a member of `SsfCaepEventKind`/`SsfRiscEventKind` (before `Other`), a row in the
   `...Kinds` static class, an `On...Async` method of the handler, and a line in the two
   `DispatchesEveryKindToItsMethod` tests.
+- **A list of event types an application writes takes the name of a family**
+  (`SsfEventTypes.ResolveAll`: `EventsRequested` of a request that is built, `EventsSupported`,
+  the `Events` of a registration); what a peer sent is event types and is read with `Resolve`
+  (`SsfStreamRequest.Parse`). `EasySsf:EventFamilies` is read, not bound, as a family is its
+  namespace or a section: a `//` comment does not go into that section.
 - **A family of event types is registered, not enumerated.** `SsfEventFamily` has constants for
   the specifications that are final and `Register(name, namespace)` for any other; a profile that
   is a draft (OpenID WISE) gets no constant, as its namespace may change. Families and aliases are
@@ -351,8 +356,8 @@ NuGet.org alone.
   repository; change the realm export there, not in a running Keycloak. Changing the ports (8080
   Keycloak, 8081 resource server, 8082 OIDC client, 8083 SCIM provisioning) means changing the
   realm export, the `appsettings.json` files and the README together.
-- The examples of the transmitter (`examples-transmitter/`, ports 9003 transmitter and 9004 relay,
-  as in the Java repository) keep their files under `examples-transmitter/data/`, which git
+- The examples of the transmitter (`examples-transmitter/`, ports 9003 transmitter, 9004 relay and
+  9005 the transmitter for the events of the OpenID WISE profile, as in the Java repository) keep their files under `examples-transmitter/data/`, which git
   ignores. `tests/EasySsf.Examples.Transmitter.Tests` start them on free ports with their files in
   a temporary directory and with `--contentRoot` set to the directory of the example: both have an
   `appsettings.json`, and only one of the two ends up next to the tests. The relay is the place

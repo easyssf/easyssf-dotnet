@@ -22,6 +22,7 @@
   <ItemGroup>
     <ProjectReference Include="..\..\examples-transmitter\EasySsf.Examples.Transmitter\EasySsf.Examples.Transmitter.csproj" />
     <ProjectReference Include="..\..\examples-transmitter\EasySsf.Examples.Relay\EasySsf.Examples.Relay.csproj" />
+    <ProjectReference Include="..\..\examples-transmitter\EasySsf.Examples.WiseTransmitter\EasySsf.Examples.WiseTransmitter.csproj" />
   </ItemGroup>
 
 </Project>

@@ -20,6 +20,7 @@
   <Folder Name="/examples-transmitter/">
     <Project Path="examples-transmitter/EasySsf.Examples.Transmitter/EasySsf.Examples.Transmitter.csproj" />
     <Project Path="examples-transmitter/EasySsf.Examples.Relay/EasySsf.Examples.Relay.csproj" />
+    <Project Path="examples-transmitter/EasySsf.Examples.WiseTransmitter/EasySsf.Examples.WiseTransmitter.csproj" />
   </Folder>
   <Folder Name="/tests/">
     <Project Path="tests/EasySsf.Core.Tests/EasySsf.Core.Tests.csproj" />

@@ -304,6 +304,12 @@ prereleases follow the Java development line (`0.7.0-alpha.N` alongside `0.7.0-S
   nothing else, with its streams and SETs in a SQLite file, a signing key that is kept and the
   header of a push encrypted, and `EasySsf.Examples.Relay`, a receiver and a transmitter in one
   application that passes on what it hears as SETs of its own. No Docker and no Keycloak.
+- **An example of a transmitter for the events of a draft profile**,
+  [`EasySsf.Examples.WiseTransmitter`](examples-transmitter/EasySsf.Examples.WiseTransmitter): a
+  trust domain authority tells its relying parties what happens to its workloads with the 26
+  event types of the OpenID WISE profile, which the library has no constants for. The
+  configuration names the family and its event types, workloads and trust domains are subjects
+  by their URI, and a trust domain a receiver follows stands for every workload under it.
 - The README says how a receiver accepts SETs signed with `ES256`, which stays off by default as
   in the Java library ("Accepting ES256").
 - **The database stores of the receiver have tables for Oracle Database and Microsoft SQL
