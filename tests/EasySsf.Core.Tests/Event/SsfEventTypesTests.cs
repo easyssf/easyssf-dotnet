@@ -230,6 +230,32 @@ public class SsfEventTypesTests
         Assert.DoesNotContain(wiseNamespace + "credential-revoked", SsfEventTypes.EventTypes());
     }
 
+    /// <summary>
+    /// Lower case is not the same name for every letter. In Java that is the dotted capital I
+    /// (U+0130); .NET leaves that one as it is and has the Kelvin sign (U+212A) instead, whose
+    /// lower case is k, which is not found as the sign.
+    /// </summary>
+    [Fact]
+    public void NamesOfTheFamiliesAreOnesTheyAreFoundBy()
+    {
+        SsfEventFamily kelvin = SsfEventFamily.Register("\u212AELVIN", "urn:family:kelvin:");
+        Assert.Equal("kelvin", "\u212AELVIN".ToLowerInvariant());
+        Assert.Null(SsfEventFamily.Named("kelvin"));
+        // and the dotted capital I, whose lower case is a name of its family here
+        SsfEventFamily dotted = SsfEventFamily.Register("D\u0130SK", "urn:family:disk:");
+        Assert.Same(dotted, SsfEventFamily.Named("D\u0130SK".ToLowerInvariant()));
+
+        IReadOnlyList<string> names = SsfEventFamily.Names;
+        Assert.Contains("caep", names);
+        Assert.Contains("ssf", names);
+        // as it was registered, where lower case is no name it is found by
+        Assert.Contains("\u212AELVIN", names);
+        Assert.DoesNotContain("kelvin", names);
+        Assert.Contains("d\u0130sk", names);
+        Assert.All(names, name => Assert.NotNull(SsfEventFamily.Named(name)));
+        Assert.Same(kelvin, SsfEventFamily.Named("\u212AELVIN"));
+    }
+
     [Fact]
     public void EventTypeIsOfTheFamilyWithTheLongerNamespace()
     {

@@ -87,10 +87,23 @@ public sealed class SsfEventFamily
     public static IReadOnlyList<SsfEventFamily> Values => _all;
 
     /// <summary>
-    /// The names of the families as a configuration writes them, in lower case, for a message that
-    /// says which there are.
+    /// The names of the families as a configuration writes them, for a message that says which
+    /// there are: in lower case where that is a name the family is found by (<see cref="Named"/>),
+    /// and as it was registered otherwise, as lower case is not the same name for every letter.
     /// </summary>
-    public static IReadOnlyList<string> Names => [.. _all.Select(family => family.Name.ToLowerInvariant())];
+    public static IReadOnlyList<string> Names
+    {
+        get
+        {
+            List<string> names = [];
+            foreach (SsfEventFamily family in _all)
+            {
+                string lowerCase = family.Name.ToLowerInvariant();
+                names.Add((Named(lowerCase) == family) ? lowerCase : family.Name);
+            }
+            return names;
+        }
+    }
 
     private static SsfEventFamily BuiltIn(string name, string @namespace)
     {
