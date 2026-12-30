@@ -119,7 +119,9 @@ public sealed class DbSsfPollAckStore : ISsfPollAckStore, IDbSsfExpiringStore
     /// </exception>
     public async ValueTask PrepareTableAsync(bool create, string? hint = null, CancellationToken cancellationToken = default)
     {
-        await DbSsfSchema.PrepareTableAsync(_db, Table, DbSsfSchema.CreatePollAckTable(_tablePrefix), create, hint, cancellationToken)
+        // with the types of the database, where it has others
+        string? database = await _db.DatabaseProductNameAsync(cancellationToken).ConfigureAwait(false);
+        await DbSsfSchema.PrepareTableAsync(_db, Table, DbSsfSchema.CreatePollAckTable(_tablePrefix, database), create, hint, cancellationToken)
             .ConfigureAwait(false);
         await DbSsfSchema.RequireExactIdentifiersAsync(_db, Table, cancellationToken).ConfigureAwait(false);
     }
@@ -148,7 +150,8 @@ public sealed class DbSsfPollAckStore : ISsfPollAckStore, IDbSsfExpiringStore
         description = SsfUnicode.Storable(description);
         try
         {
-            await _db.UpdateAsync(_insert, [issuer, ack.Jti, ack.ErrorCode, description, now.ToUnixTimeMilliseconds()], cancellationToken)
+            DbSsfIdentifiers ids = await IdentifiersAsync(cancellationToken).ConfigureAwait(false);
+            await _db.UpdateAsync(_insert, [ids.Stored(issuer), ids.Stored(ack.Jti), ack.ErrorCode, description, now.ToUnixTimeMilliseconds()], cancellationToken)
                 .ConfigureAwait(false);
         }
         catch (SsfDbDuplicateKeyException)
@@ -161,9 +164,11 @@ public sealed class DbSsfPollAckStore : ISsfPollAckStore, IDbSsfExpiringStore
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(issuer);
         await RequireStorableIssuerAsync(issuer, cancellationToken).ConfigureAwait(false);
+        DbSsfIdentifiers ids = await IdentifiersAsync(cancellationToken).ConfigureAwait(false);
         return await _db.QueryAsync(_select, limit,
-            reader => new SsfPendingAck(reader.GetString(0), reader.IsDBNull(1) ? null : reader.GetString(1), reader.IsDBNull(2) ? null : reader.GetString(2)),
-            [issuer], cancellationToken).ConfigureAwait(false);
+            reader => new SsfPendingAck(ids.Read(reader.GetString(0)), reader.IsDBNull(1) ? null : reader.GetString(1),
+                reader.IsDBNull(2) ? null : reader.GetString(2)),
+            [ids.Stored(issuer)], cancellationToken).ConfigureAwait(false);
     }
 
     public async ValueTask RemoveAsync(string issuer, IEnumerable<string> jtis, CancellationToken cancellationToken = default)
@@ -172,14 +177,15 @@ public sealed class DbSsfPollAckStore : ISsfPollAckStore, IDbSsfExpiringStore
         await RequireStorableIssuerAsync(issuer, cancellationToken).ConfigureAwait(false);
         ArgumentNullException.ThrowIfNull(jtis);
         List<string> remaining = jtis.ToList();
+        DbSsfIdentifiers ids = await IdentifiersAsync(cancellationToken).ConfigureAwait(false);
         for (int from = 0; from < remaining.Count; from += DeleteBatchSize)
         {
             List<string> chunk = remaining.GetRange(from, Math.Min(DeleteBatchSize, remaining.Count - from));
             object?[] args = new object?[chunk.Count + 1];
-            args[0] = issuer;
+            args[0] = ids.Stored(issuer);
             for (int i = 0; i < chunk.Count; i++)
             {
-                args[i + 1] = chunk[i];
+                args[i + 1] = ids.Stored(chunk[i]);
             }
             string placeholders = string.Join(", ", Enumerable.Repeat("?", chunk.Count));
             await _db.UpdateAsync(_deletePrefix + placeholders + ")", args, cancellationToken).ConfigureAwait(false);
@@ -190,10 +196,21 @@ public sealed class DbSsfPollAckStore : ISsfPollAckStore, IDbSsfExpiringStore
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(issuer);
         await RequireStorableIssuerAsync(issuer, cancellationToken).ConfigureAwait(false);
-        IReadOnlyList<long> count = await _db.QueryAsync(_count, reader => DbSsfJtiDedupStore.Int64(reader, 0), [issuer], cancellationToken)
+        DbSsfIdentifiers ids = await IdentifiersAsync(cancellationToken).ConfigureAwait(false);
+        IReadOnlyList<long> count = await _db.QueryAsync(_count, reader => DbSsfJtiDedupStore.Int64(reader, 0), [ids.Stored(issuer)], cancellationToken)
             .ConfigureAwait(false);
         return (int)count[0];
     }
+
+    /// <summary>
+    /// How an identifier is written into a column of this database, asked once.
+    /// </summary>
+    private async ValueTask<DbSsfIdentifiers> IdentifiersAsync(CancellationToken cancellationToken)
+    {
+        return _identifiers ??= await DbSsfIdentifiers.OfAsync(_db, cancellationToken).ConfigureAwait(false);
+    }
+
+    private DbSsfIdentifiers? _identifiers;
 
     public ValueTask<int> PurgeExpiredAsync(CancellationToken cancellationToken = default)
     {

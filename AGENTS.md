@@ -130,7 +130,13 @@ dotnet format --verify-no-changes               # formatting per .editorconfig
   test of it runs on MySQL and MariaDB (`EASYSSF_DATABASE_TESTS`). An identifier a column cannot
   keep is kept as a SHA-256 under a `KIND` of its own (`DbSsfTokenRevocationStore`), text for a
   person goes through `SsfUnicode.Storable`. `DbSharedReceiversTests` is the place for
-  multi-instance scenarios (two pollers, one database).
+  multi-instance scenarios (two pollers, one database). Microsoft SQL Server ignores trailing
+  spaces in every collation: there a store writes an identifier through `DbSsfIdentifiers.Stored`,
+  with `|` behind it, and reads one through `Read`; a new statement with an identifier does the
+  same. Oracle Database and SQL Server are tested by `ExternalDatabaseStoresTests` alone, on a
+  database somebody started (`EASYSSF_EXTERNAL_DATABASE_TESTS=true` references the drivers,
+  `EASYSSF_TEST_SQLSERVER` and `EASYSSF_TEST_ORACLE` say where); never start those databases
+  yourself, running them takes accepting a license.
 - **A transmitter speaks for its own issuer only**, and for the `SubjectIssuers` it is given: a
   handler that acts on users, sessions or tokens checks `SsfEventContext.SubjectIssuers` and ignores
   a subject of another issuer. The signature of a SET proves who sent it, not that the sender is

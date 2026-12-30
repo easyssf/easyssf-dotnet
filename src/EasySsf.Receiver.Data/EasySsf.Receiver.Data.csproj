@@ -13,6 +13,8 @@
     <EmbeddedResource Include="schema.sql" LogicalName="schema.sql" />
     <EmbeddedResource Include="schema-mysql.sql" LogicalName="schema-mysql.sql" />
     <EmbeddedResource Include="schema-mariadb.sql" LogicalName="schema-mariadb.sql" />
+    <EmbeddedResource Include="schema-oracle.sql" LogicalName="schema-oracle.sql" />
+    <EmbeddedResource Include="schema-sqlserver.sql" LogicalName="schema-sqlserver.sql" />
     <EmbeddedResource Include="migration\*.sql" LogicalName="migration/%(Filename)%(Extension)" />
   </ItemGroup>
 

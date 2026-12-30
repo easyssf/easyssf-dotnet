@@ -30,6 +30,20 @@ public sealed class TestDatabase : IAsyncDisposable
 
     public const string MariaDb = "mariadb";
 
+    /// <summary>
+    /// Microsoft SQL Server, on a server somebody started: <c>EASYSSF_TEST_SQLSERVER</c> is the
+    /// connection string of a login that may create databases. Only in a build with
+    /// <c>EASYSSF_EXTERNAL_DATABASE_TESTS=true</c>, which references the driver.
+    /// </summary>
+    public const string SqlServer = "sqlserver";
+
+    /// <summary>
+    /// Oracle Database, on a server somebody started: <c>EASYSSF_TEST_ORACLE</c> is the connection
+    /// string of a user that may create users. Only in a build with
+    /// <c>EASYSSF_EXTERNAL_DATABASE_TESTS=true</c>, which references the driver.
+    /// </summary>
+    public const string Oracle = "oracle";
+
     private const string PostgresImage = "postgres:18.4";
 
     private const string MySqlImage = "mysql:8.4";
@@ -84,6 +98,28 @@ public sealed class TestDatabase : IAsyncDisposable
         }
     }
 
+    /// <summary>
+    /// The variable that says where the database of a kind is that somebody started, for
+    /// <see cref="SqlServer"/> and <see cref="Oracle"/>.
+    /// </summary>
+    public static string ExternalVariable(string kind)
+    {
+        return (kind == SqlServer) ? SqlServerVariable : OracleVariable;
+    }
+
+    /// <summary>
+    /// Whether this build has the driver of an external database and was told where the database
+    /// is.
+    /// </summary>
+    public static bool HasExternal(string kind)
+    {
+#if EXTERNAL_DATABASES
+        return !string.IsNullOrEmpty(Environment.GetEnvironmentVariable(ExternalVariable(kind)));
+#else
+        return false;
+#endif
+    }
+
     public string Kind { get; }
 
     public DataSourceSsfDbOperations Db { get; }
@@ -96,6 +132,10 @@ public sealed class TestDatabase : IAsyncDisposable
             Postgres => await OpenPostgresAsync(),
             MySql => await OpenMySqlAsync(MySql, (await MySqlContainer.Value).GetConnectionString()),
             MariaDb => await OpenMySqlAsync(MariaDb, (await MariaDbContainer.Value).GetConnectionString()),
+#if EXTERNAL_DATABASES
+            SqlServer => await OpenSqlServerAsync(),
+            Oracle => await OpenOracleAsync(),
+#endif
             _ => throw new ArgumentException("Unknown database " + kind, nameof(kind)),
         };
     }
@@ -132,6 +172,10 @@ public sealed class TestDatabase : IAsyncDisposable
             "VARCHAR(255) CHARACTER SET utf8mb4 COLLATE utf8mb4_0900_as_cs", "VARCHAR(255) CHARACTER SET latin1 COLLATE latin1_bin",
             "VARCHAR(255) CHARACTER SET ascii COLLATE ascii_bin", "VARCHAR(255) CHARACTER SET utf8mb3 COLLATE utf8mb3_bin",
         ],
+        // the default collation of SQL Server, which is without regard to case
+        SqlServer => ["NVARCHAR(256) COLLATE SQL_Latin1_General_CP1_CI_AS"],
+        // Oracle Database compares a VARCHAR2 exactly in the configuration it comes with
+        Oracle => [],
         // the default collation of MariaDB before 11.5; the binary one, which ignores trailing
         // spaces; one that is sensitive to case and accents and does not pad, but takes the two ways
         // to write a letter with an accent for the same; and the character sets as for MySQL
@@ -167,6 +211,78 @@ public sealed class TestDatabase : IAsyncDisposable
     {
         return (await QueryAsync("SELECT COUNT(*) FROM " + table, reader => Convert.ToInt64(reader.GetValue(0))))[0];
     }
+
+    private const string SqlServerVariable = "EASYSSF_TEST_SQLSERVER";
+
+    private const string OracleVariable = "EASYSSF_TEST_ORACLE";
+
+#if EXTERNAL_DATABASES
+    /// <summary>
+    /// A database of its own on the SQL Server somebody started, dropped when the test is over.
+    /// </summary>
+    private static async Task<TestDatabase> OpenSqlServerAsync()
+    {
+        string admin = Environment.GetEnvironmentVariable(SqlServerVariable)
+            ?? throw new InvalidOperationException(SqlServerVariable + " is not set");
+        string database = "t_" + Guid.NewGuid().ToString("N");
+        await using (Microsoft.Data.SqlClient.SqlConnection connection = new(admin))
+        {
+            await connection.OpenAsync();
+            await using DbCommand create = connection.CreateCommand();
+            create.CommandText = "CREATE DATABASE " + database;
+            await create.ExecuteNonQueryAsync();
+        }
+        string connectionString = new Microsoft.Data.SqlClient.SqlConnectionStringBuilder(admin) { InitialCatalog = database }.ConnectionString;
+        DataSourceSsfDbOperations db = new(() => new Microsoft.Data.SqlClient.SqlConnection(connectionString));
+        return new TestDatabase(SqlServer, db, async () =>
+        {
+            Microsoft.Data.SqlClient.SqlConnection.ClearAllPools();
+            await using Microsoft.Data.SqlClient.SqlConnection connection = new(admin);
+            await connection.OpenAsync();
+            await using DbCommand drop = connection.CreateCommand();
+            drop.CommandText = "ALTER DATABASE " + database + " SET SINGLE_USER WITH ROLLBACK IMMEDIATE; DROP DATABASE " + database;
+            await drop.ExecuteNonQueryAsync();
+        });
+    }
+
+    /// <summary>
+    /// A user of its own, which is a schema, on the Oracle Database somebody started, dropped with
+    /// what it has when the test is over.
+    /// </summary>
+    private static async Task<TestDatabase> OpenOracleAsync()
+    {
+        string admin = Environment.GetEnvironmentVariable(OracleVariable)
+            ?? throw new InvalidOperationException(OracleVariable + " is not set");
+        string user = "T_" + Guid.NewGuid().ToString("N")[..20].ToUpperInvariant();
+        string password = "p" + Guid.NewGuid().ToString("N")[..16];
+        await using (global::Oracle.ManagedDataAccess.Client.OracleConnection connection = new(admin))
+        {
+            await connection.OpenAsync();
+            foreach (string statement in new[]
+            {
+                "CREATE USER " + user + " IDENTIFIED BY " + password + " QUOTA UNLIMITED ON USERS",
+                "GRANT CREATE SESSION, CREATE TABLE TO " + user,
+            })
+            {
+                await using DbCommand create = connection.CreateCommand();
+                create.CommandText = statement;
+                await create.ExecuteNonQueryAsync();
+            }
+        }
+        string connectionString = new global::Oracle.ManagedDataAccess.Client.OracleConnectionStringBuilder(admin) { UserID = user, Password = password }.ConnectionString;
+        // Oracle names its parameters with a colon
+        DataSourceSsfDbOperations db = new(() => new global::Oracle.ManagedDataAccess.Client.OracleConnection(connectionString)) { ParameterPrefix = ":" };
+        return new TestDatabase(Oracle, db, async () =>
+        {
+            global::Oracle.ManagedDataAccess.Client.OracleConnection.ClearAllPools();
+            await using global::Oracle.ManagedDataAccess.Client.OracleConnection connection = new(admin);
+            await connection.OpenAsync();
+            await using DbCommand drop = connection.CreateCommand();
+            drop.CommandText = "DROP USER " + user + " CASCADE";
+            await drop.ExecuteNonQueryAsync();
+        });
+    }
+#endif
 
     private static async Task<TestDatabase> OpenSqliteAsync()
     {

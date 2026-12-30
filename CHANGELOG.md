@@ -23,9 +23,10 @@ prereleases follow the Java development line (`0.7.0-alpha.N` alongside `0.7.0-S
   `order-A` and `order-a`, so the receiver acknowledged the second SET without running its
   handlers, and a revocation could apply to another session. The database stores now check how
   their table compares identifiers, and that it keeps all of Unicode, when the host starts, and
-  refuse a table that does not, on any database. Microsoft SQL Server ignores trailing spaces in
-  every collation, so the stores do not start on it; it was never tested. The stores are now tested
-  on MySQL and MariaDB as well. As in easyssf for Java 0.10.0.
+  refuse a table that does not, on any database. The stores are now tested on MySQL and MariaDB
+  as well. Microsoft SQL Server ignores trailing spaces in every collation; the stores have
+  tables for it now and keep identifiers there in a way that makes them count, see Added. As in
+  easyssf for Java 0.10.0.
 
 ### Breaking changes
 
@@ -289,6 +290,19 @@ prereleases follow the Java development line (`0.7.0-alpha.N` alongside `0.7.0-S
   application that passes on what it hears as SETs of its own. No Docker and no Keycloak.
 - The README says how a receiver accepts SETs signed with `ES256`, which stays off by default as
   in the Java library ("Accepting ES256").
+- **The database stores of the receiver have tables for Oracle Database and Microsoft SQL
+  Server**, the ones of easyssf for Java, as the stores of the transmitter have. The baseline
+  migration has a variant for each (`V1__baseline.oracle.sql`, `V1__baseline.sqlserver.sql`),
+  `schema-oracle.sql` and `schema-sqlserver.sql` are the schemas for an installation that creates
+  its tables by hand (`DbSsfSchema.OracleSchemaSql`, `SqlServerSchemaSql`, `SchemaLocationOf`),
+  and `DbSsfSchema.CreateProcessedSetTable` and its two siblings take the name of the database.
+  On SQL Server an identifier is kept with `|` behind it, which the stores add and take off: it is
+  what makes two identifiers that differ in trailing spaces two. A character outside of the Basic
+  Multilingual Plane counts as one on Oracle Database as well. **Not run on either database in
+  this port**: `ExternalDatabaseStoresTests` is for a database somebody started
+  (`EASYSSF_EXTERNAL_DATABASE_TESTS=true`, which alone references the two drivers, and
+  `EASYSSF_TEST_SQLSERVER`, `EASYSSF_TEST_ORACLE`), and is part of no build and no CI job, as
+  running the databases takes accepting a license.
 - A database that is compatible with another and that the stores do not know by its provider can
   be taken for that other one. `SsfDbDatabase` in `EasySsf.Core.Data` names the databases the
   stores have tables and statements for (`Sqlite`, `PostgreSql`, `MySql`, `MariaDb`, `Oracle`,

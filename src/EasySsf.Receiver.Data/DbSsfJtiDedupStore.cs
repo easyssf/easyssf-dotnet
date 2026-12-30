@@ -134,7 +134,9 @@ public sealed class DbSsfJtiDedupStore : ISsfJtiDedupStore, IDbSsfExpiringStore
     /// </exception>
     public async ValueTask PrepareTableAsync(bool create, string? hint = null, CancellationToken cancellationToken = default)
     {
-        await DbSsfSchema.PrepareTableAsync(_db, Table, DbSsfSchema.CreateProcessedSetTable(_tablePrefix),
+        // with the types of the database, where it has others
+        string? database = await _db.DatabaseProductNameAsync(cancellationToken).ConfigureAwait(false);
+        await DbSsfSchema.PrepareTableAsync(_db, Table, DbSsfSchema.CreateProcessedSetTable(_tablePrefix, database),
             DbSsfSchema.ProcessedSetUpgrades(_tablePrefix), create, hint, cancellationToken).ConfigureAwait(false);
         await DbSsfSchema.RequireExactIdentifiersAsync(_db, Table, cancellationToken).ConfigureAwait(false);
     }
@@ -150,12 +152,13 @@ public sealed class DbSsfJtiDedupStore : ISsfJtiDedupStore, IDbSsfExpiringStore
         ArgumentNullException.ThrowIfNull(eventToken);
         // where every SET begins: said here, and not by the database
         await RequireStorableIssuerAsync(eventToken.Iss, cancellationToken).ConfigureAwait(false);
+        DbSsfIdentifiers ids = await IdentifiersAsync(cancellationToken).ConfigureAwait(false);
         DateTimeOffset now = _timeProvider.GetUtcNow();
         await RemoveExpiredAsync(now, cancellationToken).ConfigureAwait(false);
         long token = now.ToUnixTimeMilliseconds();
         try
         {
-            await _db.UpdateAsync(_insert, [eventToken.Iss, eventToken.Jti, InProgress, token], cancellationToken).ConfigureAwait(false);
+            await _db.UpdateAsync(_insert, [ids.Stored(eventToken.Iss), ids.Stored(eventToken.Jti), InProgress, token], cancellationToken).ConfigureAwait(false);
             return SsfJtiClaim.Granted(token);
         }
         catch (SsfDbDuplicateKeyException)
@@ -177,7 +180,7 @@ public sealed class DbSsfJtiDedupStore : ISsfJtiDedupStore, IDbSsfExpiringStore
                 // abandoned: take it over, unless another instance did just now. The new
                 // STATE_CHANGED_AT is the token of the new claim; the old holder's token no longer
                 // matches, so it can neither complete nor forget this claim.
-                int taken = await _db.UpdateAsync(_moveClaim, [token, eventToken.Iss, eventToken.Jti, row.Since], cancellationToken).ConfigureAwait(false);
+                int taken = await _db.UpdateAsync(_moveClaim, [token, ids.Stored(eventToken.Iss), ids.Stored(eventToken.Jti), row.Since], cancellationToken).ConfigureAwait(false);
                 return (taken == 1) ? SsfJtiClaim.Granted(token) : SsfJtiClaim.InProgress;
             }
             return SsfJtiClaim.InProgress;
@@ -189,16 +192,17 @@ public sealed class DbSsfJtiDedupStore : ISsfJtiDedupStore, IDbSsfExpiringStore
         ArgumentNullException.ThrowIfNull(eventToken);
         // where every SET begins: said here, and not by the database
         await RequireStorableIssuerAsync(eventToken.Iss, cancellationToken).ConfigureAwait(false);
+        DbSsfIdentifiers ids = await IdentifiersAsync(cancellationToken).ConfigureAwait(false);
         ArgumentNullException.ThrowIfNull(claim);
         long now = _timeProvider.GetUtcNow().ToUnixTimeMilliseconds();
-        int updated = await _db.UpdateAsync(_markProcessed, [now, eventToken.Iss, eventToken.Jti, claim.Token], cancellationToken).ConfigureAwait(false);
+        int updated = await _db.UpdateAsync(_markProcessed, [now, ids.Stored(eventToken.Iss), ids.Stored(eventToken.Jti), claim.Token], cancellationToken).ConfigureAwait(false);
         if (updated == 0 && (await SelectAsync(eventToken, cancellationToken).ConfigureAwait(false)).Count == 0)
         {
             // the claim was purged in between: record the success anyway. A duplicate means another
             // instance claimed the SET since, which then owns it.
             try
             {
-                await _db.UpdateAsync(_insert, [eventToken.Iss, eventToken.Jti, Processed, now], cancellationToken).ConfigureAwait(false);
+                await _db.UpdateAsync(_insert, [ids.Stored(eventToken.Iss), ids.Stored(eventToken.Jti), Processed, now], cancellationToken).ConfigureAwait(false);
             }
             catch (SsfDbDuplicateKeyException)
             {
@@ -213,8 +217,9 @@ public sealed class DbSsfJtiDedupStore : ISsfJtiDedupStore, IDbSsfExpiringStore
         ArgumentNullException.ThrowIfNull(eventToken);
         // where every SET begins: said here, and not by the database
         await RequireStorableIssuerAsync(eventToken.Iss, cancellationToken).ConfigureAwait(false);
+        DbSsfIdentifiers ids = await IdentifiersAsync(cancellationToken).ConfigureAwait(false);
         ArgumentNullException.ThrowIfNull(claim);
-        await _db.UpdateAsync(_delete, [eventToken.Iss, eventToken.Jti, claim.Token], cancellationToken).ConfigureAwait(false);
+        await _db.UpdateAsync(_delete, [ids.Stored(eventToken.Iss), ids.Stored(eventToken.Jti), claim.Token], cancellationToken).ConfigureAwait(false);
     }
 
     public async ValueTask<SsfJtiClaim?> RenewAsync(SsfEventToken eventToken, SsfJtiClaim claim, CancellationToken cancellationToken = default)
@@ -222,11 +227,12 @@ public sealed class DbSsfJtiDedupStore : ISsfJtiDedupStore, IDbSsfExpiringStore
         ArgumentNullException.ThrowIfNull(eventToken);
         // where every SET begins: said here, and not by the database
         await RequireStorableIssuerAsync(eventToken.Iss, cancellationToken).ConfigureAwait(false);
+        DbSsfIdentifiers ids = await IdentifiersAsync(cancellationToken).ConfigureAwait(false);
         ArgumentNullException.ThrowIfNull(claim);
         // the new STATE_CHANGED_AT is the token of the renewed claim: later than the old one even
         // within the same millisecond, so that the row is seen as changed
         long token = Math.Max(_timeProvider.GetUtcNow().ToUnixTimeMilliseconds(), claim.Token + 1);
-        int renewed = await _db.UpdateAsync(_moveClaim, [token, eventToken.Iss, eventToken.Jti, claim.Token], cancellationToken).ConfigureAwait(false);
+        int renewed = await _db.UpdateAsync(_moveClaim, [token, ids.Stored(eventToken.Iss), ids.Stored(eventToken.Jti), claim.Token], cancellationToken).ConfigureAwait(false);
         return (renewed == 1) ? SsfJtiClaim.Granted(token) : null;
     }
 
@@ -237,10 +243,22 @@ public sealed class DbSsfJtiDedupStore : ISsfJtiDedupStore, IDbSsfExpiringStore
         return _db.UpdateAsync(_deleteExpired, [(now - Retention).ToUnixTimeMilliseconds()], cancellationToken);
     }
 
-    private ValueTask<IReadOnlyList<Row>> SelectAsync(SsfEventToken eventToken, CancellationToken cancellationToken)
+    private async ValueTask<IReadOnlyList<Row>> SelectAsync(SsfEventToken eventToken, CancellationToken cancellationToken)
     {
-        return _db.QueryAsync(_select, reader => new Row(reader.GetString(0), Int64(reader, 1)), [eventToken.Iss, eventToken.Jti], cancellationToken);
+        DbSsfIdentifiers ids = await IdentifiersAsync(cancellationToken).ConfigureAwait(false);
+        return await _db.QueryAsync(_select, reader => new Row(reader.GetString(0), Int64(reader, 1)),
+            [ids.Stored(eventToken.Iss), ids.Stored(eventToken.Jti)], cancellationToken).ConfigureAwait(false);
     }
+
+    /// <summary>
+    /// How an identifier is written into a column of this database, asked once.
+    /// </summary>
+    private async ValueTask<DbSsfIdentifiers> IdentifiersAsync(CancellationToken cancellationToken)
+    {
+        return _identifiers ??= await DbSsfIdentifiers.OfAsync(_db, cancellationToken).ConfigureAwait(false);
+    }
+
+    private DbSsfIdentifiers? _identifiers;
 
     private async ValueTask RemoveExpiredAsync(DateTimeOffset now, CancellationToken cancellationToken)
     {

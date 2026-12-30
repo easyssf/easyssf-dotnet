@@ -92,7 +92,9 @@ public sealed class DbSsfTokenRevocationStore : ISsfTokenRevocationStore, IDbSsf
     /// </exception>
     public async ValueTask PrepareTableAsync(bool create, string? hint = null, CancellationToken cancellationToken = default)
     {
-        await DbSsfSchema.PrepareTableAsync(_db, Table, DbSsfSchema.CreateRevocationTable(_tablePrefix), create, hint, cancellationToken)
+        // with the types of the database, where it has others
+        string? database = await _db.DatabaseProductNameAsync(cancellationToken).ConfigureAwait(false);
+        await DbSsfSchema.PrepareTableAsync(_db, Table, DbSsfSchema.CreateRevocationTable(_tablePrefix, database), create, hint, cancellationToken)
             .ConfigureAwait(false);
         await DbSsfSchema.RequireExactIdentifiersAsync(_db, Table, cancellationToken).ConfigureAwait(false);
     }
@@ -125,10 +127,11 @@ public sealed class DbSsfTokenRevocationStore : ISsfTokenRevocationStore, IDbSsf
         }
         Kept keptIssuer = Kept.Of(issuer);
         Kept keptSubject = Kept.Of(subject);
+        DbSsfIdentifiers ids = await IdentifiersAsync(cancellationToken).ConfigureAwait(false);
         IReadOnlyList<long> revokedAt = await _db.QueryAsync(
             "SELECT REVOKED_AT FROM " + Table + " WHERE KIND = ? AND ISSUER = ? AND ID = ? AND EXPIRES_AT > ?",
             reader => DbSsfJtiDedupStore.Int64(reader, 0),
-            [Kind(Subject, keptIssuer, keptSubject), keptIssuer.Text, keptSubject.Text, _timeProvider.GetUtcNow().ToUnixTimeMilliseconds()],
+            [Kind(Subject, keptIssuer, keptSubject), ids.Stored(keptIssuer.Text), ids.Stored(keptSubject.Text), _timeProvider.GetUtcNow().ToUnixTimeMilliseconds()],
             cancellationToken).ConfigureAwait(false);
         return (revokedAt.Count == 0) ? null : DateTimeOffset.FromUnixTimeMilliseconds(revokedAt[0]);
     }
@@ -145,20 +148,21 @@ public sealed class DbSsfTokenRevocationStore : ISsfTokenRevocationStore, IDbSsf
         }
         List<string> conditions = [];
         Kept keptIssuer = Kept.Of(issuer);
-        List<object?> arguments = [_timeProvider.GetUtcNow().ToUnixTimeMilliseconds(), keptIssuer.Text];
+        DbSsfIdentifiers ids = await IdentifiersAsync(cancellationToken).ConfigureAwait(false);
+        List<object?> arguments = [_timeProvider.GetUtcNow().ToUnixTimeMilliseconds(), ids.Stored(keptIssuer.Text)];
         if (sessionId is not null)
         {
             Kept keptSession = Kept.Of(sessionId);
             conditions.Add("(KIND = ? AND ID = ?)");
             arguments.Add(Kind(Session, keptIssuer, keptSession));
-            arguments.Add(keptSession.Text);
+            arguments.Add(ids.Stored(keptSession.Text));
         }
         if (subject is not null)
         {
             Kept keptSubject = Kept.Of(subject);
             conditions.Add("(KIND = ? AND ID = ?)");
             arguments.Add(Kind(Subject, keptIssuer, keptSubject));
-            arguments.Add(keptSubject.Text);
+            arguments.Add(ids.Stored(keptSubject.Text));
         }
         string query = "SELECT KIND, REVOKED_AT FROM " + Table + " WHERE EXPIRES_AT > ? AND ISSUER = ? AND (" + string.Join(" OR ", conditions) + ")";
         long? issuedAtMillis = issuedAt?.ToUnixTimeMilliseconds();
@@ -175,8 +179,9 @@ public sealed class DbSsfTokenRevocationStore : ISsfTokenRevocationStore, IDbSsf
         Kept keptIssuer = Kept.Of(issuer);
         Kept keptId = Kept.Of(id);
         kind = Kind(kind, keptIssuer, keptId);
-        issuer = keptIssuer.Text;
-        id = keptId.Text;
+        DbSsfIdentifiers ids = await IdentifiersAsync(cancellationToken).ConfigureAwait(false);
+        issuer = ids.Stored(keptIssuer.Text);
+        id = ids.Stored(keptId.Text);
         DateTimeOffset now = _timeProvider.GetUtcNow();
         await PurgeExpiredAsync(cancellationToken).ConfigureAwait(false);
         long revokedAtMillis = revokedAt.ToUnixTimeMilliseconds();
@@ -196,6 +201,16 @@ public sealed class DbSsfTokenRevocationStore : ISsfTokenRevocationStore, IDbSsf
             await UpdateAsync(kind, issuer, id, revokedAtMillis, expiresAt, cancellationToken).ConfigureAwait(false);
         }
     }
+
+    /// <summary>
+    /// How an identifier is written into a column of this database, asked once.
+    /// </summary>
+    private async ValueTask<DbSsfIdentifiers> IdentifiersAsync(CancellationToken cancellationToken)
+    {
+        return _identifiers ??= await DbSsfIdentifiers.OfAsync(_db, cancellationToken).ConfigureAwait(false);
+    }
+
+    private DbSsfIdentifiers? _identifiers;
 
     private async ValueTask<bool> UpdateAsync(string kind, string issuer, string id, long revokedAt, long expiresAt, CancellationToken cancellationToken)
     {

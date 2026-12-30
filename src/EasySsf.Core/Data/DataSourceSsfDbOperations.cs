@@ -90,6 +90,13 @@ public class DataSourceSsfDbOperations : ISsfDbOperations
     /// </summary>
     public string? DatabaseProductName { get; set; }
 
+    /// <inheritdoc/>
+    public virtual ISsfDbOperations WithDatabase(SsfDbDatabase? database)
+    {
+        // said here as well: a member the interface implements is not one of the class
+        return (database is { } named) ? new NamedSsfDbOperations(this, named.ProductName()) : this;
+    }
+
     /// <summary>
     /// Whether the connections are to an embedded database (SQLite), which an application creates
     /// the tables in without a migration tool.

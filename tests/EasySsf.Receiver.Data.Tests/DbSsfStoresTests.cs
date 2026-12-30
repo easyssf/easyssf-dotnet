@@ -30,6 +30,138 @@ public sealed class DbSsfStoresTests
             DbSsfSchema.Migrations.Select(migration => migration.Name));
     }
 
+    /// <summary>
+    /// Oracle Database and Microsoft SQL Server have types of their own: the scripts for them are
+    /// the statements the library makes for them, in the migration and in the schema an
+    /// installation creates by hand.
+    /// </summary>
+    [Fact]
+    public void ScriptsForOracleAndSqlServerAreTheStatementsMadeForThem()
+    {
+        foreach ((string product, string schema, string file) in new[]
+        {
+            ("Oracle", DbSsfSchema.OracleSchemaSql, "schema-oracle.sql"),
+            ("Microsoft SQL Server", DbSsfSchema.SqlServerSchemaSql, "schema-sqlserver.sql"),
+        })
+        {
+            List<string> expected =
+            [
+                .. DbSsfSchema.CreateProcessedSetTable(Prefix, product), .. DbSsfSchema.CreateRevocationTable(Prefix, product),
+                .. DbSsfSchema.CreatePollAckTable(Prefix, product),
+            ];
+            Assert.Equal(expected.Select(Normalize), DbSsfSchema.Statements(schema).Select(Normalize));
+            IReadOnlyList<DbSsfVersionedMigration> migrations = DbSsfSchema.VersionedMigrations(Prefix, product);
+            Assert.Equal(expected.Select(Normalize), migrations[0].Statements.Select(Normalize));
+            // identifiers are exact from the first version on
+            Assert.Empty(migrations[1].Statements);
+            Assert.Contains(file, DbSsfSchema.SchemaLocationOf(product));
+        }
+        string oracle = DbSsfSchema.CreateProcessedSetTable(Prefix, "Oracle")[0];
+        Assert.Contains("VARCHAR2(255 CHAR)", oracle);
+        Assert.Contains("NUMBER(19)", oracle);
+        Assert.DoesNotContain("BIGINT", oracle);
+        string sqlServer = DbSsfSchema.CreateRevocationTable(Prefix, "Microsoft SQL Server")[0];
+        Assert.Contains("ID NVARCHAR(256) COLLATE Latin1_General_100_BIN2 NOT NULL", sqlServer);
+        Assert.Contains("KIND NVARCHAR(16) NOT NULL", sqlServer);
+        Assert.Contains("PRIMARY KEY NONCLUSTERED", sqlServer);
+        Assert.Equal(DbSsfSchema.SchemaLocation, DbSsfSchema.SchemaLocationOf("PostgreSQL"));
+        Assert.Equal(DbSsfSchema.SchemaLocation, DbSsfSchema.SchemaLocationOf(null));
+        // any other database gets the statements as they are written
+        Assert.Equal(DbSsfSchema.CreatePollAckTable(Prefix), DbSsfSchema.CreatePollAckTable(Prefix, "PostgreSQL"));
+    }
+
+    /// <summary>
+    /// A <c>jti</c> is compared as it is (RFC 7519, section 4.1.7): two that differ in case or in
+    /// trailing spaces are two SETs, on every database.
+    /// </summary>
+    [Theory]
+    [MemberData(nameof(TestDatabase.All), MemberType = typeof(TestDatabase))]
+    public async Task SetsWhoseJtiDifferInCaseOrTrailingSpacesAreDifferentSets(string database)
+    {
+        await using Stores stores = await Stores.CreateAsync(database);
+        await DiffersInCaseAndTrailingSpacesAsync(stores.DedupStore(), stores.AckStore(), stores.RevocationStore());
+    }
+
+    private static async Task DiffersInCaseAndTrailingSpacesAsync(DbSsfJtiDedupStore dedup, DbSsfPollAckStore acks, DbSsfTokenRevocationStore revocations)
+    {
+        foreach (string jti in new[] { "jti-a", "jti-a ", "jti-a  ", "JTI-A", " jti-a" })
+        {
+            Assert.True((await dedup.ClaimAsync(Set(jti))).IsNew, "'" + jti + "'");
+        }
+        Assert.False((await dedup.ClaimAsync(Set("jti-a "))).IsNew);
+        await acks.RecordAsync(Issuer, new SsfPendingAck("jti-a", null, null));
+        await acks.RecordAsync(Issuer, new SsfPendingAck("jti-a ", null, null));
+        // read back as they were given
+        Assert.Equal(["jti-a", "jti-a "], (await acks.PendingAsync(Issuer, 10)).Select(ack => ack.Jti).Order(StringComparer.Ordinal));
+        Assert.Equal(2, await acks.CountAsync(Issuer));
+        await acks.RemoveAsync(Issuer, ["jti-a "]);
+        Assert.Equal(["jti-a"], (await acks.PendingAsync(Issuer, 10)).Select(ack => ack.Jti));
+        await revocations.RevokeSessionAsync(Issuer, "session-1 ");
+        Assert.True(await revocations.IsRevokedAsync(Issuer, "session-1 ", null, null));
+        Assert.False(await revocations.IsRevokedAsync(Issuer, "session-1", null, null));
+        await revocations.RevokeSubjectAsync(Issuer, "alice ", Now);
+        Assert.NotNull(await revocations.GetSubjectRevokedAtAsync(Issuer, "alice "));
+        Assert.Null(await revocations.GetSubjectRevokedAtAsync(Issuer, "alice"));
+    }
+
+    /// <summary>
+    /// Microsoft SQL Server compares text without its trailing spaces in every collation. The
+    /// stores work around that by what they write, which is shown here without such a server: on
+    /// columns of SQLite that compare the same way (<c>RTRIM</c>), which the stores refuse as they
+    /// are and keep identifiers exactly in once the database is taken for SQL Server.
+    /// </summary>
+    [Fact]
+    public async Task IdentifiersAreKeptWithAnEndWhereADatabaseComparesWithoutTrailingSpaces()
+    {
+        await using TestDatabase db = await TestDatabase.OpenAsync(TestDatabase.Sqlite);
+        foreach (string statement in new[] { DbSsfSchema.CreateProcessedSetTable(Prefix), DbSsfSchema.CreateRevocationTable(Prefix), DbSsfSchema.CreatePollAckTable(Prefix) }
+            .SelectMany(statements => statements))
+        {
+            await db.ExecuteAsync(System.Text.RegularExpressions.Regex.Replace(statement, @"(ISSUER|JTI|ID) VARCHAR\(255\) NOT NULL",
+                "$1 VARCHAR(256) COLLATE RTRIM NOT NULL"));
+        }
+        TestClock clock = new(Now);
+        // as they are, the tables take "a" and "a " for one, and the stores say so
+        Assert.False(await DbSsfSchema.ComparesIdentifiersExactlyAsync(db.Db, DbSsfSchema.ProcessedSetTable(Prefix)));
+        await Assert.ThrowsAsync<InvalidOperationException>(() => new DbSsfJtiDedupStore(db.Db, Prefix, clock).PrepareTableAsync(false).AsTask());
+
+        ISsfDbOperations taken = db.Db.WithDatabase(SsfDbDatabase.SqlServer);
+        DbSsfJtiDedupStore dedup = new(taken, Prefix, clock) { Retention = TimeSpan.FromDays(1) };
+        DbSsfPollAckStore acks = new(taken, Prefix, clock) { Retention = TimeSpan.FromDays(1) };
+        DbSsfTokenRevocationStore revocations = new(taken, TimeSpan.FromMinutes(10), Prefix, clock);
+        foreach (string table in new[] { DbSsfSchema.ProcessedSetTable(Prefix), DbSsfSchema.RevocationTable(Prefix), DbSsfSchema.PollAckTable(Prefix) })
+        {
+            Assert.True(await DbSsfSchema.ComparesIdentifiersExactlyAsync(taken, table), table);
+            Assert.Equal(0, await db.CountAsync(table));
+        }
+        await dedup.PrepareTableAsync(false);
+        await acks.PrepareTableAsync(false);
+        await revocations.PrepareTableAsync(false);
+        await DiffersInCaseAndTrailingSpacesAsync(dedup, acks, revocations);
+
+        // what the columns keep: every identifier with the end, the issuer as well
+        Assert.All(await db.QueryAsync("SELECT ISSUER, JTI FROM EASYSSF_PROCESSED_SET", reader => (reader.GetString(0), reader.GetString(1))), row =>
+        {
+            Assert.Equal(Issuer + "|", row.Item1);
+            Assert.EndsWith("|", row.Item2);
+        });
+        Assert.Equal(["jti-a|"], await db.QueryAsync("SELECT JTI FROM EASYSSF_POLL_ACK", reader => reader.GetString(0)));
+        Assert.Contains("session-1 |", await db.QueryAsync("SELECT ID FROM EASYSSF_REVOCATION", reader => reader.GetString(0)));
+        // a claim is completed, renewed and forgotten under what was written
+        SsfEventToken set = Set("jti-b ");
+        SsfJtiClaim claim = await dedup.ClaimAsync(set);
+        SsfJtiClaim renewed = (await dedup.RenewAsync(set, claim))!;
+        await dedup.ProcessedAsync(set, renewed);
+        Assert.Same(SsfJtiClaim.Processed, await dedup.ClaimAsync(set));
+        Assert.True((await dedup.ClaimAsync(Set("jti-b"))).IsNew);
+        SsfEventToken forgotten = Set("jti-c ");
+        await dedup.ForgetAsync(forgotten, await dedup.ClaimAsync(forgotten));
+        Assert.True((await dedup.ClaimAsync(forgotten)).IsNew);
+        // an identifier that ends with the end itself is read back as it was
+        await acks.RecordAsync(Issuer, new SsfPendingAck("jti-d|", null, null));
+        Assert.Contains("jti-d|", (await acks.PendingAsync(Issuer, 10)).Select(ack => ack.Jti));
+    }
+
     [Theory]
     [MemberData(nameof(TestDatabase.All), MemberType = typeof(TestDatabase))]
     public async Task MigrationScriptsLeadToTheCurrentSchema(string database)

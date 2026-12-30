@@ -55,6 +55,16 @@ public static partial class DbSsfSchema
     /// </summary>
     public const string MariaDbSchemaLocation = "schema-mariadb.sql of EasySsf.Receiver.Data (DbSsfSchema.MariaDbSchemaSql)";
 
+    /// <summary>
+    /// Where the schema for Oracle Database is, in place of <see cref="SchemaLocation"/>.
+    /// </summary>
+    public const string OracleSchemaLocation = "schema-oracle.sql of EasySsf.Receiver.Data (DbSsfSchema.OracleSchemaSql)";
+
+    /// <summary>
+    /// Where the schema for Microsoft SQL Server is, in place of <see cref="SchemaLocation"/>.
+    /// </summary>
+    public const string SqlServerSchemaLocation = "schema-sqlserver.sql of EasySsf.Receiver.Data (DbSsfSchema.SqlServerSchemaSql)";
+
     private const string ProcessedSet = "PROCESSED_SET";
 
     private const string Revocation = "REVOCATION";
@@ -89,6 +99,10 @@ public static partial class DbSsfSchema
 
     private static readonly Lazy<string> MariaDbSchema = new(() => Resource("schema-mariadb.sql"));
 
+    private static readonly Lazy<string> OracleSchema = new(() => Resource("schema-oracle.sql"));
+
+    private static readonly Lazy<string> SqlServerSchema = new(() => Resource("schema-sqlserver.sql"));
+
     private static readonly Lazy<IReadOnlyList<DbSsfMigration>> MigrationScripts = new(() =>
         MigrationNames.Select(name => new DbSsfMigration(name, Resource("migration/" + name))).ToArray());
 
@@ -111,6 +125,71 @@ public static partial class DbSsfSchema
     /// that exists: <c>schema-mariadb.sql</c>. They rebuild the tables.
     /// </summary>
     public static string MariaDbSchemaSql => MariaDbSchema.Value;
+
+    /// <summary>
+    /// The schema for Oracle Database, for an installation that creates its tables by hand:
+    /// <c>schema-oracle.sql</c>, in place of <see cref="SchemaSql"/>. A <c>VARCHAR2</c> has its
+    /// length in characters and a <c>NUMBER(19)</c> keeps what is a <c>BIGINT</c> elsewhere.
+    /// </summary>
+    public static string OracleSchemaSql => OracleSchema.Value;
+
+    /// <summary>
+    /// The schema for Microsoft SQL Server, for an installation that creates its tables by hand:
+    /// <c>schema-sqlserver.sql</c>, in place of <see cref="SchemaSql"/>. Its identifiers have a
+    /// binary collation and hold a character more than elsewhere, which the stores write behind
+    /// each: whoever reads or writes these tables by other means has to do the same.
+    /// </summary>
+    public static string SqlServerSchemaSql => SqlServerSchema.Value;
+
+    /// <summary>
+    /// Where the schema for a database is, for messages: the one of its own for Oracle Database
+    /// and Microsoft SQL Server, <see cref="SchemaLocation"/> for any other.
+    /// </summary>
+    /// <param name="databaseProductName">the name of the database, see <see cref="ISsfDbOperations.DatabaseProductNameAsync"/>; may be <see langword="null"/></param>
+    public static string SchemaLocationOf(string? databaseProductName)
+    {
+        return SsfDbDatabases.Of(databaseProductName) switch
+        {
+            SsfDbDatabase.Oracle => OracleSchemaLocation,
+            SsfDbDatabase.SqlServer => SqlServerSchemaLocation,
+            _ => SchemaLocation,
+        };
+    }
+
+    /// <summary>
+    /// The statements that create a table, with the types of a database that has others than the
+    /// ones the statements are written with.
+    /// <list type="bullet">
+    /// <item>Oracle Database: <c>VARCHAR2</c> with its length in characters, as a <c>VARCHAR2</c>
+    /// counts bytes otherwise, and <c>NUMBER(19)</c> for a <c>BIGINT</c>. It compares a
+    /// <c>VARCHAR2</c> exactly.</item>
+    /// <item>Microsoft SQL Server: <c>NVARCHAR</c>, which keeps all of Unicode. The identifiers
+    /// have a binary collation, as the default one takes <c>A</c> for <c>a</c>, and a character
+    /// more, for what the stores put behind each so that trailing spaces count. The primary key is
+    /// not clustered: a clustered one may be 900 bytes long, which two identifiers exceed.</item>
+    /// </list>
+    /// </summary>
+    internal static IReadOnlyList<string> ForDatabase(IReadOnlyList<string> statements, string? databaseProductName)
+    {
+        return SsfDbDatabases.Of(databaseProductName) switch
+        {
+            SsfDbDatabase.Oracle => [.. statements.Select(statement => VarcharLength().Replace(statement, "VARCHAR2($1 CHAR)")
+                .Replace("BIGINT", "NUMBER(19)", StringComparison.Ordinal))],
+            SsfDbDatabase.SqlServer => [.. statements.Select(statement => PlainVarchar().Replace(
+                    IdentifierColumn().Replace(statement, "$1 NVARCHAR(256) COLLATE Latin1_General_100_BIN2"), "NVARCHAR($1)")
+                .Replace("PRIMARY KEY (", "PRIMARY KEY NONCLUSTERED (", StringComparison.Ordinal))],
+            _ => statements,
+        };
+    }
+
+    [GeneratedRegex(@"VARCHAR\((\d+)\)")]
+    private static partial Regex VarcharLength();
+
+    [GeneratedRegex(@"\b(ISSUER|JTI|ID) VARCHAR\(255\)")]
+    private static partial Regex IdentifierColumn();
+
+    [GeneratedRegex(@"(?<!N)VARCHAR\((\d+)\)")]
+    private static partial Regex PlainVarchar();
 
     /// <summary>
     /// The migration scripts of the releases before the schema had versions, oldest first: they
@@ -287,9 +366,20 @@ public static partial class DbSsfSchema
     /// </summary>
     public static IReadOnlyList<string> CreateProcessedSetTable(string tablePrefix)
     {
+        return CreateProcessedSetTable(tablePrefix, null);
+    }
+
+    /// <summary>
+    /// The same for a database: with the types of Oracle Database and of Microsoft SQL Server
+    /// where it is one of them.
+    /// </summary>
+    /// <param name="tablePrefix">the prefix of the table names</param>
+    /// <param name="databaseProductName">the name of the database, see <see cref="ISsfDbOperations.DatabaseProductNameAsync"/>; may be <see langword="null"/></param>
+    public static IReadOnlyList<string> CreateProcessedSetTable(string tablePrefix, string? databaseProductName)
+    {
         string table = ProcessedSetTable(tablePrefix);
         string name = table.Replace('.', '_');
-        return
+        return ForDatabase(
         [
             $"""
             CREATE TABLE {table} (
@@ -301,7 +391,7 @@ public static partial class DbSsfSchema
             )
             """,
             $"CREATE INDEX {name}_IX1 ON {table} (STATE_CHANGED_AT)",
-        ];
+        ], databaseProductName);
     }
 
     /// <summary>
@@ -324,9 +414,20 @@ public static partial class DbSsfSchema
     /// </summary>
     public static IReadOnlyList<string> CreateRevocationTable(string tablePrefix)
     {
+        return CreateRevocationTable(tablePrefix, null);
+    }
+
+    /// <summary>
+    /// The same for a database: with the types of Oracle Database and of Microsoft SQL Server
+    /// where it is one of them.
+    /// </summary>
+    /// <param name="tablePrefix">the prefix of the table names</param>
+    /// <param name="databaseProductName">the name of the database, see <see cref="ISsfDbOperations.DatabaseProductNameAsync"/>; may be <see langword="null"/></param>
+    public static IReadOnlyList<string> CreateRevocationTable(string tablePrefix, string? databaseProductName)
+    {
         string table = RevocationTable(tablePrefix);
         string name = table.Replace('.', '_');
-        return
+        return ForDatabase(
         [
             $"""
             CREATE TABLE {table} (
@@ -339,7 +440,7 @@ public static partial class DbSsfSchema
             )
             """,
             $"CREATE INDEX {name}_IX1 ON {table} (EXPIRES_AT)",
-        ];
+        ], databaseProductName);
     }
 
     /// <summary>
@@ -347,9 +448,20 @@ public static partial class DbSsfSchema
     /// </summary>
     public static IReadOnlyList<string> CreatePollAckTable(string tablePrefix)
     {
+        return CreatePollAckTable(tablePrefix, null);
+    }
+
+    /// <summary>
+    /// The same for a database: with the types of Oracle Database and of Microsoft SQL Server
+    /// where it is one of them.
+    /// </summary>
+    /// <param name="tablePrefix">the prefix of the table names</param>
+    /// <param name="databaseProductName">the name of the database, see <see cref="ISsfDbOperations.DatabaseProductNameAsync"/>; may be <see langword="null"/></param>
+    public static IReadOnlyList<string> CreatePollAckTable(string tablePrefix, string? databaseProductName)
+    {
         string table = PollAckTable(tablePrefix);
         string name = table.Replace('.', '_');
-        return
+        return ForDatabase(
         [
             $"""
             CREATE TABLE {table} (
@@ -362,7 +474,7 @@ public static partial class DbSsfSchema
             )
             """,
             $"CREATE INDEX {name}_IX1 ON {table} (RECORDED_AT)",
-        ];
+        ], databaseProductName);
     }
 
     /// <summary>
@@ -418,7 +530,7 @@ public static partial class DbSsfSchema
             if (!create)
             {
                 throw new InvalidOperationException($"The table {table} of the easyssf receiver does not exist. Create it with the statements in "
-                    + SchemaLocation + orElse + ".");
+                    + SchemaLocationOf(await db.DatabaseProductNameAsync(cancellationToken).ConfigureAwait(false)) + orElse + ".");
             }
             foreach (string statement in createStatements)
             {
@@ -531,14 +643,25 @@ public static partial class DbSsfSchema
         catch (SsfDbException ex)
         {
             throw new SsfDbException("Could not check Unicode support in " + table + ". " + ex.Message + " For character set errors see "
-                + MySqlSchemaLocation + " or " + MariaDbSchemaLocation + ".", ex.SqlState, ex);
+                + ExactSchemaLocations(await db.DatabaseProductNameAsync(CancellationToken.None).ConfigureAwait(false)) + ".", ex.SqlState, ex);
         }
         // the statements for this table, which the scripts hold for the default prefix
-        IReadOnlyList<string> statements = ExactIdentifierStatements(table,
-            await db.DatabaseProductNameAsync(cancellationToken).ConfigureAwait(false));
+        string? database = await db.DatabaseProductNameAsync(cancellationToken).ConfigureAwait(false);
+        IReadOnlyList<string> statements = ExactIdentifierStatements(table, database);
         throw new InvalidOperationException("The table " + table + " must compare ISSUER and " + IdColumn(table)
             + " exactly, including case, accents and trailing spaces. " + ((statements.Count == 0) ? "" : "Run: " + string.Join("; ", statements) + "; ")
-            + "See " + MySqlSchemaLocation + " or " + MariaDbSchemaLocation + ".");
+            + "See " + ExactSchemaLocations(database) + ".");
+    }
+
+    /// <summary>
+    /// Where the columns are as they have to be: in the schema of the database for Oracle Database
+    /// and Microsoft SQL Server, in the scripts for MySQL and MariaDB for any other, where a
+    /// collation is what makes a table compare inexactly.
+    /// </summary>
+    private static string ExactSchemaLocations(string? databaseProductName)
+    {
+        return (SsfDbDatabases.Of(databaseProductName) is SsfDbDatabase.Oracle or SsfDbDatabase.SqlServer)
+            ? SchemaLocationOf(databaseProductName) : MySqlSchemaLocation + " or " + MariaDbSchemaLocation;
     }
 
     /// <summary>
@@ -556,6 +679,8 @@ public static partial class DbSsfSchema
     {
         ArgumentNullException.ThrowIfNull(db);
         string id = IdColumn(table);
+        // as the stores write them: on Microsoft SQL Server with what makes trailing spaces count
+        DbSsfIdentifiers identifiers = await DbSsfIdentifiers.OfAsync(db, cancellationToken).ConfigureAwait(false);
         // with an accent, written as one character, and a character outside of the Basic
         // Multilingual Plane, which utf8mb3 of MySQL and MariaDB does not keep
         string tail = "-\uD83D\uDD11-" + Guid.NewGuid();
@@ -567,6 +692,8 @@ public static partial class DbSsfSchema
             probe.ToUpperInvariant(), "EASYSSF-PROB\u00e9" + tail, "easyssf-prob\u00c9" + tail, "easyssf-probe" + tail, "easyssf-probe\u0301" + tail, probe + " ",
             "easyssf-\u200Bprob\u00e9" + tail,
         ];
+        probe = identifiers.Stored(probe);
+        others = [.. others.Select(identifiers.Stored)];
         await InsertProbeAsync(db, table, probe, cancellationToken).ConfigureAwait(false);
         try
         {
@@ -693,7 +820,7 @@ public static partial class DbSsfSchema
     /// names neither the limit nor the table, or keep the start of it only, as MySQL does outside
     /// of its strict mode, which would be the issuer of another row.
     /// <para>
-    /// PostgreSQL, MySQL and MariaDB count a character outside of the Basic Multilingual Plane as
+    /// PostgreSQL, MySQL, MariaDB and Oracle Database count a character outside of the Basic Multilingual Plane as
     /// one for a <c>VARCHAR</c>, which a .NET string has as two: an issuer of
     /// <see cref="MaxIdentifierLength"/> characters with such a character is kept by them and not
     /// refused. Any other database is taken to count as .NET does, and is asked which it is only
@@ -728,8 +855,7 @@ public static partial class DbSsfSchema
         if (characters <= MaxIdentifierLength)
         {
             string? database = await db.DatabaseProductNameAsync(cancellationToken).ConfigureAwait(false);
-            if (database is not null && (database.Equals("PostgreSQL", StringComparison.OrdinalIgnoreCase)
-                    || database.Equals("MySQL", StringComparison.OrdinalIgnoreCase) || database.Equals("MariaDB", StringComparison.OrdinalIgnoreCase)))
+            if (SsfDbDatabases.Of(database) is SsfDbDatabase.PostgreSql or SsfDbDatabase.MySql or SsfDbDatabase.MariaDb or SsfDbDatabase.Oracle)
             {
                 return issuer;
             }

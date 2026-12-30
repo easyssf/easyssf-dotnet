@@ -416,7 +416,32 @@ builder.AddSsfReceiver().AddDatabaseStores(() => new SqliteConnection(connection
   than on the first event. A migration that failed stays noted as started: look at what it left,
   then remove its row from the version table. The stores use plain SQL (`VARCHAR`, `BIGINT`,
   timestamps as milliseconds since the epoch; a result limit is applied by reading no further) and
-  are tested on SQLite, PostgreSQL, MySQL and MariaDB.
+  are tested on SQLite, PostgreSQL, MySQL and MariaDB. They have tables for Oracle Database and
+  Microsoft SQL Server as well, see below.
+- **Oracle Database and Microsoft SQL Server** have types of their own: migration 1 has a variant
+  for each (`V1__baseline.oracle.sql`, `V1__baseline.sqlserver.sql`), and
+  [`schema-oracle.sql`](src/EasySsf.Receiver.Data/schema-oracle.sql) and
+  [`schema-sqlserver.sql`](src/EasySsf.Receiver.Data/schema-sqlserver.sql) are the schemas for an
+  installation that creates its tables by hand (`DbSsfSchema.OracleSchemaSql`,
+  `SqlServerSchemaSql`), as in easyssf for Java, whose tables they are. A
+  `DataSourceSsfDbOperations` for Oracle needs `ParameterPrefix = ":"`. SQL Server compares text
+  without its trailing spaces in every collation, so on it the stores keep an identifier with `|`
+  behind it, which they add and take off, and the columns have a binary collation: whoever reads
+  or writes these tables by other means has to do the same. **This port has not run the stores on
+  either database**: the Java library has, with the same tables and statements. The tests for
+  them are part of no build, as running the databases takes accepting a license:
+
+  ```sh
+  # with a database somebody started, see the README of easyssf-transmitter-jdbc of easyssf for Java
+  EASYSSF_EXTERNAL_DATABASE_TESTS=true \
+  EASYSSF_TEST_SQLSERVER='Server=localhost,14330;User Id=sa;Password=...;Encrypt=True;TrustServerCertificate=True' \
+  EASYSSF_TEST_ORACLE='User Id=system;Password=...;Data Source=localhost:15210/FREEPDB1' \
+  dotnet test tests/EasySsf.Receiver.Data.Tests --filter "FullyQualifiedName~ExternalDatabaseStoresTests"
+  ```
+
+  Each test creates a database, on Oracle a user, of its own and drops it. Whatever the database,
+  a store checks how its table compares identifiers when the host starts, and does not start on
+  one that takes two for one.
 - **Identifiers are compared exactly**: the issuer and `jti` of a SET, the id of a session and a
   subject are case-sensitive (RFC 7519, section 4.1.7). The default collations of MySQL and MariaDB
   take `order-A` and `order-a` for the same, so that the second SET would be acknowledged without
@@ -427,8 +452,7 @@ builder.AddSsfReceiver().AddDatabaseStores(() => new SqliteConnection(connection
   table prefix); migration 2 is the same statements, which rebuild the tables. Every store checks
   its table when the host starts, with a row it inserts and removes again, and the host does not
   start on a table that takes two identifiers for one or does not keep all of Unicode; a table
-  that exists is never rebuilt on the side, the message names the statements. Microsoft SQL Server
-  ignores trailing spaces in every collation, so the stores do not start on it. A session id, a
+  that exists is never rebuilt on the side, the message names the statements. A session id, a
   subject or an issuer of a revocation that a column cannot keep (longer than 255 characters, with
   U+0000, or not Unicode) is kept as its SHA-256, and `KIND` says so (`SESSION/ID`, `SESSION/ISS`,
   `SESSION/ISS+ID`, the same for `SUBJECT`). The issuer of a transmitter, and the name or poll
