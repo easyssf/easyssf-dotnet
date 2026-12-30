@@ -153,4 +153,45 @@ public class InMemorySsfJtiDedupStoreTests
     {
         return new SsfEventToken(jti, issuer, Now, null, [], null, null, SsfJson.EmptyObject);
     }
+
+    /// <summary>
+    /// A store that is full forgets its oldest SET for every new one. That takes the same time
+    /// however much the store remembers: a store that moved everything it has for each of them
+    /// would spend a hundred times as long on the large store here, seconds, and all of its time
+    /// once a receiver is busy. Measured against a small store in the same run, as the time
+    /// itself says little on a machine that is busy with other tests.
+    /// </summary>
+    [Fact]
+    public async Task FullStoreForgetsItsOldestSetWithoutLookingAtTheOthers()
+    {
+        const int sets = 200_000;
+        await FillAsync(new InMemorySsfJtiDedupStore(500), 20_000);
+        InMemorySsfJtiDedupStore large = new(50_000);
+        TimeSpan ofTheSmall = await FillAsync(new InMemorySsfJtiDedupStore(500), sets);
+        TimeSpan ofTheLarge = await FillAsync(large, sets);
+
+        Assert.True(ofTheLarge < (ofTheSmall * 20) + TimeSpan.FromSeconds(1), "took " + ofTheLarge + " with 50000 SETs remembered, " + ofTheSmall + " with 500");
+        Assert.InRange(large.Count, 1, 50_000);
+    }
+
+    private static async Task<TimeSpan> FillAsync(InMemorySsfJtiDedupStore store, int sets)
+    {
+        System.Diagnostics.Stopwatch watch = System.Diagnostics.Stopwatch.StartNew();
+        for (int i = 0; i < sets; i++)
+        {
+            EasySsf.Core.Event.SsfEventToken set = new("jti-" + i, "https://tx.example", DateTimeOffset.UnixEpoch, null, [], null, null,
+                EasySsf.Core.Support.SsfJson.EmptyObject);
+            SsfJtiClaim claim = await store.ClaimAsync(set);
+            if (i % 4 != 0)
+            {
+                await store.ProcessedAsync(set, claim);
+            }
+            else
+            {
+                // from the middle of what is remembered, not from its end
+                await store.ForgetAsync(set, claim);
+            }
+        }
+        return watch.Elapsed;
+    }
 }

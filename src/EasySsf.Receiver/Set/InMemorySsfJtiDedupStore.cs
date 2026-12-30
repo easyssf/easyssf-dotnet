@@ -19,8 +19,17 @@ public sealed class InMemorySsfJtiDedupStore : ISsfJtiDedupStore
     /// By issuer and <c>jti</c>, the two kept apart: joined to one text, as
     /// <see cref="SsfEventToken.IdempotencyKey"/> is, <c>https://a</c> with <c>b::c</c> and
     /// <c>https://a::b</c> with <c>c</c> would be one SET.
+    /// <para>
+    /// A dictionary for the look-up and a list for the order, each entry a node of the list: the
+    /// oldest is forgotten and any is removed without moving the others, which a collection that
+    /// keeps its entries in one array does for each of them.
+    /// </para>
     /// </summary>
-    private readonly OrderedDictionary<(string Issuer, string Jti), Known> _entries = [];
+    private readonly Dictionary<(string Issuer, string Jti), LinkedListNode<Entry>> _entries = [];
+
+    private readonly LinkedList<Entry> _order = new();
+
+    private readonly record struct Entry((string Issuer, string Jti) Key, Known Value);
 
     private readonly Lock _lock = new();
 
@@ -72,7 +81,7 @@ public sealed class InMemorySsfJtiDedupStore : ISsfJtiDedupStore
         DateTimeOffset now = _timeProvider.GetUtcNow();
         lock (_lock)
         {
-            if (!_entries.TryGetValue(key, out Known? entry))
+            if (!TryGet(key, out Known? entry))
             {
                 return ValueTask.FromResult(Grant(key, now));
             }
@@ -99,11 +108,29 @@ public sealed class InMemorySsfJtiDedupStore : ISsfJtiDedupStore
     private void Put((string Issuer, string Jti) key, Known entry)
     {
         // an existing key keeps its position, like Java's LinkedHashMap
-        _entries[key] = entry;
+        if (_entries.TryGetValue(key, out LinkedListNode<Entry>? node))
+        {
+            node.Value = new Entry(key, entry);
+            return;
+        }
+        _entries[key] = _order.AddLast(new Entry(key, entry));
         while (_entries.Count > _maxEntries)
         {
-            _entries.RemoveAt(0);
+            LinkedListNode<Entry> oldest = _order.First!;
+            _order.RemoveFirst();
+            _entries.Remove(oldest.Value.Key);
         }
+    }
+
+    private bool TryGet((string Issuer, string Jti) key, [System.Diagnostics.CodeAnalysis.NotNullWhen(true)] out Known? entry)
+    {
+        if (_entries.TryGetValue(key, out LinkedListNode<Entry>? node))
+        {
+            entry = node.Value.Value;
+            return true;
+        }
+        entry = null;
+        return false;
     }
 
     public ValueTask ProcessedAsync(SsfEventToken eventToken, SsfJtiClaim claim, CancellationToken cancellationToken = default)
@@ -113,7 +140,7 @@ public sealed class InMemorySsfJtiDedupStore : ISsfJtiDedupStore
         lock (_lock)
         {
             // the claim may have been evicted meanwhile: record the success anyway
-            if (!_entries.TryGetValue(key, out Known? entry) || Holds(entry, claim))
+            if (!TryGet(key, out Known? entry) || Holds(entry, claim))
             {
                 Put(key, new Known(SsfJtiClaimState.Processed, _timeProvider.GetUtcNow(), claim.Token));
             }
@@ -127,8 +154,9 @@ public sealed class InMemorySsfJtiDedupStore : ISsfJtiDedupStore
         (string Issuer, string Jti) key = Key(eventToken);
         lock (_lock)
         {
-            if (_entries.TryGetValue(key, out Known? entry) && Holds(entry, claim))
+            if (_entries.TryGetValue(key, out LinkedListNode<Entry>? node) && Holds(node.Value.Value, claim))
             {
+                _order.Remove(node);
                 _entries.Remove(key);
             }
         }
@@ -141,7 +169,7 @@ public sealed class InMemorySsfJtiDedupStore : ISsfJtiDedupStore
         (string Issuer, string Jti) key = Key(eventToken);
         lock (_lock)
         {
-            if (_entries.TryGetValue(key, out Known? entry) && !Holds(entry, claim))
+            if (TryGet(key, out Known? entry) && !Holds(entry, claim))
             {
                 return ValueTask.FromResult<SsfJtiClaim?>(null);
             }

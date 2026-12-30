@@ -417,6 +417,9 @@ prereleases follow the Java development line (`0.7.0-alpha.N` alongside `0.7.0-S
 
 ### Fixed
 
+- `InMemorySsfJtiDedupStore` moved everything it remembered to forget its oldest SET, for every
+  SET once it was full: 200000 SETs through a store of 50000 took 25 seconds. It forgets the
+  oldest and removes any other in constant time now.
 - `SsfEventHandler.ForEvents<T>` and `AddHandlerForEvents<T>` took a type of the application's
   own that implements `ISsfEvent`, as their documentation said they would, and then never called
   the handler: the receiver makes the events of a SET as the types of the families and as
