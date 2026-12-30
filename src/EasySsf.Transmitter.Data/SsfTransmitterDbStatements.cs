@@ -233,6 +233,18 @@ public class SsfTransmitterDbStatements
     }
 
     /// <summary>
+    /// Records what became of an entry a node claimed, as <see cref="OutboxUpdate"/> does, if the
+    /// entry is still pending and the claim still that node's: a node whose claim ended, and whose
+    /// entry another node took or settled since, changes nothing.
+    /// <para>Parameters: those of <see cref="OutboxUpdate"/>, then CLAIM_TOKEN and the status of an entry that is pending.</para>
+    /// </summary>
+    /// <param name="settled">whether the entry has a time it was settled at, see <see cref="OutboxInsert"/></param>
+    public virtual string OutboxSettle(bool settled)
+    {
+        return OutboxUpdate(settled) + " AND CLAIM_TOKEN = ? AND STATUS = ?";
+    }
+
+    /// <summary>
     /// Removes one entry.
     /// <para>Parameters: DEDUP_KEY.</para>
     /// </summary>

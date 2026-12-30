@@ -696,7 +696,11 @@ are compared exactly under every collation. Tested on SQLite, PostgreSQL, MySQL 
 - **Several nodes.** `DbSsfOutboxStore.DueAsync` hands a SET to one node at a time: a node claims
   the rows it was handed for `ClaimLease`, five minutes, and writes back what became of them. A
   node that dies with a claim leaves the SET to the others once the lease is over, so a SET may be
-  pushed twice; a receiver knows it by its `jti`. Two nodes that look through the outbox at the
+  pushed twice; a receiver knows it by its `jti`. A node whose push took longer than its lease
+  finds the SET another node's: an entry carries the claim it was handed out under
+  (`SsfOutboxEntry.ClaimToken`), `UpdateAsync` writes it back only while that claim is the one the
+  row has and answers `false` otherwise, so the late node does not turn a SET that was delivered
+  since into one that waits again. Two nodes that look through the outbox at the
   same moment can run into a deadlock where a database locks the rows a statement reads (seen on
   MySQL): the store runs a statement the database ended for it again, five times at most, and
   not in a transaction of the application, which the deadlock ended. The streams of a transmitter are changed by

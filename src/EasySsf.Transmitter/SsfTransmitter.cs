@@ -1665,7 +1665,14 @@ public sealed class SsfTransmitter : IAsyncDisposable
             // why is with the entry in the outbox, and not for a trace to keep
             delivering?.SetStatus(ActivityStatusCode.Error);
         }
-        await _outbox.UpdateAsync(settled, cancellationToken).ConfigureAwait(false);
+        if (!await _outbox.UpdateAsync(settled, cancellationToken).ConfigureAwait(false))
+        {
+            // the push took longer than the claim of this node held, and another node took the
+            // SET since: what becomes of it is that node's to say, and a receiver that got the
+            // SET twice knows it by its jti (RFC 8935, section 2)
+            _logger.LogInformation("SET {Jti} of stream {StreamId} was taken by another node while it was pushed, what became of this push is not recorded",
+                entry.Jti, entry.StreamId);
+        }
         return outcome;
     }
 

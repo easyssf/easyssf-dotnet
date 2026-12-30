@@ -304,15 +304,56 @@ public sealed class DbSsfTransmitterStoresTests
         Assert.Empty(await node1.DueAsync(T0, 10));
         // a node that died leaves it to the others once its lease is over
         clock.Now = T0.AddSeconds(61);
-        Assert.Single(await node2.DueAsync(T0, 10));
+        SsfOutboxEntry taken = Assert.Single(await node2.DueAsync(T0, 10));
+        Assert.NotEqual(claimed.ClaimToken, taken.ClaimToken);
         // what became of it is written back, and it is nobody's any more
-        await node2.UpdateAsync(claimed with { Attempts = 1, NextAttemptAt = T0.AddMinutes(2), LastError = "The receiver answered with status 503" });
+        Assert.True(await node2.UpdateAsync(taken with { Attempts = 1, NextAttemptAt = T0.AddMinutes(2), LastError = "The receiver answered with status 503" }));
         Assert.Empty(await node1.DueAsync(T0.AddMinutes(1), 10));
         SsfOutboxEntry again = Assert.Single(await node1.DueAsync(T0.AddMinutes(2), 10));
         Assert.Equal(1, again.Attempts);
         Assert.Equal("The receiver answered with status 503", again.LastError);
         // what was claimed and not written back is the claimer's until its lease is over
         Assert.Equal(["later"], (await node2.DueAsync(T0.AddMinutes(20), 10)).Select(entry => entry.Jti));
+    }
+
+    [Theory]
+    [MemberData(nameof(Databases))]
+    public async Task NodeWhoseClaimIsOverDoesNotUndoWhatTheNextNodeMadeOfTheSet(string kind)
+    {
+        await using TestDatabase database = await OpenAsync(kind);
+        Clock clock = new();
+        DbSsfOutboxStore slow = new(database.Db, Issuer, timeProvider: clock) { ClaimLease = TimeSpan.FromMinutes(1) };
+        DbSsfOutboxStore next = new(database.Db, Issuer, timeProvider: clock) { ClaimLease = TimeSpan.FromMinutes(1) };
+        await slow.AddAsync(Entry("stream-1", "taken-over"));
+        await slow.AddAsync(Entry("stream-1", "delivered"));
+
+        // a node whose push takes longer than its claim holds, and the node that takes its SETs then
+        IReadOnlyList<SsfOutboxEntry> late = await slow.DueAsync(T0, 10);
+        Assert.Equal(["taken-over", "delivered"], late.Select(entry => entry.Jti));
+        clock.Now = T0.AddSeconds(61);
+        IReadOnlyList<SsfOutboxEntry> taken = await next.DueAsync(T0, 10);
+        Assert.Equal(["taken-over", "delivered"], taken.Select(entry => entry.Jti));
+        Assert.True(await next.UpdateAsync(taken[1] with { Status = SsfOutboxStatus.Delivered, Attempts = 1, SettledAt = clock.Now }));
+
+        // what the first node says of them now is of a claim that is over: the SET the next node
+        // holds stays that node's, and the one it delivered stays delivered and is not pushed again
+        Assert.False(await slow.UpdateAsync(late[0] with { Attempts = 1, NextAttemptAt = T0, LastError = "The receiver did not answer in time" }));
+        Assert.False(await slow.UpdateAsync(late[1] with { Attempts = 1, NextAttemptAt = T0, LastError = "The receiver did not answer in time" }));
+        Assert.Empty(await slow.DueAsync(clock.Now, 10));
+        SsfOutboxEntry held = (await next.FindAsync("stream-1", "taken-over"))!;
+        Assert.Equal(0, held.Attempts);
+        Assert.Null(held.LastError);
+        SsfOutboxEntry delivered = (await next.FindAsync("stream-1", "delivered"))!;
+        Assert.Equal(SsfOutboxStatus.Delivered, delivered.Status);
+        Assert.Null(delivered.LastError);
+
+        // the node that holds the SET says what became of it
+        Assert.True(await next.UpdateAsync(taken[0] with { Attempts = 1, NextAttemptAt = T0.AddMinutes(5), LastError = "The receiver answered with status 503" }));
+        Assert.Equal("The receiver answered with status 503", (await next.FindAsync("stream-1", "taken-over"))!.LastError);
+        // and whoever operates the transmitter, who holds no claim, is not kept from an entry by one
+        SsfOutboxEntry again = Assert.Single(await slow.DueAsync(T0.AddMinutes(5), 10));
+        Assert.True(await next.UpdateAsync(again with { ClaimToken = null, Status = SsfOutboxStatus.Dead, SettledAt = clock.Now }));
+        Assert.Equal(SsfOutboxStatus.Dead, (await next.FindAsync("stream-1", "taken-over"))!.Status);
     }
 
     [Theory]

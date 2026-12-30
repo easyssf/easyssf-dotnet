@@ -63,6 +63,14 @@ public sealed record SsfOutboxEntry(string StreamId, string Jti, string Set, str
         bool Pushed = false, SsfTraceContext? Trace = null)
 {
     /// <summary>
+    /// The claim the entry was handed out under by <see cref="ISsfOutboxStore.DueAsync"/> of a store
+    /// that several nodes share, <see langword="null"/> for an entry nobody holds. An entry that is
+    /// written back with it is written only while the claim is the one the store has for it, see
+    /// <see cref="ISsfOutboxStore.UpdateAsync"/>. No secret, and of no meaning outside the store.
+    /// </summary>
+    public string? ClaimToken { get; init; }
+
+    /// <summary>
     /// The entry without its SET, which is signed and may hold personal data: what a log or
     /// whoever shows entries to people gets.
     /// </summary>
@@ -95,7 +103,8 @@ public interface ISsfOutboxStore
     /// <summary>
     /// The pending SETs that are pushed and whose push is due, oldest first. What waits for a poll
     /// is not among them: it would take the places of a batch and never leave them. A store that
-    /// several nodes share hands a SET to one of them at a time.
+    /// several nodes share hands a SET to one of them at a time, for a while, and says so on the
+    /// entry (<see cref="SsfOutboxEntry.ClaimToken"/>).
     /// </summary>
     ValueTask<IReadOnlyList<SsfOutboxEntry>> DueAsync(DateTimeOffset now, int limit, CancellationToken cancellationToken = default);
 
@@ -106,9 +115,15 @@ public interface ISsfOutboxStore
 
     /// <summary>
     /// Writes an entry back, in place of the one with its stream and <c>jti</c>; does nothing if
-    /// that one is gone.
+    /// that one is gone. An entry that was handed out under a claim
+    /// (<see cref="SsfOutboxEntry.ClaimToken"/>) is written only while it is pending and the claim
+    /// is still the one the store has for it, and is nobody's then: a node whose claim ended while
+    /// it pushed does not undo what the node that took the SET after it made of it. An entry
+    /// without a claim, of a poll or of whoever operates the transmitter, is written whoever holds
+    /// it.
     /// </summary>
-    ValueTask UpdateAsync(SsfOutboxEntry entry, CancellationToken cancellationToken = default);
+    /// <returns><see langword="false"/> if nothing was written: the entry is gone, or was another node's by then</returns>
+    ValueTask<bool> UpdateAsync(SsfOutboxEntry entry, CancellationToken cancellationToken = default);
 
     /// <summary>
     /// Drops a SET.

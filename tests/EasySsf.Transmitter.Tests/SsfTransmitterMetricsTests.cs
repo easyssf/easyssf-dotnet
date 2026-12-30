@@ -245,7 +245,7 @@ public sealed class SsfTransmitterMetricsTests : IAsyncLifetime
             return _outbox.WaitingAsync(streamId, limit, cancellationToken);
         }
 
-        public ValueTask UpdateAsync(SsfOutboxEntry entry, CancellationToken cancellationToken = default)
+        public ValueTask<bool> UpdateAsync(SsfOutboxEntry entry, CancellationToken cancellationToken = default)
         {
             return _outbox.UpdateAsync(entry, cancellationToken);
         }

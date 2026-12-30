@@ -417,6 +417,13 @@ prereleases follow the Java development line (`0.7.0-alpha.N` alongside `0.7.0-S
 
 ### Fixed
 
+- Experimental transmitter: a node whose push took longer than its claim on the SET held could
+  overwrite what the node that took the SET after it had made of it, and turn a SET that was
+  delivered into one that waits and is pushed again. An entry `DueAsync` of the database outbox
+  hands out carries its claim (`SsfOutboxEntry.ClaimToken`), and `ISsfOutboxStore.UpdateAsync`,
+  which answers whether it wrote now, writes such an entry back only while it is pending and the
+  claim is still the row's (`SsfTransmitterDbStatements.OutboxSettle`). An implementation of
+  `ISsfOutboxStore` returns `ValueTask<bool>` from `UpdateAsync` now.
 - `InMemorySsfJtiDedupStore` moved everything it remembered to forget its oldest SET, for every
   SET once it was full: 200000 SETs through a store of 50000 took 25 seconds. It forgets the
   oldest and removes any other in constant time now.

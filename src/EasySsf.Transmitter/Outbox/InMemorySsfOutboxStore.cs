@@ -70,7 +70,7 @@ public sealed class InMemorySsfOutboxStore : ISsfOutboxStore
     }
 
     /// <inheritdoc/>
-    public ValueTask UpdateAsync(SsfOutboxEntry entry, CancellationToken cancellationToken = default)
+    public ValueTask<bool> UpdateAsync(SsfOutboxEntry entry, CancellationToken cancellationToken = default)
     {
         ArgumentNullException.ThrowIfNull(entry);
         lock (_lock)
@@ -78,10 +78,11 @@ public sealed class InMemorySsfOutboxStore : ISsfOutboxStore
             int index = _entries.FindIndex(e => e.StreamId == entry.StreamId && e.Jti == entry.Jti);
             if (index >= 0)
             {
-                _entries[index] = entry;
+                // this store hands out no claims: one of another store means nothing here
+                _entries[index] = (entry.ClaimToken is null) ? entry : entry with { ClaimToken = null };
             }
+            return ValueTask.FromResult(index >= 0);
         }
-        return ValueTask.CompletedTask;
     }
 
     /// <inheritdoc/>

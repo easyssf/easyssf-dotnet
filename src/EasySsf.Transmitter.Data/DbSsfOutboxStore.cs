@@ -149,8 +149,8 @@ public sealed class DbSsfOutboxStore : ISsfOutboxStore
             {
                 return [];
             }
-            return await _db.QueryAsync(statements.OutboxSelectClaimedBy, reader => Read(reader, 0), [token, until, _issuerKey], cancellationToken)
-                .ConfigureAwait(false);
+            return await _db.QueryAsync(statements.OutboxSelectClaimedBy, reader => Read(reader, 0) with { ClaimToken = token }, [token, until, _issuerKey],
+                cancellationToken).ConfigureAwait(false);
         }
         IReadOnlyList<(string Id, SsfOutboxEntry Entry)> candidates = await _db.QueryAsync(statements.OutboxSelectDue, limit,
             reader => (reader.GetString(0), Read(reader, 1)), [PushKind, pending, due, _issuerKey, clock], cancellationToken).ConfigureAwait(false);
@@ -160,7 +160,7 @@ public sealed class DbSsfOutboxStore : ISsfOutboxStore
             // one node gets the row: the others find it claimed
             if (await UpdateAsync(statements.OutboxClaim, [token, until, id, pending, clock], cancellationToken).ConfigureAwait(false) == 1)
             {
-                claimed.Add(entry);
+                claimed.Add(entry with { ClaimToken = token });
             }
         }
         return claimed;
@@ -175,19 +175,27 @@ public sealed class DbSsfOutboxStore : ISsfOutboxStore
     }
 
     /// <inheritdoc/>
-    public async ValueTask UpdateAsync(SsfOutboxEntry entry, CancellationToken cancellationToken = default)
+    public async ValueTask<bool> UpdateAsync(SsfOutboxEntry entry, CancellationToken cancellationToken = default)
     {
         ArgumentNullException.ThrowIfNull(entry);
         // what became of it, and it is nobody's any more
         SsfTransmitterDbStatements statements = await StatementsAsync(cancellationToken).ConfigureAwait(false);
-        await UpdateAsync(statements.OutboxUpdate(entry.SettledAt is not null),
+        object?[] written =
+        [
+            .. WithTime(
             [
-                .. WithTime(
-                [
-                    Kind(entry), Status(entry.Status), entry.Attempts, entry.NextAttemptAt.ToUnixTimeMilliseconds(), Error(entry.LastError), Metadata(entry),
-                ], entry.SettledAt),
-                DedupKey(entry.StreamId, entry.Jti),
-            ], cancellationToken).ConfigureAwait(false);
+                Kind(entry), Status(entry.Status), entry.Attempts, entry.NextAttemptAt.ToUnixTimeMilliseconds(), Error(entry.LastError), Metadata(entry),
+            ], entry.SettledAt),
+            DedupKey(entry.StreamId, entry.Jti),
+        ];
+        if (entry.ClaimToken is { } token)
+        {
+            // of a node that claimed it: only while the claim is that node's, or a node whose
+            // claim ended while it pushed would undo what the next one made of the SET
+            return await UpdateAsync(statements.OutboxSettle(entry.SettledAt is not null), [.. written, token, Status(SsfOutboxStatus.Pending)],
+                cancellationToken).ConfigureAwait(false) > 0;
+        }
+        return await UpdateAsync(statements.OutboxUpdate(entry.SettledAt is not null), written, cancellationToken).ConfigureAwait(false) > 0;
     }
 
     /// <inheritdoc/>
