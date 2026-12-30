@@ -1151,103 +1151,164 @@ public sealed class SsfTransmitter : IAsyncDisposable
     /// <returns>the number of SETs that were pushed and taken</returns>
     public async Task<int> DeliverDueAsync(CancellationToken cancellationToken = default)
     {
-        HashSet<string> streamIds = (await _outbox.ListAsync(cancellationToken).ConfigureAwait(false))
-            .Where(entry => entry.Status is SsfOutboxStatus.Pending or SsfOutboxStatus.Held).Select(entry => entry.StreamId).ToHashSet(StringComparer.Ordinal);
-        foreach (string streamId in streamIds)
+        // only the streams something waits for, which the outbox knows without reading its entries
+        foreach (string streamId in await _outbox.WaitingStreamsAsync(cancellationToken).ConfigureAwait(false))
         {
             await ReconcileAsync(streamId, cancellationToken).ConfigureAwait(false);
         }
+        SsfOutboxSettings outbox = Settings.Outbox;
+        long started = Settings.TimeProvider.GetTimestamp();
+        IReadOnlyList<SsfOutboxEntry> due = await _outbox.DueAsync(Now, outbox.BatchSize, cancellationToken).ConfigureAwait(false);
+        // the SETs of one stream one after another, in the order they were queued; those of
+        // different streams at the same time, as many as the settings say
+        List<List<SsfOutboxEntry>> byStream = [.. due.GroupBy(entry => entry.StreamId, StringComparer.Ordinal)
+            .Select(stream => stream.OrderBy(entry => entry.CreatedAt).ToList())];
         int delivered = 0;
+        int first = 1;
+        await Parallel.ForEachAsync(byStream, new ParallelOptions { MaxDegreeOfParallelism = outbox.DeliveryConcurrency, CancellationToken = cancellationToken },
+            async (entries, stopping) =>
+            {
+                bool handBack = false;
+                foreach (SsfOutboxEntry entry in entries)
+                {
+                    // the first SET is delivered whatever the budget, so that every look gets somewhere
+                    bool isFirst = Interlocked.Exchange(ref first, 0) == 1;
+                    bool overBudget = !isFirst && outbox.TickBudget is { } budget && Settings.TimeProvider.GetElapsedTime(started) >= budget;
+                    if (handBack || overBudget)
+                    {
+                        // nobody's again, as it was: tried with the next look
+                        await _outbox.UpdateAsync(entry, stopping).ConfigureAwait(false);
+                        continue;
+                    }
+                    Delivery outcome = await DeliverAsync(entry, stopping).ConfigureAwait(false);
+                    if (outcome == Delivery.Delivered)
+                    {
+                        Interlocked.Increment(ref delivered);
+                    }
+                    // a receiver that is down is tried once in a look, not once for every SET, and
+                    // what was queued after a SET does not go out before it
+                    handBack = outcome == Delivery.Failed;
+                }
+            }).ConfigureAwait(false);
         DateTimeOffset now = Now;
-        foreach (SsfOutboxEntry entry in await _outbox.DueAsync(now, Settings.Outbox.BatchSize, cancellationToken).ConfigureAwait(false))
+        if (outbox.PendingMaxAge is { } maxAge)
         {
-            SsfEventStream? stream = await _streams.FindAsync(entry.StreamId, cancellationToken).ConfigureAwait(false);
-            if (stream is null || IsOutdated(entry, stream))
+            int givenUp = await _outbox.GiveUpWaitingAsync(now - maxAge, now, "Waited longer than " + maxAge + " for its receiver", cancellationToken)
+                .ConfigureAwait(false);
+            if (givenUp > 0)
             {
-                // of a stream as it was before it was disabled: dropped whenever it turns up
-                await _outbox.RemoveAsync(entry.StreamId, entry.Jti, cancellationToken).ConfigureAwait(false);
-                if (stream is not null && entry.Pushed)
-                {
-                    _metrics.Pushed(Settings.Issuer, stream.Receiver, SsfPushMetricOutcome.Orphaned, TimeSpan.Zero);
-                }
-                continue;
+                _logger.LogWarning("Gave up {Count} SET(s) of {Issuer} that waited longer than {MaxAge} for their receiver", givenUp, Settings.Issuer, maxAge);
             }
-            if (!stream.Delivery.IsPush || _pusher is null || (!entry.AboutStream && stream.Status != SsfStreamState.Enabled))
-            {
-                // waits for its poll, or for its stream
-                continue;
-            }
-            SsfPushResult result;
-            long started = Settings.TimeProvider.GetTimestamp();
-            // asked again before every push: the setting, or the stream, may have changed
-            if (!Settings.MayPushTo(stream.Delivery.EndpointUrl))
-            {
-                result = new SsfPushResult(SsfPushOutcome.Failed, "The transmitter may not push to the endpoint of the stream", null);
-            }
-            else
-            {
-                string? header = null;
-                bool resolved = true;
-                if (stream.Delivery.AuthorizationHeader is { } reference)
-                {
-                    // asked for right before the push, and for nothing else
-                    try
-                    {
-                        header = await _secrets.ResolveAsync(new SsfSecretContext(Settings.Issuer, stream.Receiver, stream.StreamId), reference, cancellationToken)
-                            .ConfigureAwait(false);
-                    }
-                    catch (Exception ex) when (ex is not OperationCanceledException)
-                    {
-                        _logger.LogWarning("Could not get the header of the pushes of stream {StreamId}: {Reason}", stream.StreamId, ex.GetType().Name);
-                        resolved = false;
-                    }
-                }
-                // a push whose header cannot be had is tried again, and never sent without it
-                result = resolved
-                    ? await _pusher.PushAsync(stream.Delivery.EndpointUrl!, header, entry.Set, cancellationToken).ConfigureAwait(false)
-                    : new SsfPushResult(SsfPushOutcome.Failed, "The Authorization header of the stream could not be had from where it is kept", null);
-            }
-            TimeSpan took = Settings.TimeProvider.GetElapsedTime(started);
-            now = Now;
-            int attempts = entry.Attempts + 1;
-            IReadOnlyList<TimeSpan> backoff = Settings.Outbox.Backoff;
-            SsfOutboxEntry settled;
-            if (result.Outcome == SsfPushOutcome.Delivered)
-            {
-                delivered++;
-                settled = entry with { Status = SsfOutboxStatus.Delivered, Attempts = attempts, LastError = null, SettledAt = now };
-                _metrics.Pushed(Settings.Issuer, stream.Receiver, SsfPushMetricOutcome.Delivered, took);
-            }
-            else if (result.Outcome == SsfPushOutcome.Rejected)
-            {
-                // the receiver has the SET and refuses it: the same SET would be refused again
-                settled = entry with { Status = SsfOutboxStatus.Dead, Attempts = attempts, LastError = result.Error, SettledAt = now };
-                _logger.LogWarning("SET {Jti} of stream {StreamId} is not sent again: {Reason}", entry.Jti, entry.StreamId, result.Error);
-                _metrics.Pushed(Settings.Issuer, stream.Receiver, SsfPushMetricOutcome.Refused, took);
-                _metrics.DeadLettered(Settings.Issuer, stream.Receiver, true, "refused");
-            }
-            else if (attempts >= backoff.Count)
-            {
-                settled = entry with { Status = SsfOutboxStatus.Dead, Attempts = attempts, LastError = result.Error, SettledAt = now };
-                _logger.LogWarning("Gave up SET {Jti} of stream {StreamId} after {Attempts} attempts: {Reason}", entry.Jti, entry.StreamId, attempts, result.Error);
-                _metrics.Pushed(Settings.Issuer, stream.Receiver, SsfPushMetricOutcome.Retry, took);
-                _metrics.DeadLettered(Settings.Issuer, stream.Receiver, true, "attempts");
-            }
-            else
-            {
-                TimeSpan wait = backoff[attempts - 1];
-                if (result.RetryAfter is { } retryAfter && retryAfter > wait)
-                {
-                    // a receiver that says when to come back is waited for
-                    wait = (retryAfter < Settings.Outbox.MaxRetryAfter) ? retryAfter : Settings.Outbox.MaxRetryAfter;
-                }
-                settled = entry with { Attempts = attempts, LastError = result.Error, NextAttemptAt = now + wait };
-                _metrics.Pushed(Settings.Issuer, stream.Receiver, SsfPushMetricOutcome.Retry, took);
-            }
-            await _outbox.UpdateAsync(settled, cancellationToken).ConfigureAwait(false);
         }
-        await _outbox.PurgeAsync(now - Settings.Outbox.DeliveredRetention, now - Settings.Outbox.DeadLetterRetention, cancellationToken).ConfigureAwait(false);
+        await _outbox.PurgeAsync(now - outbox.DeliveredRetention, now - outbox.DeadLetterRetention, cancellationToken).ConfigureAwait(false);
         return delivered;
+    }
+
+    private enum Delivery
+    {
+        /// <summary>pushed and taken</summary>
+        Delivered,
+
+        /// <summary>nothing more to do for it in this look: dropped, given up, or not for a push</summary>
+        Settled,
+
+        /// <summary>the push failed and is tried again later</summary>
+        Failed,
+    }
+
+    /// <summary>
+    /// Pushes one SET that is due and records what became of it.
+    /// </summary>
+    private async Task<Delivery> DeliverAsync(SsfOutboxEntry entry, CancellationToken cancellationToken)
+    {
+        SsfEventStream? stream = await _streams.FindAsync(entry.StreamId, cancellationToken).ConfigureAwait(false);
+        if (stream is null || IsOutdated(entry, stream))
+        {
+            // of a stream as it was before it was disabled: dropped whenever it turns up
+            await _outbox.RemoveAsync(entry.StreamId, entry.Jti, cancellationToken).ConfigureAwait(false);
+            if (stream is not null && entry.Pushed)
+            {
+                _metrics.Pushed(Settings.Issuer, stream.Receiver, SsfPushMetricOutcome.Orphaned, TimeSpan.Zero);
+            }
+            return Delivery.Settled;
+        }
+        if (!stream.Delivery.IsPush || _pusher is null || (!entry.AboutStream && stream.Status != SsfStreamState.Enabled))
+        {
+            // waits for its poll, or for its stream: nobody's again, as it was
+            await _outbox.UpdateAsync(entry, cancellationToken).ConfigureAwait(false);
+            return Delivery.Settled;
+        }
+        SsfPushResult result;
+        long started = Settings.TimeProvider.GetTimestamp();
+        // asked again before every push: the setting, or the stream, may have changed
+        if (!Settings.MayPushTo(stream.Delivery.EndpointUrl))
+        {
+            result = new SsfPushResult(SsfPushOutcome.Failed, "The transmitter may not push to the endpoint of the stream", null);
+        }
+        else
+        {
+            string? header = null;
+            bool resolved = true;
+            if (stream.Delivery.AuthorizationHeader is { } reference)
+            {
+                // asked for right before the push, and for nothing else
+                try
+                {
+                    header = await _secrets.ResolveAsync(new SsfSecretContext(Settings.Issuer, stream.Receiver, stream.StreamId), reference, cancellationToken)
+                        .ConfigureAwait(false);
+                }
+                catch (Exception ex) when (ex is not OperationCanceledException)
+                {
+                    _logger.LogWarning("Could not get the header of the pushes of stream {StreamId}: {Reason}", stream.StreamId, ex.GetType().Name);
+                    resolved = false;
+                }
+            }
+            // a push whose header cannot be had is tried again, and never sent without it
+            result = resolved
+                ? await _pusher.PushAsync(stream.Delivery.EndpointUrl!, header, entry.Set, cancellationToken).ConfigureAwait(false)
+                : new SsfPushResult(SsfPushOutcome.Failed, "The Authorization header of the stream could not be had from where it is kept", null);
+        }
+        TimeSpan took = Settings.TimeProvider.GetElapsedTime(started);
+        DateTimeOffset now = Now;
+        int attempts = entry.Attempts + 1;
+        IReadOnlyList<TimeSpan> backoff = Settings.Outbox.Backoff;
+        SsfOutboxEntry settled;
+        Delivery outcome = Delivery.Failed;
+        if (result.Outcome == SsfPushOutcome.Delivered)
+        {
+            outcome = Delivery.Delivered;
+            settled = entry with { Status = SsfOutboxStatus.Delivered, Attempts = attempts, LastError = null, SettledAt = now };
+            _metrics.Pushed(Settings.Issuer, stream.Receiver, SsfPushMetricOutcome.Delivered, took);
+        }
+        else if (result.Outcome == SsfPushOutcome.Rejected)
+        {
+            // the receiver has the SET and refuses it: the same SET would be refused again
+            settled = entry with { Status = SsfOutboxStatus.Dead, Attempts = attempts, LastError = result.Error, SettledAt = now };
+            _logger.LogWarning("SET {Jti} of stream {StreamId} is not sent again: {Reason}", entry.Jti, entry.StreamId, result.Error);
+            _metrics.Pushed(Settings.Issuer, stream.Receiver, SsfPushMetricOutcome.Refused, took);
+            _metrics.DeadLettered(Settings.Issuer, stream.Receiver, true, "refused");
+            outcome = Delivery.Settled;
+        }
+        else if (attempts >= backoff.Count)
+        {
+            settled = entry with { Status = SsfOutboxStatus.Dead, Attempts = attempts, LastError = result.Error, SettledAt = now };
+            _logger.LogWarning("Gave up SET {Jti} of stream {StreamId} after {Attempts} attempts: {Reason}", entry.Jti, entry.StreamId, attempts, result.Error);
+            _metrics.Pushed(Settings.Issuer, stream.Receiver, SsfPushMetricOutcome.Retry, took);
+            _metrics.DeadLettered(Settings.Issuer, stream.Receiver, true, "attempts");
+        }
+        else
+        {
+            TimeSpan wait = backoff[attempts - 1];
+            if (result.RetryAfter is { } retryAfter && retryAfter > wait)
+            {
+                // a receiver that says when to come back is waited for
+                wait = (retryAfter < Settings.Outbox.MaxRetryAfter) ? retryAfter : Settings.Outbox.MaxRetryAfter;
+            }
+            settled = entry with { Attempts = attempts, LastError = result.Error, NextAttemptAt = now + wait };
+            _metrics.Pushed(Settings.Issuer, stream.Receiver, SsfPushMetricOutcome.Retry, took);
+        }
+        await _outbox.UpdateAsync(settled, cancellationToken).ConfigureAwait(false);
+        return outcome;
     }
 
     /// <summary>

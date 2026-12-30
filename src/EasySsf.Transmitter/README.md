@@ -106,6 +106,9 @@ await transmitter.PublishAsync(SsfCaepEvent.Of("CaepSessionRevoked", null)!, Ssf
 | `InsecurePushEndpointUrls` | | The `http` URLs the transmitter pushes to, for development: a URL, a URL with `*` at its end, `http://*`. |
 | `Outbox:Interval` | `00:00:05` | How often the outbox is looked through. |
 | `Outbox:PushTimeout` | `00:00:10` | How long one push may take. |
+| `Outbox:DeliveryConcurrency` | `1` | To how many streams SETs are pushed at the same time. The SETs of one stream go out one after another whatever this is. |
+| `Outbox:TickBudget` | | How long one look through the outbox may push before it leaves the rest to the next; no limit unless set. |
+| `Outbox:PendingMaxAge` | `3.00:00:00` | How long a SET may wait for its receiver, pushed or polled, before it is given up; zero for as long as it takes. |
 | `Outbox:DeliveredRetention` | `01:00:00` | How long a delivered SET is kept. |
 | `Outbox:DeadLetterRetention` | `7.00:00:00` | How long a SET that was given up is kept. |
 | `Signing:Key` | | The private key in PEM format, RSA or elliptic curve: a file, or the text. Without one a key is made at startup and lost at shutdown, with a warning. A key on the curve P-256 signs with `ES256`, which a receiver of this library and of easyssf for Java rejects unless it is [told to accept it](../../README.md#accepting-es256): prefer RSA, P-384 or P-521. |
@@ -287,6 +290,18 @@ A SET is signed when its event is published and goes into the outbox. From there
   receiver that answers `Retry-After` is waited for, and after the last attempt the SET is given up
   and kept for `DeadLetterRetention`. A SET the receiver refuses with an error (400, RFC 8935,
   section 2.3) is not sent again.
+- **One look through the outbox** takes up to `BatchSize` SETs that are due, the oldest first, and
+  pushes the SETs of one stream one after another, in the order they were queued. After a push to
+  a stream failed, the rest of what the look holds for that stream is handed back: a receiver that
+  is down is tried once in a look, not once for every SET, and nothing goes out before what was
+  queued first. A SET that waits for its next attempt holds up nobody: what was queued after it
+  and is due goes out. With `DeliveryConcurrency` above one, several streams are pushed to at the
+  same time, so that a receiver that is slow does not hold up the others. A look that used up its
+  `TickBudget` hands back what it did not get to; the first SET is pushed whatever the budget.
+- **A SET nobody takes** is given up after `PendingMaxAge`, three days, pushed or polled: without
+  that the outbox of a stream whose receiver never comes back grows for good. It is kept as a
+  dead letter like any other, and can be tried again, see
+  [Operating the outbox](#operating-the-outbox).
 - **Poll.** A poll request is read to its end before anything is acknowledged. What it
   acknowledges is delivered, what it reports an error for is not handed out again, and it is
   answered at once: a request is not held (no long polling).
@@ -517,9 +532,10 @@ Compared with the transmitter of easyssf for Java, this version leaves out:
 - an administration of the streams for whoever operates a transmitter (pause, disable, delete or
   verify a stream of any receiver), and an authorizer of its own: who may operate the outbox is
   the authorization of ASP.NET Core here;
-- the machinery of the outbox: a drainer for each kind of entry with settings of its own, delivery
-  in the order of each stream by one node at a time, handlers for entries of the application, a
-  listener;
+- of the machinery of the outbox: a drainer for each kind of entry with settings of its own, the
+  claim of the oldest SET of each stream only, by which a stream is with one node at a time (here
+  two nodes may push to one stream at once, each in the order of what it holds), handlers for
+  entries of the application, and a listener;
 - parts an application replaces there: the delivery of SETs as a whole, the poll service (long
   polling), how a push is authorized beyond the header the receiver names, a filter for the events
   of a stream, the paths of the endpoints, the threads;

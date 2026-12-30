@@ -137,13 +137,13 @@ public class SsfTransmitterDbStatements
     public virtual string OutboxSelectByDedupKey => "SELECT ATTEMPTS FROM " + OutboxTable + " WHERE DEDUP_KEY = ?";
 
     /// <summary>
-    /// The entries that are due and not claimed, the first to try first: <c>ID</c>, then
+    /// The entries that are due and not claimed, the oldest first: <c>ID</c>, then
     /// <see cref="OutboxColumns"/>.
     /// <para>Parameters: KIND, STATUS, the time they are due by, ISSUER_KEY, now.</para>
     /// </summary>
     public virtual string OutboxSelectDue => "SELECT ID, " + OutboxColumns + " FROM " + OutboxTable
         + " WHERE KIND = ? AND STATUS = ? AND NEXT_ATTEMPT_AT <= ? AND ISSUER_KEY = ? AND (CLAIMED_UNTIL IS NULL OR CLAIMED_UNTIL <= ?)"
-        + " ORDER BY NEXT_ATTEMPT_AT, ID";
+        + " ORDER BY CREATED_AT, ID";
 
     /// <summary>
     /// Takes one entry for a node if it is still due and unclaimed; of two that try, one changes a
@@ -154,14 +154,14 @@ public class SsfTransmitterDbStatements
         + " SET CLAIM_TOKEN = ?, CLAIMED_UNTIL = ? WHERE ID = ? AND STATUS = ? AND (CLAIMED_UNTIL IS NULL OR CLAIMED_UNTIL <= ?)";
 
     /// <summary>
-    /// The identifiers of the entries that are due and not claimed, the first to try first: one
+    /// The identifiers of the entries that are due and not claimed, the oldest first: one
     /// column, <c>ID</c>, of the table under the alias <c>o</c>. What <see cref="OutboxClaimDue"/>
     /// claims from.
     /// <para>Parameters: KIND, STATUS, the time they are due by, ISSUER_KEY, now.</para>
     /// </summary>
     public virtual string OutboxSelectDueIds => "SELECT o.ID FROM " + OutboxTable
         + " o WHERE o.KIND = ? AND o.STATUS = ? AND o.NEXT_ATTEMPT_AT <= ? AND o.ISSUER_KEY = ? AND (o.CLAIMED_UNTIL IS NULL OR o.CLAIMED_UNTIL <= ?)"
-        + " ORDER BY o.NEXT_ATTEMPT_AT, o.ID";
+        + " ORDER BY o.CREATED_AT, o.ID";
 
     /// <summary>
     /// Takes the entries of <see cref="OutboxSelectDueIds"/> in one statement that passes over rows
@@ -177,11 +177,11 @@ public class SsfTransmitterDbStatements
     }
 
     /// <summary>
-    /// What one claim took, the first to try first: <see cref="OutboxColumns"/>.
+    /// What one claim took, the oldest first: <see cref="OutboxColumns"/>.
     /// <para>Parameters: CLAIM_TOKEN, CLAIMED_UNTIL, ISSUER_KEY.</para>
     /// </summary>
     public virtual string OutboxSelectClaimedBy => "SELECT " + OutboxColumns + " FROM " + OutboxTable
-        + " WHERE CLAIM_TOKEN = ? AND CLAIMED_UNTIL = ? AND ISSUER_KEY = ? ORDER BY NEXT_ATTEMPT_AT, ID";
+        + " WHERE CLAIM_TOKEN = ? AND CLAIMED_UNTIL = ? AND ISSUER_KEY = ? ORDER BY CREATED_AT, ID";
 
     /// <summary>
     /// The entries of a stream that wait, the oldest first: <see cref="OutboxColumns"/>.
@@ -246,6 +246,22 @@ public class SsfTransmitterDbStatements
     /// <para>Parameters: ISSUER_KEY.</para>
     /// </summary>
     public virtual string OutboxSelectAll => "SELECT " + OutboxColumns + " FROM " + OutboxTable + " WHERE ISSUER_KEY = ? ORDER BY CREATED_AT, ID";
+
+    /// <summary>
+    /// The streams something waits for: one column, <c>OWNER_NAME</c>.
+    /// <para>Parameters: ISSUER_KEY, the two statuses of an entry that waits.</para>
+    /// </summary>
+    public virtual string OutboxSelectWaitingStreams => "SELECT DISTINCT OWNER_NAME FROM " + OutboxTable + " WHERE ISSUER_KEY = ? AND STATUS IN (?, ?)";
+
+    /// <summary>
+    /// Gives up what waited too long and no node holds right now.
+    /// <para>
+    /// Parameters: the STATUS of an entry that was given up, LAST_ERROR, SETTLED_AT, ISSUER_KEY,
+    /// the two statuses of an entry that waits, the time before which it was queued, now.
+    /// </para>
+    /// </summary>
+    public virtual string OutboxGiveUpWaiting => "UPDATE " + OutboxTable + " SET STATUS = ?, LAST_ERROR = ?, SETTLED_AT = ?, CLAIM_TOKEN = NULL,"
+        + " CLAIMED_UNTIL = NULL WHERE ISSUER_KEY = ? AND STATUS IN (?, ?) AND CREATED_AT < ? AND (CLAIMED_UNTIL IS NULL OR CLAIMED_UNTIL <= ?)";
 
     /// <summary>
     /// One entry: <see cref="OutboxColumns"/>.

@@ -236,6 +236,46 @@ public sealed class DbSsfTransmitterStoresTests
 
     [Theory]
     [MemberData(nameof(Databases))]
+    public async Task StreamsSomethingWaitsForAreKnownAndWhatWaitedTooLongIsGivenUp(string kind)
+    {
+        await using TestDatabase database = await OpenAsync(kind);
+        Clock clock = new();
+        foreach (ISsfOutboxStore outbox in new ISsfOutboxStore[] { new InMemorySsfOutboxStore(), new DbSsfOutboxStore(database.Db, Issuer, timeProvider: clock) })
+        {
+            Assert.Empty(await outbox.WaitingStreamsAsync());
+            Assert.Equal(0, await outbox.GiveUpWaitingAsync(T0, T0, "too old"));
+            await outbox.AddAsync(Entry("stream-1", "old", at: T0));
+            await outbox.AddAsync(Entry("stream-1", "new", at: T0.AddHours(2)));
+            await outbox.AddAsync(Entry("stream-2", "held", pushed: false, status: SsfOutboxStatus.Held, at: T0));
+            await outbox.AddAsync(Entry("stream-3", "done", at: T0));
+            await outbox.UpdateAsync(Entry("stream-3", "done", at: T0) with { Status = SsfOutboxStatus.Delivered, SettledAt = T0 });
+            // pending or held, and each stream once
+            Assert.Equal(["stream-1", "stream-2"], (await outbox.WaitingStreamsAsync()).Order());
+
+            // what was queued before the hour, pushed or polled, and nothing that is settled
+            Assert.Equal(2, await outbox.GiveUpWaitingAsync(T0.AddHours(1), T0.AddHours(3), "too old"));
+            Assert.Equal(0, await outbox.GiveUpWaitingAsync(T0.AddHours(1), T0.AddHours(3), "too old"));
+            SsfOutboxEntry givenUp = (await outbox.FindAsync("stream-1", "old"))!;
+            Assert.Equal(SsfOutboxStatus.Dead, givenUp.Status);
+            Assert.Equal("too old", givenUp.LastError);
+            Assert.Equal(T0.AddHours(3), givenUp.SettledAt);
+            Assert.Equal(SsfOutboxStatus.Dead, (await outbox.FindAsync("stream-2", "held"))!.Status);
+            Assert.Equal(SsfOutboxStatus.Pending, (await outbox.FindAsync("stream-1", "new"))!.Status);
+            Assert.Equal(SsfOutboxStatus.Delivered, (await outbox.FindAsync("stream-3", "done"))!.Status);
+            Assert.Equal(["stream-1"], await outbox.WaitingStreamsAsync());
+        }
+        // what a node holds right now is left to it: given up once its claim is over
+        DbSsfOutboxStore store = new(database.Db, Issuer, timeProvider: clock);
+        Assert.Equal("new", Assert.Single(await store.DueAsync(T0.AddHours(3), 10)).Jti);
+        Assert.Equal(0, await store.GiveUpWaitingAsync(T0.AddHours(5), T0.AddHours(5), "too old"));
+        clock.Now += store.ClaimLease + TimeSpan.FromSeconds(1);
+        Assert.Equal(1, await store.GiveUpWaitingAsync(T0.AddHours(5), T0.AddHours(5), "too old"));
+        // of this transmitter only
+        Assert.Empty(await new DbSsfOutboxStore(database.Db, "https://tx.example/tenants/other").WaitingStreamsAsync());
+    }
+
+    [Theory]
+    [MemberData(nameof(Databases))]
     public async Task EntriesAreFoundByTheirKeyAndByTheirStatus(string kind)
     {
         await using TestDatabase database = await OpenAsync(kind);

@@ -142,6 +142,42 @@ public interface ISsfOutboxStore
     ValueTask<IReadOnlyList<SsfOutboxEntry>> ListAsync(CancellationToken cancellationToken = default);
 
     /// <summary>
+    /// The streams something waits for, pending or held: what a look through the outbox puts
+    /// right against its stream. By default read off <see cref="ListAsync"/>; a store on a
+    /// database asks it.
+    /// </summary>
+    async ValueTask<IReadOnlyList<string>> WaitingStreamsAsync(CancellationToken cancellationToken = default)
+    {
+        return (await ListAsync(cancellationToken).ConfigureAwait(false))
+            .Where(entry => entry.Status is SsfOutboxStatus.Pending or SsfOutboxStatus.Held).Select(entry => entry.StreamId)
+            .Distinct(StringComparer.Ordinal).ToArray();
+    }
+
+    /// <summary>
+    /// Gives up what waited too long for its receiver: pending or held, and queued before a time.
+    /// By default one entry after another; a store on a database does it in one statement, and
+    /// leaves alone what a node holds right now.
+    /// </summary>
+    /// <param name="createdBefore">what was queued before this is given up</param>
+    /// <param name="now">when it is given up</param>
+    /// <param name="reason">why, kept as the last error of each entry; no secrets</param>
+    /// <param name="cancellationToken">cancels the call</param>
+    /// <returns>how many entries were given up</returns>
+    async ValueTask<int> GiveUpWaitingAsync(DateTimeOffset createdBefore, DateTimeOffset now, string reason, CancellationToken cancellationToken = default)
+    {
+        int givenUp = 0;
+        foreach (SsfOutboxEntry entry in await ListAsync(cancellationToken).ConfigureAwait(false))
+        {
+            if (entry.Status is SsfOutboxStatus.Pending or SsfOutboxStatus.Held && entry.CreatedAt < createdBefore)
+            {
+                await UpdateAsync(entry with { Status = SsfOutboxStatus.Dead, LastError = reason, SettledAt = now }, cancellationToken).ConfigureAwait(false);
+                givenUp++;
+            }
+        }
+        return givenUp;
+    }
+
+    /// <summary>
     /// The entry of a stream with a <c>jti</c>, <see langword="null"/> if there is none. By
     /// default looked for in <see cref="ListAsync"/>; a store on a database asks it.
     /// </summary>

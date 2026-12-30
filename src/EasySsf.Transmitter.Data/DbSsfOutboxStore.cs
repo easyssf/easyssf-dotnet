@@ -259,6 +259,26 @@ public sealed class DbSsfOutboxStore : ISsfOutboxStore
     }
 
     /// <inheritdoc/>
+    public async ValueTask<IReadOnlyList<string>> WaitingStreamsAsync(CancellationToken cancellationToken = default)
+    {
+        SsfTransmitterDbStatements statements = await StatementsAsync(cancellationToken).ConfigureAwait(false);
+        return await _db.QueryAsync(statements.OutboxSelectWaitingStreams, reader => reader.GetString(0),
+            [_issuerKey, Status(SsfOutboxStatus.Pending), Status(SsfOutboxStatus.Held)], cancellationToken).ConfigureAwait(false);
+    }
+
+    /// <inheritdoc/>
+    public async ValueTask<int> GiveUpWaitingAsync(DateTimeOffset createdBefore, DateTimeOffset now, string reason, CancellationToken cancellationToken = default)
+    {
+        SsfTransmitterDbStatements statements = await StatementsAsync(cancellationToken).ConfigureAwait(false);
+        // a claim is told by the clock of the store, as it was made
+        return await _db.UpdateAsync(statements.OutboxGiveUpWaiting,
+            [
+                Status(SsfOutboxStatus.Dead), Error(reason), now.ToUnixTimeMilliseconds(), _issuerKey, Status(SsfOutboxStatus.Pending), Status(SsfOutboxStatus.Held),
+                createdBefore.ToUnixTimeMilliseconds(), _timeProvider.GetUtcNow().ToUnixTimeMilliseconds(),
+            ], cancellationToken).ConfigureAwait(false);
+    }
+
+    /// <inheritdoc/>
     public async ValueTask<SsfOutboxEntry?> FindAsync(string streamId, string jti, CancellationToken cancellationToken = default)
     {
         ArgumentNullException.ThrowIfNull(streamId);

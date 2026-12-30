@@ -242,7 +242,11 @@ prereleases follow the Java development line (`0.7.0-alpha.N` alongside `0.7.0-S
   transmitter records what it does on the meter `EasySsf.Transmitter`, under the names of the
   Java library (`easyssf.transmitter.events`, `.push`, `.dead.letters`, `.poll.*`,
   `.outbox.entries` and others), and `AddHealthChecks().AddSsfTransmitter()` says whether its
-  outbox can be read. The endpoints to add and to remove a subject are `/subjects/add` and
+  outbox can be read. A look through the outbox pushes the SETs of one stream in the order
+  they were queued and several streams at once (`Outbox:DeliveryConcurrency`), tries a receiver
+  that is down once and not once for every SET, stops when its `Outbox:TickBudget` is used up,
+  and gives up a SET that waited longer than `Outbox:PendingMaxAge`, three days, for its
+  receiver. The endpoints to add and to remove a subject are `/subjects/add` and
   `/subjects/remove`, without the colon of the examples of the specification, which some HTTP
   clients and proxies send percent-encoded, and `SubjectManagementEnabled = false` leaves them out
   of a transmitter that delivers the events of all subjects. `transmitter.OutboxAdministration` shows whoever operates the transmitter

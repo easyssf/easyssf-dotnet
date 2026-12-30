@@ -107,6 +107,26 @@ public sealed class SsfTransmitterHostingTests
         await host.StopAsync();
     }
 
+    [Fact]
+    public void OutboxIsDeliveredAsTheConfigurationSays()
+    {
+        using IHost host = Host(null, ("EasySsf:Transmitter:Outbox:DeliveryConcurrency", "8"), ("EasySsf:Transmitter:Outbox:TickBudget", "00:00:20"),
+            ("EasySsf:Transmitter:Outbox:PendingMaxAge", "12:00:00"));
+        SsfOutboxSettings outbox = host.Services.GetRequiredService<SsfTransmitter>().Settings.Outbox;
+        Assert.Equal(8, outbox.DeliveryConcurrency);
+        Assert.Equal(TimeSpan.FromSeconds(20), outbox.TickBudget);
+        Assert.Equal(TimeSpan.FromHours(12), outbox.PendingMaxAge);
+
+        using IHost defaults = Host();
+        outbox = defaults.Services.GetRequiredService<SsfTransmitter>().Settings.Outbox;
+        Assert.Equal(1, outbox.DeliveryConcurrency);
+        Assert.Null(outbox.TickBudget);
+        Assert.Equal(TimeSpan.FromDays(3), outbox.PendingMaxAge);
+        // zero: for as long as it takes
+        using IHost patient = Host(null, ("EasySsf:Transmitter:Outbox:PendingMaxAge", "00:00:00"));
+        Assert.Null(patient.Services.GetRequiredService<SsfTransmitter>().Settings.Outbox.PendingMaxAge);
+    }
+
     // ---- a worker
 
     [Fact]

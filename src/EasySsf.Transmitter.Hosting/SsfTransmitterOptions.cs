@@ -121,6 +121,9 @@ public sealed class SsfTransmitterOptions
             Outbox = new SsfOutboxSettings
             {
                 Interval = Outbox.Interval,
+                DeliveryConcurrency = Outbox.DeliveryConcurrency,
+                TickBudget = Outbox.TickBudget,
+                PendingMaxAge = (Outbox.PendingMaxAge > TimeSpan.Zero) ? Outbox.PendingMaxAge : null,
                 DeliveredRetention = Outbox.DeliveredRetention,
                 DeadLetterRetention = Outbox.DeadLetterRetention,
                 PushTimeout = Outbox.PushTimeout,
@@ -139,6 +142,24 @@ public sealed class SsfTransmitterOutboxOptions
     /// How often the outbox is looked through for what is due.
     /// </summary>
     public TimeSpan Interval { get; set; } = TimeSpan.FromSeconds(5);
+
+    /// <summary>
+    /// To how many streams SETs are pushed at the same time, one by default; the SETs of one stream
+    /// go out one after another whatever this is.
+    /// </summary>
+    public int DeliveryConcurrency { get; set; } = 1;
+
+    /// <summary>
+    /// How long one look through the outbox may push before it leaves the rest to the next; no
+    /// limit unless set.
+    /// </summary>
+    public TimeSpan? TickBudget { get; set; }
+
+    /// <summary>
+    /// How long a SET may wait for its receiver before it is given up, three days by default; zero
+    /// for as long as it takes.
+    /// </summary>
+    public TimeSpan PendingMaxAge { get; set; } = TimeSpan.FromDays(3);
 
     /// <summary>
     /// How long a delivered SET is kept, so that a repeated publication under its key finds it.

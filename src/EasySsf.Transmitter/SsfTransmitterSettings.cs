@@ -180,6 +180,36 @@ public sealed class SsfOutboxSettings
     /// </summary>
     public int BatchSize { get; init; } = 100;
 
+    private readonly int _deliveryConcurrency = 1;
+
+    /// <summary>
+    /// To how many streams SETs are pushed at the same time, one by default. The SETs of one
+    /// stream are pushed one after another, in the order they were queued, whatever this is: more
+    /// than one keeps a receiver that is slow from holding up the others.
+    /// </summary>
+    public int DeliveryConcurrency
+    {
+        get => _deliveryConcurrency;
+        init
+        {
+            ArgumentOutOfRangeException.ThrowIfLessThan(value, 1);
+            _deliveryConcurrency = value;
+        }
+    }
+
+    /// <summary>
+    /// How long one look through the outbox may push before it hands back what it did not get
+    /// to, for the next look; no limit by default. The first SET is pushed whatever the budget.
+    /// </summary>
+    public TimeSpan? TickBudget { get; init; }
+
+    /// <summary>
+    /// How long a SET may wait for its receiver, pushed or polled, before it is given up; three
+    /// days by default, <see langword="null"/> for as long as it takes. Without it the outbox of a
+    /// stream nobody polls grows for good.
+    /// </summary>
+    public TimeSpan? PendingMaxAge { get; init; } = TimeSpan.FromDays(3);
+
     /// <summary>
     /// The longest a <c>Retry-After</c> of a receiver is waited for.
     /// </summary>
