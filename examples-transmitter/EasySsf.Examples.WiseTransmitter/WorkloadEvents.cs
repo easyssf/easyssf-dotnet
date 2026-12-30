@@ -78,8 +78,9 @@ public static class WorkloadEvents
                 return Results.Problem(name + " needs " + string.Join(", ", missing), statusCode: 400);
             }
             // every WISE event says when it happened, in seconds (WISE, "Common Mandatory
-            // Claims"): a member of the event, which is not the iat of its SET
-            SsfGenericEvent published = SsfGenericEvent.CreateBuilder(type.Alias).EventTimestamp(DateTimeOffset.UtcNow).Members(members).Build();
+            // Claims"): a member of the event, which is not the iat of its SET. Set after the
+            // members of the request, which is not to say it otherwise or take it out
+            SsfGenericEvent published = SsfGenericEvent.CreateBuilder(type.Alias).Members(members).EventTimestamp(DateTimeOffset.UtcNow).Build();
             SsfSubject subject = Subject(type, trustDomain, workload, members);
             // one SET for each stream that asked for the event and follows the subject
             int sets = await transmitter.PublishAsync(published, subject, string.IsNullOrWhiteSpace(txn) ? null : new SsfPublication(txn), cancellationToken);

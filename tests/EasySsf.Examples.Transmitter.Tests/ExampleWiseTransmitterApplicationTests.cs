@@ -120,6 +120,22 @@ public sealed class ExampleWiseTransmitterApplicationTests : IAsyncLifetime
             (await SendAsync(HttpMethod.Post, "/events/credential-issued?workload=ledger", null, "{\"credential_type\":\"wit\"}")).Status);
     }
 
+    [Fact]
+    public async Task PublicationAlwaysAddsANumericEventTimestamp()
+    {
+        JsonNode created = await NewStreamAsync("{\"delivery\":{\"method\":\"urn:ietf:rfc:8936\"}}");
+        await FollowAsync(created["stream_id"]!.GetValue<string>(), "wimse://trust.example.com");
+        foreach (string value in new[] { "null", "\"yesterday\"" })
+        {
+            Assert.Equal(HttpStatusCode.OK,
+                (await SendAsync(HttpMethod.Post, "/events/workload-enabled?workload=ledger", null, "{\"event_timestamp\":" + value + "}")).Status);
+        }
+        List<JsonObject> sets = await PollAsync(created["delivery"]!["endpoint_url"]!.GetValue<string>());
+        Assert.Equal(2, sets.Count);
+        Assert.All(sets, claims => Assert.InRange(claims["events"]!.AsObject().Single().Value!["event_timestamp"]!.GetValue<long>(),
+            DateTimeOffset.UtcNow.ToUnixTimeSeconds() - 60, DateTimeOffset.UtcNow.ToUnixTimeSeconds() + 1));
+    }
+
     // ---- what the README walks through
 
     [Fact]
