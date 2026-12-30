@@ -81,6 +81,206 @@ public sealed class RevocationTests : IDisposable
         Assert.Equal(HttpStatusCode.OK, await ApiAsync(app, bob));
     }
 
+    /// <summary>
+    /// The events of the application, as a class it registers (<c>EventsType</c>): the handler
+    /// takes them from the services and does not look at <c>options.Events</c>.
+    /// </summary>
+    private sealed class ApplicationJwtEvents(List<string> seen) : JwtBearerEvents
+    {
+        public override Task TokenValidated(TokenValidatedContext context)
+        {
+            seen.Add("validated " + context.Principal!.FindFirst("sub")!.Value);
+            // as an application that has decided: the token is good
+            context.Success();
+            return Task.CompletedTask;
+        }
+
+        public override Task Challenge(JwtBearerChallengeContext context)
+        {
+            seen.Add("challenge");
+            return base.Challenge(context);
+        }
+    }
+
+    private sealed class ApplicationCookieEvents(List<string> seen) : CookieAuthenticationEvents
+    {
+        public override Task ValidatePrincipal(CookieValidatePrincipalContext context)
+        {
+            seen.Add("validated " + context.Principal!.FindFirst("sub")!.Value);
+            return Task.CompletedTask;
+        }
+
+        public override Task RedirectToLogin(RedirectContext<CookieAuthenticationOptions> context)
+        {
+            context.Response.StatusCode = StatusCodes.Status401Unauthorized;
+            return Task.CompletedTask;
+        }
+    }
+
+    private Task<ReceiverApp> ResourceServerAsync(Action<JwtBearerOptions> events, Action<IServiceCollection>? services = null)
+    {
+        return ReceiverApp.StartAsync(new Dictionary<string, string?>
+        {
+            ["EasySsf:Receiver:TransmitterIssuer"] = _transmitter.Issuer,
+            ["EasySsf:Receiver:ExpectedAudience"] = TestTransmitter.Audience,
+        }, configure: builder =>
+        {
+            builder.Services.AddAuthentication(JwtBearerDefaults.AuthenticationScheme).AddJwtBearer(options =>
+            {
+                options.TokenValidationParameters = new TokenValidationParameters
+                {
+                    ValidIssuer = _transmitter.Issuer,
+                    ValidateAudience = false,
+                    IssuerSigningKey = new RsaSecurityKey(_transmitter.Key.Rsa.ExportParameters(false)),
+                };
+                options.MapInboundClaims = false;
+                events(options);
+            });
+            services?.Invoke(builder.Services);
+            builder.Services.AddSsfTokenRevocation();
+            builder.Services.AddAuthorization();
+        }, map: web =>
+        {
+            web.UseAuthentication();
+            web.UseAuthorization();
+            web.MapSsfPush();
+            web.MapGet("/api/me", (ClaimsPrincipal user) => Results.Text(user.FindFirst("sub")!.Value)).RequireAuthorization();
+        }, _transmitter);
+    }
+
+    private async Task RevokedTokenIsRefusedAsync(ReceiverApp app)
+    {
+        string revoked = _transmitter.AccessToken("alice", "session-1", DateTimeOffset.UtcNow.AddMinutes(-1));
+        string other = _transmitter.AccessToken("alice", "session-2", DateTimeOffset.UtcNow.AddMinutes(-1));
+        Assert.Equal(HttpStatusCode.OK, await ApiAsync(app, revoked));
+        string set = _transmitter.Set("CaepSessionRevoked", Complex(IssSub(_transmitter.Issuer, "alice"), Opaque("session-1")));
+        Assert.Equal(HttpStatusCode.Accepted, (await app.PushAsync(set)).StatusCode);
+        Assert.Equal(HttpStatusCode.Unauthorized, await ApiAsync(app, revoked));
+        Assert.Equal(HttpStatusCode.OK, await ApiAsync(app, other));
+    }
+
+    [Fact]
+    public async Task RevokedTokenIsRefusedAlsoWhenAHandlerOfTheApplicationSaidTheTokenIsGood()
+    {
+        await using ReceiverApp app = await ResourceServerAsync(options => options.Events = new JwtBearerEvents
+        {
+            OnTokenValidated = context =>
+            {
+                context.Success();
+                return Task.CompletedTask;
+            },
+        });
+        await RevokedTokenIsRefusedAsync(app);
+    }
+
+    [Fact]
+    public async Task TokenAHandlerOfTheApplicationRefusedStaysRefused()
+    {
+        await using ReceiverApp app = await ResourceServerAsync(options => options.Events = new JwtBearerEvents
+        {
+            OnTokenValidated = context =>
+            {
+                if (context.Principal!.FindFirst("sub")!.Value == "mallory")
+                {
+                    context.Fail("not her");
+                }
+                else if (context.Principal.FindFirst("sub")!.Value == "nobody")
+                {
+                    context.NoResult();
+                }
+                return Task.CompletedTask;
+            },
+        });
+        Assert.Equal(HttpStatusCode.Unauthorized, await ApiAsync(app, _transmitter.AccessToken("mallory", "session-9", DateTimeOffset.UtcNow.AddMinutes(-1))));
+        Assert.Equal(HttpStatusCode.Unauthorized, await ApiAsync(app, _transmitter.AccessToken("nobody", "session-8", DateTimeOffset.UtcNow.AddMinutes(-1))));
+        Assert.Equal(HttpStatusCode.OK, await ApiAsync(app, _transmitter.AccessToken("alice", "session-1", DateTimeOffset.UtcNow.AddMinutes(-1))));
+    }
+
+    [Fact]
+    public async Task RevokedTokenIsRefusedAlsoWhenTheEventsOfTheSchemeAreAClassOfTheApplication()
+    {
+        List<string> seen = [];
+        await using ReceiverApp app = await ResourceServerAsync(options => options.EventsType = typeof(ApplicationJwtEvents),
+            services => services.AddSingleton(seen).AddScoped<ApplicationJwtEvents>());
+        await RevokedTokenIsRefusedAsync(app);
+        // the events of the application are still the ones of the scheme, every one of them
+        Assert.Contains("validated alice", seen);
+        Assert.Contains("challenge", seen);
+    }
+
+    /// <summary>
+    /// The events that stand in the place of a class of the application pass every event on to it:
+    /// one they did not override would be answered by the defaults, not by the application.
+    /// </summary>
+    [Fact]
+    public void EventsInThePlaceOfAClassOfTheApplicationPassEveryEventOn()
+    {
+        foreach ((Type events, string wrapper) in new[]
+        {
+            (typeof(JwtBearerEvents), "SsfTokenRevocationJwtBearerEvents"), (typeof(CookieAuthenticationEvents), "SsfSessionRevocationCookieEvents"),
+        })
+        {
+            Type standIn = typeof(SsfJwtBearerOptionsExtensions).Assembly.GetType("EasySsf.Receiver.AspNetCore." + wrapper, true)!;
+            string[] passedOn = [.. standIn.GetMethods().Where(method => method.DeclaringType == standIn).Select(method => method.Name).Order()];
+            string[] all = [.. events.GetMethods().Where(method => method is { IsVirtual: true, IsFinal: false } && method.DeclaringType == events
+                && method.ReturnType == typeof(Task)).Select(method => method.Name).Order()];
+            Assert.NotEmpty(all);
+            Assert.Equal(all, passedOn);
+        }
+    }
+
+    [Fact]
+    public void EventsClassOfTheApplicationIsNotPassedOverSilently()
+    {
+        // the options alone cannot chain a class the handler takes from the services
+        JwtBearerOptions jwt = new() { EventsType = typeof(ApplicationJwtEvents) };
+        Assert.Contains("AddSsfTokenRevocation", Assert.Throws<InvalidOperationException>(() => jwt.UseSsfTokenRevocation()).Message);
+        CookieAuthenticationOptions cookie = new() { EventsType = typeof(ApplicationCookieEvents) };
+        Assert.Contains("AddSsfSessionRevocation", Assert.Throws<InvalidOperationException>(() => cookie.UseSsfSessionRevocation()).Message);
+    }
+
+    [Fact]
+    public async Task RevokedCookieSessionIsSignedOutAlsoWhenTheEventsOfTheSchemeAreAClassOfTheApplication()
+    {
+        List<string> seen = [];
+        await using ReceiverApp app = await ReceiverApp.StartAsync(new Dictionary<string, string?>
+        {
+            ["EasySsf:Receiver:TransmitterIssuer"] = _transmitter.Issuer,
+            ["EasySsf:Receiver:ExpectedAudience"] = TestTransmitter.Audience,
+            ["EasySsf:Receiver:Revocation:Ttl"] = "15.00:00:00",
+        }, configure: builder =>
+        {
+            builder.Services.AddSingleton(seen).AddScoped<ApplicationCookieEvents>();
+            builder.Services.AddAuthentication(CookieAuthenticationDefaults.AuthenticationScheme)
+                .AddCookie(options => options.EventsType = typeof(ApplicationCookieEvents));
+            builder.Services.AddSsfSessionRevocation();
+            builder.Services.AddAuthorization();
+        }, map: web =>
+        {
+            web.UseAuthentication();
+            web.UseAuthorization();
+            web.MapSsfPush();
+            web.MapGet("/login", async (HttpContext context, string sub, string sid) =>
+            {
+                ClaimsIdentity identity = new([new Claim("iss", _transmitter.Issuer), new Claim("sub", sub), new Claim("sid", sid)],
+                    CookieAuthenticationDefaults.AuthenticationScheme);
+                await context.SignInAsync(new ClaimsPrincipal(identity));
+                return Results.Ok();
+            });
+            web.MapGet("/me", (ClaimsPrincipal user) => Results.Text(user.FindFirst("sub")!.Value)).RequireAuthorization();
+        }, _transmitter);
+
+        string alice1 = await LoginAsync(app, "alice", "session-1");
+        string alice2 = await LoginAsync(app, "alice", "session-2");
+        Assert.Equal(HttpStatusCode.OK, await MeAsync(app, alice1));
+        string set = _transmitter.Set("CaepSessionRevoked", Complex(IssSub(_transmitter.Issuer, "alice"), Opaque("session-1")));
+        Assert.Equal(HttpStatusCode.Accepted, (await app.PushAsync(set)).StatusCode);
+        // refused with the answer the events of the application give
+        Assert.Equal(HttpStatusCode.Unauthorized, await MeAsync(app, alice1));
+        Assert.Equal(HttpStatusCode.OK, await MeAsync(app, alice2));
+        Assert.Contains("validated alice", seen);
+    }
+
     [Fact]
     public async Task CookiesThatOutliveTheRevocationTtlFailTheStart()
     {

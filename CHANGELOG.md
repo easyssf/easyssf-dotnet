@@ -28,6 +28,16 @@ prereleases follow the Java development line (`0.7.0-alpha.N` alongside `0.7.0-S
   tables for it now and keep identifiers there in a way that makes them count, see Added. As in
   easyssf for Java 0.10.0.
 
+- **A revoked access token or session could be accepted when the application had its own
+  authentication events.** `UseSsfTokenRevocation()` did not ask about a token once a handler of
+  the application had said `context.Success()`, and neither it nor `UseSsfSessionRevocation()`
+  was asked at all when the events of the scheme were a class of the application (`EventsType`),
+  which the handler takes from the services in place of `options.Events`. A token is now asked
+  about unless a handler refused it, `AddSsfTokenRevocation()` and `AddSsfSessionRevocation()` put
+  the check around such a class, and the two options extensions throw for one, as they cannot.
+  The `AddSsf...` extensions have to come after what sets `EventsType`, which they do when the
+  scheme is configured with `AddJwtBearer(...)` or `AddCookie(...)`.
+
 ### Breaking changes
 
 - **The access of the database stores to a database is in `EasySsf.Core`.** `ISsfDbOperations`,

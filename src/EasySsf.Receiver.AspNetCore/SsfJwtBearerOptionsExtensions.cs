@@ -22,27 +22,55 @@ public static class SsfJwtBearerOptionsExtensions
     /// or use <see cref="SsfAuthenticationServiceCollectionExtensions.AddSsfTokenRevocation"/>, which
     /// runs after the scheme is configured.
     /// </summary>
+    /// <exception cref="InvalidOperationException">
+    /// if the events of the scheme are a class of the application (<c>EventsType</c>), which only
+    /// <see cref="SsfAuthenticationServiceCollectionExtensions.AddSsfTokenRevocation"/> can put the
+    /// check around
+    /// </exception>
     public static JwtBearerOptions UseSsfTokenRevocation(this JwtBearerOptions options)
     {
         ArgumentNullException.ThrowIfNull(options);
+        if (options.EventsType is { } type && type != typeof(SsfTokenRevocationJwtBearerEvents))
+        {
+            // the handler would take the events from the services and never ask the hook
+            throw new InvalidOperationException($"The events of the JwtBearer scheme are the class {type.Name} (EventsType), which the handler takes from"
+                + " the services: a hook in options.Events would never be asked, and revoked tokens would be accepted. Use"
+                + " services.AddSsfTokenRevocation(), which puts the check around that class");
+        }
         options.Events ??= new JwtBearerEvents();
         Func<TokenValidatedContext, Task> previous = options.Events.OnTokenValidated;
         options.Events.OnTokenValidated = async context =>
         {
             await previous(context).ConfigureAwait(false);
-            if (context.Result is not null || context.Principal is null)
-            {
-                return;
-            }
-            if (await IsRevokedAsync(context.HttpContext.RequestServices, context.Principal, SsfPrincipalClaims.IssuedAt(context.Principal),
-                    context.HttpContext.RequestAborted).ConfigureAwait(false))
-            {
-                context.HttpContext.RequestServices.GetService<ILoggerFactory>()?.CreateLogger(typeof(SsfJwtBearerOptionsExtensions))
-                    .LogDebug("Rejecting a revoked access token of subject {Subject}", SsfPrincipalClaims.Subject(context.Principal));
-                context.Fail("The token was revoked");
-            }
+            await RejectRevokedAsync(context).ConfigureAwait(false);
         };
         return options;
+    }
+
+    /// <summary>
+    /// Fails the authentication of a token that was revoked, after the handlers of the application
+    /// had their say. A token they refused, or left without a result, stays as they left it; one
+    /// they said is good (<c>context.Success()</c>) is still asked about: that a token is valid
+    /// does not say that it was not revoked.
+    /// </summary>
+    internal static async Task RejectRevokedAsync(TokenValidatedContext context)
+    {
+        if (context.Result is { Succeeded: false })
+        {
+            return;
+        }
+        ClaimsPrincipal? principal = context.Result?.Principal ?? context.Principal;
+        if (principal is null)
+        {
+            return;
+        }
+        if (await IsRevokedAsync(context.HttpContext.RequestServices, principal, SsfPrincipalClaims.IssuedAt(principal),
+                context.HttpContext.RequestAborted).ConfigureAwait(false))
+        {
+            context.HttpContext.RequestServices.GetService<ILoggerFactory>()?.CreateLogger(typeof(SsfJwtBearerOptionsExtensions))
+                .LogDebug("Rejecting a revoked access token of subject {Subject}", SsfPrincipalClaims.Subject(principal));
+            context.Fail("The token was revoked");
+        }
     }
 
     internal static async ValueTask<bool> IsRevokedAsync(IServiceProvider services, ClaimsPrincipal principal, DateTimeOffset? issuedAt,

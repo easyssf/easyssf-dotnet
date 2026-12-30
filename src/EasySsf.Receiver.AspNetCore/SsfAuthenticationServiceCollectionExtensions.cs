@@ -3,6 +3,7 @@ using EasySsf.Receiver.Hosting;
 using Microsoft.AspNetCore.Authentication.Cookies;
 using Microsoft.AspNetCore.Authentication.JwtBearer;
 using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.DependencyInjection.Extensions;
 using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Options;
 
@@ -16,14 +17,23 @@ public static class SsfAuthenticationServiceCollectionExtensions
     /// <summary>
     /// Rejects revoked access tokens in the given JwtBearer scheme, see
     /// <see cref="SsfJwtBearerOptionsExtensions.UseSsfTokenRevocation"/>. Applied after the scheme's
-    /// own configuration, so handlers the application set stay in place.
+    /// own configuration, so handlers the application set stay in place, also when the events of
+    /// the scheme are a class of the application (<c>EventsType</c>) and when a handler said the
+    /// token is good (<c>context.Success()</c>).
     /// </summary>
     /// <param name="services">the services of the application, with <c>AddSsfReceiver()</c></param>
     /// <param name="scheme">the scheme, <see cref="JwtBearerDefaults.AuthenticationScheme"/> if <see langword="null"/></param>
     public static IServiceCollection AddSsfTokenRevocation(this IServiceCollection services, string? scheme = null)
     {
         ArgumentNullException.ThrowIfNull(services);
-        services.PostConfigure<JwtBearerOptions>(scheme ?? JwtBearerDefaults.AuthenticationScheme, options => options.UseSsfTokenRevocation());
+        // events that are a class of the application are taken from the services by the handler:
+        // the check goes around that class, where a hook in options.Events would never be asked
+        services.TryAddScoped<SsfTokenRevocationJwtBearerEvents>();
+        services.PostConfigure<JwtBearerOptions>(scheme ?? JwtBearerDefaults.AuthenticationScheme, options =>
+        {
+            SsfTokenRevocationJwtBearerEvents.Wrap(options);
+            options.UseSsfTokenRevocation();
+        });
         return services;
     }
 
@@ -41,9 +51,11 @@ public static class SsfAuthenticationServiceCollectionExtensions
     {
         ArgumentNullException.ThrowIfNull(services);
         string schemeName = scheme ?? CookieAuthenticationDefaults.AuthenticationScheme;
+        services.TryAddScoped<SsfSessionRevocationCookieEvents>();
         services.AddOptions<CookieAuthenticationOptions>(schemeName)
             .PostConfigure<IOptions<SsfReceiverOptions>, ILoggerFactory>((options, receiver, loggers) =>
             {
+                SsfSessionRevocationCookieEvents.Wrap(options);
                 options.UseSsfSessionRevocation();
                 CheckCookieLifetime(schemeName, options, receiver.Value.Revocation, loggers.CreateLogger(typeof(SsfAuthenticationServiceCollectionExtensions)));
             })
