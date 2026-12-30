@@ -147,6 +147,99 @@ public sealed class DbSsfTransmitterStoresTests
     }
 
     /// <summary>
+    /// Ends the statements that begin with a text the way a database ends one to break a
+    /// deadlock, a number of times.
+    /// </summary>
+    private sealed class DeadlockingDb(ISsfDbOperations db, string statement, string? sqlState, string message) : ISsfDbOperations
+    {
+        public int Deadlocks { get; set; }
+
+        public int Ended { get; private set; }
+
+        public ValueTask<int> UpdateAsync(string sql, object?[] args, CancellationToken cancellationToken = default)
+        {
+            if (sql.StartsWith(statement, StringComparison.Ordinal) && Deadlocks > 0)
+            {
+                Deadlocks--;
+                Ended++;
+                throw new SsfDbException("Could not run " + sql + ": " + message, sqlState, null);
+            }
+            return db.UpdateAsync(sql, args, cancellationToken);
+        }
+
+        public ValueTask<IReadOnlyList<T>> QueryAsync<T>(string sql, int maxRows, Func<System.Data.Common.DbDataReader, T> mapper, object?[] args,
+                CancellationToken cancellationToken = default)
+        {
+            return db.QueryAsync(sql, maxRows, mapper, args, cancellationToken);
+        }
+
+        public ValueTask<IReadOnlyList<T>> QueryAsync<T>(string sql, Func<System.Data.Common.DbDataReader, T> mapper, object?[] args,
+                CancellationToken cancellationToken = default)
+        {
+            return db.QueryAsync(sql, mapper, args, cancellationToken);
+        }
+
+        public ValueTask ExecuteAsync(string sql, CancellationToken cancellationToken = default)
+        {
+            return db.ExecuteAsync(sql, cancellationToken);
+        }
+
+        public ValueTask<bool> TableExistsAsync(string table, CancellationToken cancellationToken = default)
+        {
+            return db.TableExistsAsync(table, cancellationToken);
+        }
+
+        public ValueTask<string?> DatabaseProductNameAsync(CancellationToken cancellationToken = default)
+        {
+            return db.DatabaseProductNameAsync(cancellationToken);
+        }
+    }
+
+    [Theory]
+    [MemberData(nameof(Databases))]
+    public async Task StatementTheDatabaseEndedToBreakADeadlockIsRunAgainButNotForEverAndNotInATransactionOfTheCaller(string kind)
+    {
+        await using TestDatabase database = await OpenAsync(kind);
+        // as MySQL, MariaDB, PostgreSQL and SQL Server say it, as Oracle does, and as operations without a state do
+        foreach ((string? state, string message) in new[] { ("40001", "try restarting transaction"), ("61000", "ORA-00060"), ((string?)null, "Deadlock found") })
+        {
+            DeadlockingDb db = new(database.Db, "UPDATE", state, message);
+            DbSsfOutboxStore outbox = new(db, Issuer, timeProvider: new Clock());
+            await outbox.DiscardAsync("stream-1", true);
+            Assert.True(await outbox.AddAsync(Entry("stream-1", "jti-1", at: T0.AddDays(-5))));
+
+            // given up although the database ended the statement, four times
+            db.Deadlocks = 4;
+            Assert.Equal(1, await outbox.GiveUpWaitingAsync(T0.AddDays(-3), T0, "Waited too long"));
+            Assert.Equal((0, 4), (db.Deadlocks, db.Ended));
+            Assert.Equal(SsfOutboxStatus.Dead, (await outbox.FindAsync("stream-1", "jti-1"))!.Status);
+
+            // not for ever: the fifth time is the caller's to know of
+            db.Deadlocks = 5;
+            SsfOutboxEntry entry = (await outbox.FindAsync("stream-1", "jti-1"))!;
+            SsfDbException ex = await Assert.ThrowsAsync<SsfDbException>(() => outbox.UpdateAsync(entry with { Attempts = 7 }).AsTask());
+            Assert.Equal(state, ex.SqlState);
+            Assert.Equal((0, 9), (db.Deadlocks, db.Ended));
+            Assert.Equal(0, (await outbox.FindAsync("stream-1", "jti-1"))!.Attempts);
+
+            // a deadlock ends a transaction of the caller, who runs it again; the store does not go on in it
+            db.Deadlocks = 1;
+            using (TransactionScope scope = new(TransactionScopeAsyncFlowOption.Enabled))
+            {
+                await Assert.ThrowsAsync<SsfDbException>(() => outbox.UpdateAsync(entry with { Attempts = 7 }).AsTask());
+            }
+            Assert.Equal((0, 10), (db.Deadlocks, db.Ended));
+        }
+        // any other error is no deadlock, and a key that is there is none either
+        DeadlockingDb failing = new(database.Db, "UPDATE", "42000", "syntax error") { Deadlocks = 1 };
+        await Assert.ThrowsAsync<SsfDbException>(() => new DbSsfOutboxStore(failing, Issuer).HoldAsync("stream-1").AsTask());
+        Assert.Equal(1, failing.Ended);
+        DeadlockingDb named = new(database.Db, "UPDATE", "23505", "deadlock") { Deadlocks = 1 };
+        await Assert.ThrowsAsync<SsfDbException>(() => new DbSsfOutboxStore(named, Issuer).HoldAsync("stream-1").AsTask());
+        Assert.Equal(1, named.Ended);
+    }
+
+    /// <summary>
     /// What links the push of a SET to its publication waits with the SET, in memory and in the
     /// database, where it is kept as the Java library keeps it.
     /// </summary>

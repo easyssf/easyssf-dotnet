@@ -633,7 +633,10 @@ are compared exactly under every collation. Tested on SQLite, PostgreSQL, MySQL 
 - **Several nodes.** `DbSsfOutboxStore.DueAsync` hands a SET to one node at a time: a node claims
   the rows it was handed for `ClaimLease`, five minutes, and writes back what became of them. A
   node that dies with a claim leaves the SET to the others once the lease is over, so a SET may be
-  pushed twice; a receiver knows it by its `jti`. The streams of a transmitter are changed by
+  pushed twice; a receiver knows it by its `jti`. Two nodes that look through the outbox at the
+  same moment can run into a deadlock where a database locks the rows a statement reads (seen on
+  MySQL): the store runs a statement the database ended for it again, five times at most, and
+  not in a transaction of the application, which the deadlock ended. The streams of a transmitter are changed by
   one node at a time, under `DbSsfTransmitterLock`: how many streams a receiver has is checked
   against streams nobody else is changing, and a change of a stream and of what waits for it in
   the outbox is one step for every node. A node waits `StreamLockTimeout`, ten seconds, for the

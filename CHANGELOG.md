@@ -254,7 +254,8 @@ prereleases follow the Java development line (`0.7.0-alpha.N` alongside `0.7.0-S
   percent-encoded. Schema version 3 of the transmitter tables has an index for the entries that
   were settled long enough ago to be removed, and the statements of a look through the outbox
   find their entries by an index on a large outbox, also on PostgreSQL, whose .NET provider had
-  every look-up by a key read the whole table. The endpoints to add and to remove a subject are `/subjects/add` and
+  every look-up by a key read the whole table. A statement of the outbox that a database ended
+  to break a deadlock between two nodes is run again, as in the Java library. The endpoints to add and to remove a subject are `/subjects/add` and
   `/subjects/remove`, without the colon of the examples of the specification, which some HTTP
   clients and proxies send percent-encoded, and `SubjectManagementEnabled = false` leaves them out
   of a transmitter that delivers the events of all subjects. `transmitter.OutboxAdministration` shows whoever operates the transmitter

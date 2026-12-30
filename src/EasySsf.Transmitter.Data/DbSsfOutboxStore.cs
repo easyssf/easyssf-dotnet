@@ -145,7 +145,7 @@ public sealed class DbSsfOutboxStore : ISsfOutboxStore
         if (limit > 0 && limit < int.MaxValue && statements.OutboxClaimDue(limit) is { } claimDue)
         {
             // in one statement, which passes over what another node is taking right now
-            if (await _db.UpdateAsync(claimDue, [token, until, PushKind, pending, due, _issuerKey, clock], cancellationToken).ConfigureAwait(false) == 0)
+            if (await UpdateAsync(claimDue, [token, until, PushKind, pending, due, _issuerKey, clock], cancellationToken).ConfigureAwait(false) == 0)
             {
                 return [];
             }
@@ -158,7 +158,7 @@ public sealed class DbSsfOutboxStore : ISsfOutboxStore
         foreach ((string id, SsfOutboxEntry entry) in candidates)
         {
             // one node gets the row: the others find it claimed
-            if (await _db.UpdateAsync(statements.OutboxClaim, [token, until, id, pending, clock], cancellationToken).ConfigureAwait(false) == 1)
+            if (await UpdateAsync(statements.OutboxClaim, [token, until, id, pending, clock], cancellationToken).ConfigureAwait(false) == 1)
             {
                 claimed.Add(entry);
             }
@@ -180,7 +180,7 @@ public sealed class DbSsfOutboxStore : ISsfOutboxStore
         ArgumentNullException.ThrowIfNull(entry);
         // what became of it, and it is nobody's any more
         SsfTransmitterDbStatements statements = await StatementsAsync(cancellationToken).ConfigureAwait(false);
-        await _db.UpdateAsync(statements.OutboxUpdate(entry.SettledAt is not null),
+        await UpdateAsync(statements.OutboxUpdate(entry.SettledAt is not null),
             [
                 .. WithTime(
                 [
@@ -194,14 +194,14 @@ public sealed class DbSsfOutboxStore : ISsfOutboxStore
     public async ValueTask RemoveAsync(string streamId, string jti, CancellationToken cancellationToken = default)
     {
         SsfTransmitterDbStatements statements = await StatementsAsync(cancellationToken).ConfigureAwait(false);
-        await _db.UpdateAsync(statements.OutboxDelete, [DedupKey(streamId, jti)], cancellationToken).ConfigureAwait(false);
+        await UpdateAsync(statements.OutboxDelete, [DedupKey(streamId, jti)], cancellationToken).ConfigureAwait(false);
     }
 
     /// <inheritdoc/>
     public async ValueTask RetargetAsync(string streamId, bool pushed, CancellationToken cancellationToken = default)
     {
         SsfTransmitterDbStatements statements = await StatementsAsync(cancellationToken).ConfigureAwait(false);
-        await _db.UpdateAsync(statements.OutboxRetarget,
+        await UpdateAsync(statements.OutboxRetarget,
             [pushed ? PushKind : PollKind, _issuerKey, DbSsfKeys.OfText(streamId), Status(SsfOutboxStatus.Pending), Status(SsfOutboxStatus.Held)], cancellationToken)
             .ConfigureAwait(false);
     }
@@ -225,7 +225,7 @@ public sealed class DbSsfOutboxStore : ISsfOutboxStore
     private async ValueTask ChangeAsync(string streamId, SsfOutboxStatus from, SsfOutboxStatus to, CancellationToken cancellationToken)
     {
         SsfTransmitterDbStatements statements = await StatementsAsync(cancellationToken).ConfigureAwait(false);
-        await _db.UpdateAsync(statements.OutboxChangeStatus,
+        await UpdateAsync(statements.OutboxChangeStatus,
             [Status(to), _issuerKey, DbSsfKeys.OfText(streamId), Status(from), SsfEventTypes.SsfStreamUpdated], cancellationToken).ConfigureAwait(false);
     }
 
@@ -235,11 +235,11 @@ public sealed class DbSsfOutboxStore : ISsfOutboxStore
         SsfTransmitterDbStatements statements = await StatementsAsync(cancellationToken).ConfigureAwait(false);
         if (everything)
         {
-            await _db.UpdateAsync(statements.OutboxDeleteOfStream, [_issuerKey, DbSsfKeys.OfText(streamId)], cancellationToken)
+            await UpdateAsync(statements.OutboxDeleteOfStream, [_issuerKey, DbSsfKeys.OfText(streamId)], cancellationToken)
                 .ConfigureAwait(false);
             return;
         }
-        await _db.UpdateAsync(statements.OutboxDeleteWaitingOfStream,
+        await UpdateAsync(statements.OutboxDeleteWaitingOfStream,
             [_issuerKey, DbSsfKeys.OfText(streamId), Status(SsfOutboxStatus.Pending), Status(SsfOutboxStatus.Held), SsfEventTypes.SsfStreamUpdated], cancellationToken)
             .ConfigureAwait(false);
     }
@@ -250,9 +250,9 @@ public sealed class DbSsfOutboxStore : ISsfOutboxStore
         SsfTransmitterDbStatements statements = await StatementsAsync(cancellationToken).ConfigureAwait(false);
         foreach (string kind in Kinds)
         {
-            await _db.UpdateAsync(statements.OutboxPurge, [kind, _issuerKey, Status(SsfOutboxStatus.Delivered), deliveredBefore.ToUnixTimeMilliseconds()],
+            await UpdateAsync(statements.OutboxPurge, [kind, _issuerKey, Status(SsfOutboxStatus.Delivered), deliveredBefore.ToUnixTimeMilliseconds()],
                 cancellationToken).ConfigureAwait(false);
-            await _db.UpdateAsync(statements.OutboxPurge, [kind, _issuerKey, Status(SsfOutboxStatus.Dead), deadBefore.ToUnixTimeMilliseconds()],
+            await UpdateAsync(statements.OutboxPurge, [kind, _issuerKey, Status(SsfOutboxStatus.Dead), deadBefore.ToUnixTimeMilliseconds()],
                 cancellationToken).ConfigureAwait(false);
         }
     }
@@ -289,7 +289,7 @@ public sealed class DbSsfOutboxStore : ISsfOutboxStore
         {
             foreach (SsfOutboxStatus waiting in new[] { SsfOutboxStatus.Pending, SsfOutboxStatus.Held })
             {
-                givenUp += await _db.UpdateAsync(statements.OutboxGiveUpWaiting,
+                givenUp += await UpdateAsync(statements.OutboxGiveUpWaiting,
                     [
                         Status(SsfOutboxStatus.Dead), Error(reason), now.ToUnixTimeMilliseconds(), kind, Status(waiting), _issuerKey,
                         createdBefore.ToUnixTimeMilliseconds(), clock,
@@ -348,6 +348,50 @@ public sealed class DbSsfOutboxStore : ISsfOutboxStore
             // as the Java library keeps it: the headers a tracer handed over, of which this one reads the two of W3C Trace Context
             (metadata.Member("trace") is { ValueKind: JsonValueKind.Object } trace && trace.StringMember("traceparent") is { Length: > 0 } traceParent)
                 ? new SsfTraceContext(traceParent, trace.StringMember("tracestate")) : null);
+    }
+
+    /// <summary>
+    /// Runs a statement of the store, again if the database ended it to break a deadlock: it
+    /// undid that one statement, and running it again is what it asks for. The statements of two
+    /// nodes that look through the outbox at the same moment can wait for each other where a
+    /// database locks the rows a statement reads (seen on MySQL). Not in a transaction of the
+    /// caller, which a deadlock ends: that is the caller's to run again. A SET is queued without
+    /// this for the same reason.
+    /// </summary>
+    private async ValueTask<int> UpdateAsync(string sql, object?[] args, CancellationToken cancellationToken)
+    {
+        for (int attempt = 1; ; attempt++)
+        {
+            try
+            {
+                return await _db.UpdateAsync(sql, args, cancellationToken).ConfigureAwait(false);
+            }
+            catch (SsfDbException ex) when (ex is not SsfDbDuplicateKeyException && attempt < DeadlockAttempts && IsDeadlock(ex)
+                && System.Transactions.Transaction.Current is null)
+            {
+                await Task.Delay(TimeSpan.FromMilliseconds((10 * attempt) + Random.Shared.Next(20)), cancellationToken).ConfigureAwait(false);
+            }
+        }
+    }
+
+    /// <summary>
+    /// How often a statement is run that the database ended to break a deadlock.
+    /// </summary>
+    private const int DeadlockAttempts = 5;
+
+    /// <summary>
+    /// SQLSTATE class 40 is a transaction that was rolled back, 40001 because of a deadlock or a
+    /// serialization failure (ISO/IEC 9075, MySQL, MariaDB, PostgreSQL, SQL Server); Oracle
+    /// reports ORA-00060 under 61000.
+    /// </summary>
+    private static bool IsDeadlock(SsfDbException ex)
+    {
+        if (ex.SqlState is { } state)
+        {
+            return state.StartsWith("40", StringComparison.Ordinal) || state == "61000";
+        }
+        // operations of the application that do not pass the state on
+        return ex.Message.Contains("deadlock", StringComparison.OrdinalIgnoreCase);
     }
 
     private static object?[] WithTime(object?[] args, DateTimeOffset? time)
