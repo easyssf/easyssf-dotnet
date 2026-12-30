@@ -164,21 +164,36 @@ public class SsfReceiverDbStatements
 
     /// <summary>
     /// Moves a revocation that is there and is not more recent to a later time; an event that was
-    /// delivered late changes no row and so does not shorten a more recent revocation.
-    /// <para>Parameters: REVOKED_AT, EXPIRES_AT, KIND, ISSUER, ID, REVOKED_AT.</para>
+    /// delivered late changes no row and so does not shorten a more recent revocation. The
+    /// revocation is kept until the later of the two times it and the row have for that: an
+    /// instance that began before another one must not shorten what the other one wrote.
+    /// <para>Parameters: REVOKED_AT, EXPIRES_AT, EXPIRES_AT, KIND, ISSUER, ID, REVOKED_AT.</para>
     /// </summary>
     public virtual string RevocationUpdate => "UPDATE " + RevocationTable
-        + " SET REVOKED_AT = ?, EXPIRES_AT = ? WHERE KIND = ? AND ISSUER = ? AND ID = ? AND REVOKED_AT <= ?";
+        + " SET REVOKED_AT = ?, EXPIRES_AT = CASE WHEN EXPIRES_AT > ? THEN EXPIRES_AT ELSE ? END"
+        + " WHERE KIND = ? AND ISSUER = ? AND ID = ? AND REVOKED_AT <= ?";
 
     /// <summary>
-    /// Keeps a revocation that is more recent for longer without changing since when it counts.
-    /// It names the row it is for, one with a later time: a row another instance inserted in
-    /// between, with an earlier time, is none, and is taken by <see cref="RevocationUpdate"/> with
-    /// the next round. Without the condition the earlier time would be kept as if it were the
-    /// later one.
-    /// <para>Parameters: EXPIRES_AT, KIND, ISSUER, ID, REVOKED_AT.</para>
+    /// Keeps a revocation that is more recent for longer, without changing since when it counts,
+    /// and never for less long than it is kept already. A row that is older, of the same time, or
+    /// kept for as long already is not changed: a row another instance inserted in between, with
+    /// an earlier time, is none for this statement and is taken by <see cref="RevocationUpdate"/>
+    /// with the next round. That no row changed therefore does not say that there is none: the
+    /// store asks with <see cref="RevocationSelectRow"/>.
+    /// <para>Parameters: EXPIRES_AT, KIND, ISSUER, ID, REVOKED_AT, EXPIRES_AT.</para>
     /// </summary>
-    public virtual string RevocationExtend => "UPDATE " + RevocationTable + " SET EXPIRES_AT = ? WHERE KIND = ? AND ISSUER = ? AND ID = ? AND REVOKED_AT > ?";
+    public virtual string RevocationExtend => "UPDATE " + RevocationTable
+        + " SET EXPIRES_AT = ? WHERE KIND = ? AND ISSUER = ? AND ID = ? AND REVOKED_AT > ? AND EXPIRES_AT < ?";
+
+    /// <summary>
+    /// The revocation there is for a session or a subject, whether it still counts or not: two
+    /// columns, <c>REVOKED_AT</c> and <c>EXPIRES_AT</c>. For the store to tell, when neither update
+    /// changed a row, whether the row has what was to be recorded already, a row that is the same
+    /// included, which some drivers do not count as changed (MySqlConnector with
+    /// <c>UseAffectedRows</c>).
+    /// <para>Parameters: KIND, ISSUER, ID.</para>
+    /// </summary>
+    public virtual string RevocationSelectRow => "SELECT REVOKED_AT, EXPIRES_AT FROM " + RevocationTable + " WHERE KIND = ? AND ISSUER = ? AND ID = ?";
 
     /// <summary>
     /// Since when the tokens of a subject are revoked: one column, <c>REVOKED_AT</c>.

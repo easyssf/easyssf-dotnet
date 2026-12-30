@@ -206,7 +206,8 @@ public sealed class DbSsfTokenRevocationStore : ISsfTokenRevocationStore, IDbSsf
         // removed one that had expired
         for (int attempt = 1; ; attempt++)
         {
-            if (await UpdateAsync(kind, issuer, id, revokedAtMillis, expiresAt, cancellationToken).ConfigureAwait(false))
+            if (await UpdateAsync(kind, issuer, id, revokedAtMillis, expiresAt, cancellationToken).ConfigureAwait(false)
+                || await IsRecordedAsync(kind, issuer, id, revokedAtMillis, expiresAt, cancellationToken).ConfigureAwait(false))
             {
                 return;
             }
@@ -249,18 +250,37 @@ public sealed class DbSsfTokenRevocationStore : ISsfTokenRevocationStore, IDbSsf
     /// an older one, and only how long it is kept if the row has a more recent one, which an event
     /// delivered late must not set back. Each statement says which of the two rows it is for, so
     /// that a row another instance inserts between them is taken for neither by mistake: one with
-    /// an older time would otherwise be kept as if it were the more recent.
+    /// an older time would otherwise be kept as if it were the more recent. Neither keeps a
+    /// revocation for less long than it is kept.
     /// </summary>
-    /// <returns>whether there was a row, which has the revocation now</returns>
+    /// <returns>
+    /// whether a row was changed. <see langword="false"/> does not say that there is no row: one
+    /// that has the revocation already, or a more recent one that is kept for as long, is not
+    /// changed, see <see cref="IsRecordedAsync"/>
+    /// </returns>
     private async ValueTask<bool> UpdateAsync(string kind, string issuer, string id, long revokedAt, long expiresAt, CancellationToken cancellationToken)
     {
-        int updated = await _db.UpdateAsync(_sql.RevocationUpdate, [revokedAt, expiresAt, kind, issuer, id, revokedAt], cancellationToken).ConfigureAwait(false);
-        if (updated == 0)
+        // an older revocation, or one of the same time, moves to this one, and is kept for as long as the longer of the two
+        if (await _db.UpdateAsync(_sql.RevocationUpdate, [revokedAt, expiresAt, expiresAt, kind, issuer, id, revokedAt], cancellationToken)
+                .ConfigureAwait(false) > 0)
         {
-            // an event delivered late must not shorten a more recent revocation
-            updated = await _db.UpdateAsync(_sql.RevocationExtend, [expiresAt, kind, issuer, id, revokedAt], cancellationToken).ConfigureAwait(false);
+            return true;
         }
-        return updated > 0;
+        // an event delivered late does not shorten a more recent revocation, which is only kept for longer, never for less long
+        return await _db.UpdateAsync(_sql.RevocationExtend, [expiresAt, kind, issuer, id, revokedAt, expiresAt], cancellationToken).ConfigureAwait(false) > 0;
+    }
+
+    /// <summary>
+    /// Whether the row there is has what was to be recorded: a revocation of this time or a more
+    /// recent one, kept for as long at least. That is the row neither update changes, and also a
+    /// row an update did set to what it has, with a driver that counts the rows whose values
+    /// changed and not the ones that matched.
+    /// </summary>
+    private async ValueTask<bool> IsRecordedAsync(string kind, string issuer, string id, long revokedAt, long expiresAt, CancellationToken cancellationToken)
+    {
+        IReadOnlyList<(long RevokedAt, long ExpiresAt)> rows = await _db.QueryAsync(_sql.RevocationSelectRow, 1,
+            reader => (reader.GetInt64(0), reader.GetInt64(1)), [kind, issuer, id], cancellationToken).ConfigureAwait(false);
+        return rows.Count > 0 && rows[0].RevokedAt >= revokedAt && rows[0].ExpiresAt >= expiresAt;
     }
 
     /// <summary>

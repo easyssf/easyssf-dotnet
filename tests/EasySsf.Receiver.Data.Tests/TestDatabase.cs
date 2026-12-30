@@ -135,6 +135,13 @@ public sealed class TestDatabase : IAsyncDisposable
 
     public DataSourceSsfDbOperations Db { get; }
 
+    /// <summary>
+    /// The same database through a connection that counts the rows a statement changed and not
+    /// the ones it matched (<c>UseAffectedRows</c> of MySqlConnector): an update that sets a row
+    /// to what it has says zero there. On MySQL and MariaDB, <see langword="null"/> elsewhere.
+    /// </summary>
+    public DataSourceSsfDbOperations? DbCountingChangedRows { get; private init; }
+
     public static async Task<TestDatabase> OpenAsync(string kind)
     {
         return kind switch
@@ -427,12 +434,17 @@ public sealed class TestDatabase : IAsyncDisposable
         }
         MySqlConnectionStringBuilder builder = new(root.ConnectionString) { Database = database };
         MySqlDataSource dataSource = new(builder.ConnectionString);
+        MySqlDataSource changedRows = new(new MySqlConnectionStringBuilder(builder.ConnectionString) { UseAffectedRows = true }.ConnectionString);
         return new TestDatabase(kind, new DataSourceSsfDbOperations(dataSource), async () =>
         {
+            await changedRows.DisposeAsync();
             await dataSource.DisposeAsync();
             await using MySqlDataSource admin = new(root.ConnectionString);
             await using System.Data.Common.DbCommand drop = admin.CreateCommand("DROP DATABASE " + database);
             await drop.ExecuteNonQueryAsync();
-        });
+        })
+        {
+            DbCountingChangedRows = new DataSourceSsfDbOperations(changedRows),
+        };
     }
 }

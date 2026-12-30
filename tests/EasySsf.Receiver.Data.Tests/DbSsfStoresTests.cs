@@ -671,6 +671,7 @@ public sealed class DbSsfStoresTests
             if (sql == update && updated == 0 && !interleaved)
             {
                 interleaved = true;
+                stores.Clock.Advance(TimeSpan.FromMinutes(1));
                 await other.RevokeSubjectAsync(Issuer, "alice", later);
             }
             return updated;
@@ -680,6 +681,42 @@ public sealed class DbSsfStoresTests
 
         Assert.True(interleaved);
         Assert.Equal(later, await store.GetSubjectRevokedAtAsync(Issuer, "alice"));
+        // the second instance recorded its revocation a minute later and keeps it for ten minutes:
+        // the first, which began earlier, does not make that less
+        stores.Clock.Advance(TimeSpan.FromSeconds(570));
+        Assert.True(await store.IsRevokedAsync(Issuer, null, "alice", Now.AddSeconds(15)));
+    }
+
+    /// <summary>
+    /// Some drivers count the rows an update changed and not the ones it matched (MySqlConnector
+    /// with UseAffectedRows): a revocation that is there already, or a more recent one, then looks
+    /// like no row. It is recorded all the same, and is not tried until the store gives up.
+    /// </summary>
+    [Theory]
+    [MemberData(nameof(TestDatabase.All), MemberType = typeof(TestDatabase))]
+    public async Task RevocationThatChangesNothingIsRecordedWhateverTheDriverCounts(string database)
+    {
+        await using Stores stores = await Stores.CreateAsync(database);
+        string table = DbSsfSchema.RevocationTable(Prefix);
+        // as a driver that counts changed rows answers when nothing changed
+        DbSsfTokenRevocationStore store = new(new Interleaving(stores.Database.Db,
+            (sql, updated) => ValueTask.FromResult(sql.StartsWith("UPDATE " + table, StringComparison.Ordinal) ? 0 : updated)),
+            TimeSpan.FromMinutes(10), Prefix, stores.Clock);
+        await store.RevokeSubjectAsync(Issuer, "alice", Now);
+        // the same again, and one that was delivered late
+        await store.RevokeSubjectAsync(Issuer, "alice", Now);
+        await store.RevokeSubjectAsync(Issuer, "alice", Now.AddSeconds(-60));
+        Assert.Equal(Now, await store.GetSubjectRevokedAtAsync(Issuer, "alice"));
+
+        if (stores.Database.DbCountingChangedRows is { } changedRows)
+        {
+            // and a driver that does count that way
+            DbSsfTokenRevocationStore counting = new(changedRows, TimeSpan.FromMinutes(10), Prefix, stores.Clock);
+            await counting.RevokeSubjectAsync(Issuer, "bob", Now);
+            await counting.RevokeSubjectAsync(Issuer, "bob", Now);
+            await counting.RevokeSubjectAsync(Issuer, "bob", Now.AddSeconds(-60));
+            Assert.Equal(Now, await counting.GetSubjectRevokedAtAsync(Issuer, "bob"));
+        }
     }
 
     /// <summary>
@@ -694,15 +731,15 @@ public sealed class DbSsfStoresTests
         await stores.RevocationStore().RevokeSubjectAsync(Issuer, "alice", Now);
         SsfReceiverDbStatements statements = new(Prefix);
         int rounds = 0;
-        // a row that is there for the insert and gone for every update, as one that other
-        // instances remove and write again
-        DbSsfTokenRevocationStore store = new(new Interleaving(stores.Database.Db, (sql, updated) =>
+        // a row that is there for the insert and older for every update that would move it, as
+        // one that other instances remove and write again: the updates are not run
+        DbSsfTokenRevocationStore store = new(new Interleaving(stores.Database.Db, (sql, run) =>
         {
             rounds += (sql == statements.RevocationUpdate) ? 1 : 0;
-            return ValueTask.FromResult((sql == statements.RevocationUpdate || sql == statements.RevocationExtend) ? 0 : updated);
+            return (sql == statements.RevocationUpdate || sql == statements.RevocationExtend) ? ValueTask.FromResult(0) : run();
         }), TimeSpan.FromMinutes(10), Prefix, stores.Clock);
 
-        SsfDbException ex = await Assert.ThrowsAnyAsync<SsfDbException>(() => store.RevokeSubjectAsync(Issuer, "alice", Now.AddSeconds(-60)).AsTask());
+        SsfDbException ex = await Assert.ThrowsAnyAsync<SsfDbException>(() => store.RevokeSubjectAsync(Issuer, "alice", Now.AddSeconds(60)).AsTask());
 
         Assert.IsNotType<SsfDbDuplicateKeyException>(ex);
         Assert.Contains("could not be recorded", ex.Message);
@@ -712,14 +749,19 @@ public sealed class DbSsfStoresTests
 
     /// <summary>
     /// The operations of a test, with something that happens right after a statement ran and
-    /// that says how many rows the store is told it changed: what another instance does between
-    /// two statements of a store.
+    /// that says how many rows the store is told it changed, or that runs in place of a statement:
+    /// what another instance does between two statements of a store.
     /// </summary>
-    private sealed class Interleaving(ISsfDbOperations db, Func<string, int, ValueTask<int>> afterUpdate) : ISsfDbOperations
+    private sealed class Interleaving(ISsfDbOperations db, Func<string, Func<ValueTask<int>>, ValueTask<int>> update) : ISsfDbOperations
     {
-        public async ValueTask<int> UpdateAsync(string sql, object?[] args, CancellationToken cancellationToken = default)
+        public Interleaving(ISsfDbOperations db, Func<string, int, ValueTask<int>> afterUpdate)
+            : this(db, async (sql, run) => await afterUpdate(sql, await run()))
         {
-            return await afterUpdate(sql, await db.UpdateAsync(sql, args, cancellationToken));
+        }
+
+        public ValueTask<int> UpdateAsync(string sql, object?[] args, CancellationToken cancellationToken = default)
+        {
+            return update(sql, () => db.UpdateAsync(sql, args, cancellationToken));
         }
 
         public ValueTask<IReadOnlyList<T>> QueryAsync<T>(string sql, int maxRows, Func<System.Data.Common.DbDataReader, T> mapper, object?[] args,

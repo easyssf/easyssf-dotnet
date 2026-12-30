@@ -69,6 +69,8 @@ public sealed class SsfReceiverDbStatementsTests
 
         public override string RevocationExtend => Noted(nameof(RevocationExtend), base.RevocationExtend);
 
+        public override string RevocationSelectRow => Noted(nameof(RevocationSelectRow), base.RevocationSelectRow);
+
         public override string RevocationSelectRevokedAt => Noted(nameof(RevocationSelectRevokedAt), base.RevocationSelectRevokedAt);
 
         public override string RevocationSelect(int identifiers)
@@ -146,7 +148,10 @@ public sealed class SsfReceiverDbStatementsTests
             acme.RevocationSelect(2));
         // which of two revocations a statement is for is said by the statement
         Assert.EndsWith(" AND REVOKED_AT <= ?", acme.RevocationUpdate);
-        Assert.EndsWith(" AND REVOKED_AT > ?", acme.RevocationExtend);
+        Assert.EndsWith(" AND REVOKED_AT > ? AND EXPIRES_AT < ?", acme.RevocationExtend);
+        // and neither keeps a revocation for less long than it is kept
+        Assert.Contains("EXPIRES_AT = CASE WHEN EXPIRES_AT > ? THEN EXPIRES_AT ELSE ? END", acme.RevocationUpdate);
+        Assert.Equal("SELECT REVOKED_AT, EXPIRES_AT FROM ACME_REVOCATION WHERE KIND = ? AND ISSUER = ? AND ID = ?", acme.RevocationSelectRow);
     }
 
     /// <summary>
@@ -190,7 +195,7 @@ public sealed class SsfReceiverDbStatementsTests
         string[] members = [.. typeof(SsfReceiverDbStatements).GetMembers().Where(member => member.DeclaringType == typeof(SsfReceiverDbStatements)
             && member is System.Reflection.PropertyInfo { GetMethod.IsVirtual: true } or System.Reflection.MethodInfo { IsVirtual: true, IsSpecialName: false })
             .Select(member => member.Name).Where(name => !name.EndsWith("Table", StringComparison.Ordinal)).Order()];
-        Assert.Equal(17, members.Length);
+        Assert.Equal(18, members.Length);
         Assert.Equal(members, statements.Asked.Order());
     }
 

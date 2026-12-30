@@ -463,6 +463,16 @@ prereleases follow the Java development line (`0.7.0-alpha.N` alongside `0.7.0-S
   now, and a revocation another instance got in the way of is tried again, ten times at most:
   after that it fails with an `SsfDbException` that says so, its handler with it, and the SET is
   delivered again.
+- Of two instances that recorded a revocation of the same session or subject, the one that began
+  earlier could set the time until which the row of the other is kept to its own, earlier one, so
+  a token the more recent revocation covers was accepted that much sooner. Both statements keep
+  the later of the two times now. And a revocation that changes nothing, one that is there
+  already or a more recent one, is known for recorded by reading the row
+  (`SsfReceiverDbStatements.RevocationSelectRow`) and no longer by the number of rows an update
+  changed: with a driver that counts the rows whose values changed (MySqlConnector with
+  `UseAffectedRows=true`) the store took such a row for none, failed to insert it and gave up.
+  `RevocationUpdate` and `RevocationExtend` have one parameter more each, which an installation
+  that overrides them has to follow.
 - A polled SET that a transmitter lists under an empty key was never reported and came again with
   every poll: an acknowledgement refused an empty `jti`, so the report was not made. It is kept
   by the poller itself now, as the report of any other key a database does not keep; Oracle
