@@ -78,6 +78,14 @@ public abstract class AccessTokenSsfReceiverAuthenticator : ISsfReceiverAuthenti
 
     private const string KeyThumbprint = "jkt";
 
+    /// <summary>
+    /// The confirmation methods of the registry "JWT Confirmation Methods" (RFC 7800, section 6.2)
+    /// this class cannot check: a key or a reference to one (RFC 7800, sections 3.2 to 3.5) and an
+    /// OSCORE context (RFC 9203). A token that names one of them is bound in a way that is not
+    /// checked here, whatever else it names.
+    /// </summary>
+    private static readonly HashSet<string> OtherConfirmationMethods = new(StringComparer.Ordinal) { "jwk", "jwe", "kid", "jku", "osc" };
+
     private readonly SsfAccessTokenOptions _options;
 
     /// <param name="options">what holds for the receivers</param>
@@ -156,13 +164,21 @@ public abstract class AccessTokenSsfReceiverAuthenticator : ISsfReceiverAuthenti
         {
             return false;
         }
+        // bound in a way that cannot be checked here: by another confirmation method than the two,
+        // or by none that is known. A member that is no confirmation method says nothing of the
+        // holder and is left aside: Keycloak names what a jkt is for next to it ("kc-jkt-type": "DPoP")
+        bool known = false;
         foreach (JsonProperty member in confirmation.EnumerateObject())
         {
-            if (member.Name is not (CertificateThumbprint or KeyThumbprint))
+            if (OtherConfirmationMethods.Contains(member.Name))
             {
-                // bound in a way that cannot be checked here
                 return false;
             }
+            known |= member.Name is CertificateThumbprint or KeyThumbprint;
+        }
+        if (!known)
+        {
+            return false;
         }
         if (confirmation.TryGetProperty(CertificateThumbprint, out JsonElement certificateThumbprint)
                 && !(certificateThumbprint.ValueKind == JsonValueKind.String && HasThumbprint(request.ClientCertificate, certificateThumbprint.GetString()!)))

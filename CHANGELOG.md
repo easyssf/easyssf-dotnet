@@ -251,7 +251,10 @@ prereleases follow the Java development line (`0.7.0-alpha.N` alongside `0.7.0-S
   hours by default, so that its last delay is waited as well. A URL pattern for push endpoints
   has scheme, host and a path, and a URL that names another place than it looks like fits none:
   one with user information, a `.` or `..` segment, also at its end, or a backslash, as it is or
-  percent-encoded. Schema version 3 of the transmitter tables has an index for the entries that
+  percent-encoded; a pattern with such a path, which no URL fits, is refused when it is
+  configured. A token bound to a key or a certificate is accepted with members in its `cnf` that
+  are no confirmation method, as Keycloak adds one (`kc-jkt-type`), and refused if it names
+  another method (RFC 7800). Schema version 3 of the transmitter tables has an index for the entries that
   were settled long enough ago to be removed, and the statements of a look through the outbox
   find their entries by an index on a large outbox, also on PostgreSQL, whose .NET provider had
   every look-up by a key read the whole table. A statement of the outbox that a database ended

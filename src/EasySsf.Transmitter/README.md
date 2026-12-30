@@ -207,7 +207,9 @@ set. A token that is bound to its holder is accepted from that holder only:
   for this request (`htm`, `htu`), this token (`ath`) and this moment, signed with that key. An
   `SsfDpopProofVerifier` has to be given (`DpopProofVerifier`); it takes a proof once, and its
   `ISsfDpopProofStore` is in memory, so several nodes need one they share;
-- bound in another way: refused, as it cannot be checked here.
+- bound in another way: refused, as it cannot be checked here. That is a token whose `cnf` names
+  another confirmation method (`jwk`, `jwe`, `kid`, `jku`, `osc`), or none of the two. What else
+  `cnf` holds is left aside, the `kc-jkt-type` Keycloak adds next to `jkt` for instance.
 
 ## What a receiver may have
 

@@ -236,6 +236,48 @@ public sealed class JwtAccessTokenSsfReceiverAuthenticatorTests : IDisposable
         Assert.Null(await authenticator.AuthenticateAsync("DPoP " + TestTransmitter.Sign(_key, "RS256", "at+jwt", Claims()), AuthTestSupport.Proof(holder, accessToken)));
     }
 
+    /// <summary>
+    /// What else a <c>cnf</c> claim holds next to the thumbprint of the key: a member that is no
+    /// confirmation method is left aside, as Keycloak adds one that names what the thumbprint is
+    /// for; another confirmation method is a binding that is not checked here, and a claim with no
+    /// method that is known is one as well.
+    /// </summary>
+    [Fact]
+    public async Task MembersOfTheConfirmationThatAreNoMethodAreLeftAsideAndOtherMethodsRefused()
+    {
+        using TestSigningKey holder = TestSigningKey.GenerateEc("P-256", "holder");
+        using TestSigningKey thief = TestSigningKey.GenerateEc("P-256", "thief");
+        using JwtAccessTokenSsfReceiverAuthenticator authenticator = new(Issuer, Audience, _http, new SsfJwtAccessTokenOptions
+        {
+            Receivers = new Dictionary<string, string> { ["client-1"] = "receiver" },
+            DpopProofVerifier = new SsfDpopProofVerifier(),
+        });
+        string Bound(JsonObject confirmation)
+        {
+            JsonObject claims = Claims();
+            claims["cnf"] = confirmation;
+            return TestTransmitter.Sign(_key, "RS256", "at+jwt", claims);
+        }
+
+        // bound by another method as well, which nothing checks here (RFC 7800)
+        foreach (string method in new[] { "jwk", "jwe", "kid", "jku", "osc" })
+        {
+            string other = Bound(new JsonObject { ["jkt"] = AuthTestSupport.Thumbprint(holder), [method] = "something" });
+            Assert.Null(await authenticator.AuthenticateAsync("DPoP " + other, AuthTestSupport.Proof(holder, other)));
+        }
+        // and bound by nothing that is known
+        string unknown = Bound(new JsonObject { ["kc-jkt-type"] = "DPoP" });
+        Assert.Null(await authenticator.AuthenticateAsync("DPoP " + unknown, AuthTestSupport.Proof(holder, unknown)));
+        Assert.Null(await authenticator.AuthenticateAsync("Bearer " + unknown));
+
+        // as Keycloak issues it, held to its proof as any other
+        string keycloak = Bound(new JsonObject { ["jkt"] = AuthTestSupport.Thumbprint(holder), ["kc-jkt-type"] = "DPoP" });
+        Assert.Null(await authenticator.AuthenticateAsync("Bearer " + keycloak));
+        Assert.Null(await authenticator.AuthenticateAsync("DPoP " + keycloak));
+        Assert.Null(await authenticator.AuthenticateAsync("DPoP " + keycloak, AuthTestSupport.Proof(thief, keycloak)));
+        Assert.NotNull(await authenticator.AuthenticateAsync("DPoP " + keycloak, AuthTestSupport.Proof(holder, keycloak)));
+    }
+
     [Fact]
     public async Task ScopesOfTheTokenDecideWhatTheReceiverMayDo()
     {
