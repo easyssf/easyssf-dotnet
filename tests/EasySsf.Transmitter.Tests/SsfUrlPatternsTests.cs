@@ -31,6 +31,14 @@ public sealed class SsfUrlPatternsTests
     [InlineData("https://receiver.example/ssf/#fragment")]
     [InlineData("*")]
     [InlineData("://*")]
+    // a pattern no push endpoint fits: its path is one no URL may have
+    [InlineData("https://receiver.example/ssf/.")]
+    [InlineData("https://receiver.example/ssf/..")]
+    [InlineData("https://receiver.example/ssf/../*")]
+    [InlineData("https://receiver.example/ssf/a%5Cb")]
+    [InlineData("https://receiver.example/ssf/a%5cb*")]
+    [InlineData("https://receiver.example/ssf/a\\b*")]
+    [InlineData("https://receiver.example/ssf/%2e%2e/*")]
     public void WhatIsNoPatternIsRefused(string pattern)
     {
         Assert.Throws<ArgumentException>(() => SsfUrlPatterns.Validate([pattern]));
@@ -68,6 +76,18 @@ public sealed class SsfUrlPatternsTests
     public void UrlThatFitsNoPatternOrNamesAnotherPlaceIsNotCalled(string url)
     {
         Assert.False(Matches(url));
+    }
+
+    [Fact]
+    public void PatternThatEndsWithADotBeforeItsStarStandsForNamesThatBeginWithOne()
+    {
+        string[] wellKnown = ["https://receiver.example/.*"];
+        SsfUrlPatterns.Validate(wellKnown);
+        Assert.True(SsfUrlPatterns.Matches(wellKnown, new Uri("https://receiver.example/.well-known/push")));
+        // and still for no path that names another place
+        Assert.False(SsfUrlPatterns.Matches(wellKnown, new Uri("https://receiver.example/./push")));
+        Assert.False(SsfUrlPatterns.Matches(wellKnown, new Uri("https://receiver.example/../push")));
+        Assert.False(SsfUrlPatterns.Matches(wellKnown, new Uri("https://receiver.example/.")));
     }
 
     [Fact]

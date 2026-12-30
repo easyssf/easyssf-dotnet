@@ -343,7 +343,8 @@ public sealed class SsfOutboxSettings
 public static class SsfUrlPatterns
 {
     /// <summary>
-    /// Refuses what is no pattern.
+    /// Refuses what is no pattern, and a pattern that no URL fits: one whose path
+    /// <see cref="Matches"/> takes for the name of another place.
     /// </summary>
     /// <exception cref="ArgumentException">if one of them is no pattern</exception>
     public static void Validate(IEnumerable<string> patterns)
@@ -366,6 +367,12 @@ public static class SsfUrlPatterns
                 throw new ArgumentException(
                     "A URL pattern is a URL with scheme, host and path, with * at its end at most, or a scheme followed by ://*: " + pattern,
                     nameof(patterns));
+            }
+            // a pattern that ends with a dot before its star still stands for names such as .well-known
+            string path = RawPath(url);
+            if (NamesAnotherPlace(pattern.EndsWith('*') ? path + "x" : path))
+            {
+                throw new ArgumentException("The URL pattern has a path that no URL may use: " + pattern, nameof(patterns));
             }
         }
     }
