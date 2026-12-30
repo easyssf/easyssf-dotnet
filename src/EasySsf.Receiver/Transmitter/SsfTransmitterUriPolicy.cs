@@ -1,5 +1,7 @@
 using System.Text.RegularExpressions;
 
+using EasySsf.Core.Support;
+
 namespace EasySsf.Receiver.Transmitter;
 
 /// <summary>
@@ -60,7 +62,7 @@ public sealed partial record SsfTransmitterUriPolicy(bool AllowInsecureHttp)
         Parse(value, description);
         if (value.Contains('#'))
         {
-            throw new ArgumentException(description + " must not have a fragment: " + value, nameof(uri));
+            throw new ArgumentException(description + " must not have a fragment: " + SsfUris.ForMessage(value), nameof(uri));
         }
         CheckScheme(uri, description);
     }
@@ -69,11 +71,11 @@ public sealed partial record SsfTransmitterUriPolicy(bool AllowInsecureHttp)
     {
         if (value is null || !Uri.TryCreate(value, UriKind.Absolute, out Uri? uri))
         {
-            throw new ArgumentException(description + " is not a valid URI: " + value);
+            throw new ArgumentException(description + " is not a valid URI: " + SsfUris.ForMessage(value));
         }
         if (!AbsoluteWithAuthority().IsMatch(value) || string.IsNullOrEmpty(uri.Host))
         {
-            throw new ArgumentException(description + " must be an absolute URI with a host: " + value);
+            throw new ArgumentException(description + " must be an absolute URI with a host: " + SsfUris.ForMessage(value));
         }
         return uri;
     }
@@ -88,7 +90,7 @@ public sealed partial record SsfTransmitterUriPolicy(bool AllowInsecureHttp)
         {
             return;
         }
-        throw new ArgumentException(description + " must use https: " + uri.OriginalString);
+        throw new ArgumentException(description + " must use https: " + SsfUris.ForMessage(uri));
     }
 
     /// <summary>

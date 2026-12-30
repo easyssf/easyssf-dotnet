@@ -678,13 +678,22 @@ public sealed class SsfPoller : IDisposable
                     _unstoredReports.RemoveAt(other);
                     _logger.LogWarning("Not reporting polled SET {Jti} to {Other}, which will deliver it again: {Max} SETs with a jti the"
                         + " store does not keep wait to be reported, and {Key} is the one polled now", Abbreviate(dropped.Ack.Jti),
-                        dropped.Key, MaxUnstoredReports, key);
+                        ForLog(dropped.Key), MaxUnstoredReports, ForLog(key));
                 }
                 _unstoredReports.Add(new UnstoredReport(key, ack));
             }
         }
         _pendingAckCount = await _options.AckStore.CountAsync(key, cancellationToken).ConfigureAwait(false) + UnstoredReportCount(key);
         return true;
+    }
+
+    /// <summary>
+    /// What acknowledgements are kept under, for a log line: the issuer of the transmitter, or the
+    /// poll endpoint of a poller that knows none, which may hold a secret in its query.
+    /// </summary>
+    private static string ForLog(string key)
+    {
+        return key.Contains("://", StringComparison.Ordinal) ? SsfUris.ForMessage(key) : key;
     }
 
     /// <summary>
@@ -796,7 +805,7 @@ public sealed class SsfPoller : IDisposable
                 {
                     _options.Metrics.PollCompleted(_options.Transmitter, _options.TimeProvider.GetElapsedTime(started), false);
                     PauseIfAsked(httpResponse);
-                    throw new SsfPollException($"Poll request to {endpoint} failed with status {(int)httpResponse.StatusCode}",
+                    throw new SsfPollException($"Poll request to {SsfUris.ForMessage(endpoint)} failed with status {(int)httpResponse.StatusCode}",
                         (int)httpResponse.StatusCode, null);
                 }
                 response = ReadPollResponse(body);
@@ -813,7 +822,7 @@ public sealed class SsfPoller : IDisposable
         catch (Exception ex)
         {
             _options.Metrics.PollCompleted(_options.Transmitter, _options.TimeProvider.GetElapsedTime(started), false);
-            throw new SsfPollException($"Poll request to {endpoint} failed: {ex.Message}", 0, ex);
+            throw new SsfPollException($"Poll request to {SsfUris.ForMessage(endpoint)} failed: {ex.Message}", 0, ex);
         }
         // only a poll response tells that the transmitter took the acknowledgements: after any other
         // answer they stay pending and are sent again, which does no harm

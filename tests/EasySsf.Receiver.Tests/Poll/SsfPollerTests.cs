@@ -178,6 +178,53 @@ public sealed class SsfPollerTests : IClassFixture<TestTransmitter>, IDisposable
         Assert.Equal(1, _metrics.Sets.Count(s => s.Delivery == SsfDeliveryMethod.Poll && s.Outcome == SsfSetOutcome.Invalid));
     }
 
+    /// <summary>
+    /// A poll endpoint is a URL its transmitter chose and may hold a secret in its query, or a
+    /// password before its host. What a failed poll says is logged, kept as the last error of the
+    /// poller and shown as a detail of the health of the application: none of it has the secret.
+    /// </summary>
+    [Fact]
+    public async Task FailedPollDoesNotTellWhatTheEndpointHasInItsQuery()
+    {
+        Uri secret = new(_transmitter.PollUri + "?token=s3cret&tenant=acme");
+        foreach (HttpMessageHandler failing in new HttpMessageHandler[]
+        {
+            new ScriptedHttpMessageHandler().Respond(HttpStatusCode.InternalServerError, "down"),
+            new ThrowingHandler(new HttpRequestException("no route")),
+        })
+        {
+            HttpClient pollHttp = new(failing);
+            _pollClients.Add(pollHttp);
+            SsfPoller poller = Poller(() => secret, SsfTransmitterTokenProviders.Fixed("token"), pollHttp);
+            SsfPollException ex = await Assert.ThrowsAsync<SsfPollException>(() => poller.PollNowAsync());
+            foreach (string? said in new[] { ex.Message, poller.LastPollError })
+            {
+                Assert.DoesNotContain("s3cret", said);
+                Assert.DoesNotContain("tenant=acme", said);
+                // where it went is still said
+                Assert.Contains(new Uri(_transmitter.PollUri).Host, said);
+                Assert.Contains(new Uri(_transmitter.PollUri).AbsolutePath, said);
+            }
+        }
+        // nor what the policy refuses of an endpoint
+        foreach (string refused in new[] { "http://tx.example/poll?token=s3cret", "https://tx.example/poll?token=s3cret#frag", "https://user:s3cret@tx.example/poll" })
+        {
+            SsfPoller poller = Poller(() => new Uri(refused), TestTransmitter.DefaultAccessToken);
+            // by the policy, or by the transmitter: whoever refuses says it without the secret
+            Exception ex = await Assert.ThrowsAnyAsync<Exception>(() => poller.PollNowAsync());
+            Assert.DoesNotContain("s3cret", ex.Message);
+            Assert.DoesNotContain("s3cret", poller.LastPollError);
+        }
+    }
+
+    private sealed class ThrowingHandler(Exception failure) : HttpMessageHandler
+    {
+        protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken)
+        {
+            throw failure;
+        }
+    }
+
     [Fact]
     public async Task DoesNotSendTheAccessTokenToAPollEndpointWithoutTls()
     {

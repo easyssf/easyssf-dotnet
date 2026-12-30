@@ -412,6 +412,11 @@ prereleases follow the Java development line (`0.7.0-alpha.N` alongside `0.7.0-S
 
 ### Fixed
 
+- A poll that failed named its poll endpoint as it is, with its query, in the exception, the log,
+  `SsfPoller.LastPollError` and the `pollError` detail of the health check: a poll endpoint is a
+  URL its transmitter chose and may hold a token there. A message has the scheme, the host, the
+  port and the path now (`SsfUris.ForMessage`), and so has what `SsfTransmitterUriPolicy` says of
+  an endpoint it refuses.
 - `MapSsfPush()` mapped the push endpoints of a receiver that was switched off
   (`EasySsf:Receiver:Enabled=false`), which then verified SETs, ran the handlers and recorded
   revocations. A receiver that is switched off has no push endpoint now.
