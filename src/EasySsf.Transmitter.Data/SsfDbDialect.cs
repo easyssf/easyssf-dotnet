@@ -50,8 +50,25 @@ public abstract class SsfDbDialect
     /// for the update and rows another claim has locked are passed over
     /// (<c>UPDLOCK, READPAST</c>), as the Java library has it, and with the isolation level said,
     /// as a connection from a pool of .NET may still have the one of a <c>TransactionScope</c>.
+    /// The statements that look through the outbox pass over locked rows, see
+    /// <see cref="PassingOverLockedRows"/> and <see cref="SqlServerWith"/>.
     /// </summary>
-    public static SsfDbDialect SqlServer { get; } = new SqlServerDialect();
+    public static SsfDbDialect SqlServer { get; } = new SqlServerDialect(true);
+
+    /// <summary>
+    /// Microsoft SQL Server, with or without statements that pass over locked rows when they look
+    /// through the outbox, see <see cref="PassingOverLockedRows"/>; <see cref="SqlServer"/> is the
+    /// one with.
+    /// </summary>
+    /// <param name="passOverLockedRows">
+    /// <see langword="false"/> for statements without a hint, which wait for a row another
+    /// transaction wrote and has not committed, or read a snapshot where the database has
+    /// <c>READ_COMMITTED_SNAPSHOT</c> on
+    /// </param>
+    public static SsfDbDialect SqlServerWith(bool passOverLockedRows)
+    {
+        return passOverLockedRows ? SqlServer : new SqlServerDialect(false);
+    }
 
     /// <summary>
     /// The dialect for a database, <see cref="Standard"/> for one without a dialect of its own.
@@ -101,6 +118,19 @@ public abstract class SsfDbDialect
     {
         return null;
     }
+
+    /// <summary>
+    /// What follows the name of a table in a statement that passes over the rows another
+    /// transaction has locked instead of waiting for them, with the blank before it. For a
+    /// database on which a statement waits for a row that was written and not committed: with its
+    /// default isolation Microsoft SQL Server does, and a SET an application queued in a
+    /// transaction of its own is such a row, which a look through the outbox, a poll and the
+    /// counts would wait for until that transaction ends
+    /// (<c>WITH (READCOMMITTEDLOCK, READPAST)</c>). A row another statement of the stores is
+    /// changing at that instant is passed over as well, and is found with the next look. Most
+    /// databases read what was committed and need nothing, which is this default.
+    /// </summary>
+    public virtual string PassingOverLockedRows => "";
 
     /// <summary>
     /// A placeholder for a value that is compared with a column ending in <c>_KEY</c>, which is
@@ -159,8 +189,12 @@ public abstract class SsfDbDialect
         }
     }
 
-    private sealed class SqlServerDialect : SsfDbDialect
+    private sealed class SqlServerDialect(bool passOverLockedRows) : SsfDbDialect
     {
+        // READCOMMITTEDLOCK: READPAST alone is refused where the database reads a snapshot
+        // (READ_COMMITTED_SNAPSHOT)
+        public override string PassingOverLockedRows => passOverLockedRows ? " WITH (READCOMMITTEDLOCK, READPAST)" : "";
+
         public override string InsertIgnoringDuplicates(string table, IReadOnlyList<string> columns, IReadOnlyList<string> keyColumns)
         {
             return Insert(table, columns);

@@ -56,6 +56,55 @@ public sealed class SsfTransmitterDbStatementsTests
         Assert.Null(SsfDbDialect.SqlServer.ClaimSkippingLocked("T", "SELECT ID FROM T", 10));
     }
 
+    /// <summary>
+    /// With its default isolation SQL Server has a statement wait for a row another transaction
+    /// wrote and has not committed, a SET an application queued in a transaction of its own for
+    /// instance: the statements that look through the outbox pass over such rows there, and
+    /// nowhere else, where nothing waits.
+    /// </summary>
+    [Fact]
+    public void StatementsThatLookThroughTheOutboxPassOverLockedRowsOnSqlServerOnly()
+    {
+        const string hint = " WITH (READCOMMITTEDLOCK, READPAST)";
+        SsfTransmitterDbStatements sqlServer = SsfDbDialect.SqlServer.Statements("T_");
+        Assert.Equal(hint, SsfDbDialect.SqlServer.PassingOverLockedRows);
+        Assert.Equal("T_OUTBOX" + hint, sqlServer.OutboxRead);
+        foreach (string looking in new[]
+        {
+            sqlServer.OutboxSelectDue, sqlServer.OutboxSelectWaiting, sqlServer.OutboxSelectAll, sqlServer.OutboxSelectHeldStreams,
+            sqlServer.OutboxSelectByStatus, sqlServer.OutboxCount,
+        })
+        {
+            Assert.Contains(" FROM T_OUTBOX" + hint + " WHERE ", looking);
+        }
+        // what a look gives up and removes is no row a transaction still holds
+        Assert.Contains(" FROM T_OUTBOX" + hint + " WHERE ", sqlServer.OutboxSelectWaitingTooLong);
+        // one entry, by its ID
+        Assert.DoesNotContain("READPAST", sqlServer.OutboxGiveUpWaiting);
+        Assert.StartsWith("DELETE FROM T_OUTBOX" + hint + " WHERE ", sqlServer.OutboxPurge);
+        // not what is about one entry, by its key, or changes what waits for a stream: those meet every entry there is
+        foreach (string exact in new[]
+        {
+            sqlServer.OutboxSelectByDedupKey, sqlServer.OutboxSelectOne, sqlServer.OutboxClaim, sqlServer.OutboxDelete, sqlServer.OutboxChangeStatus,
+            sqlServer.OutboxRetarget, sqlServer.OutboxDeleteOfStream, sqlServer.OutboxDeleteWaitingOfStream, sqlServer.OutboxUpdate(true),
+        })
+        {
+            Assert.DoesNotContain("READPAST", exact);
+        }
+        // the dialect without the hints, for a database that reads a snapshot and for whoever wants the statements to wait
+        SsfDbDialect plain = SsfDbDialect.SqlServerWith(false);
+        Assert.Equal("", plain.PassingOverLockedRows);
+        Assert.DoesNotContain("READPAST", plain.Statements("T_").OutboxSelectDue);
+        Assert.Contains("READPAST", plain.ClaimSkippingLocked("T", "SELECT o.ID FROM T o WHERE o.KIND = ?", 5));
+        Assert.Same(SsfDbDialect.SqlServer, SsfDbDialect.SqlServerWith(true));
+        // and no other database
+        foreach (SsfDbDialect other in new[] { SsfDbDialect.Standard, SsfDbDialect.PostgreSql })
+        {
+            Assert.Equal("", other.PassingOverLockedRows);
+            Assert.Equal("T_OUTBOX", other.Statements("T_").OutboxRead);
+        }
+    }
+
     [Fact]
     public void StatementsAskTheDialectForWhatDiffersAndNameTheirTables()
     {

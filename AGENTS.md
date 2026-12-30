@@ -173,6 +173,14 @@ dotnet format --verify-no-changes               # formatting per .editorconfig
   statement of a look to it, and say so. Every index of the outbox begins with `KIND`: a
   statement names the kind, and a value that is compared with a `*_KEY` column goes through
   `SsfDbDialect.KeyParameter`, or PostgreSQL uses no index for it.
+- **A statement that looks through the outbox does not wait for a transaction of the
+  application.** A SET that was queued in a `TransactionScope` is a row that is locked until the
+  scope ends. A query for entries of a kind, a stream or a status names its table with
+  `SsfTransmitterDbStatements.OutboxRead`, which passes over locked rows on SQL Server, and a look
+  changes entries it found by their `ID`, never by an `UPDATE` or `DELETE` that searches for the
+  ones that wait, which stops at such a row on MySQL and MariaDB.
+  `SetPublishedInATransactionOfTheApplicationIsQueuedWithIt` holds a look to that on every
+  database.
 - **The SQL of the transmitter stores lives in one place**, `SsfTransmitterDbStatements`: a store
   holds no statement of its own, a new statement is a virtual member there with its parameters
   documented in order, and what differs between databases goes through `SsfDbDialect`. An insert

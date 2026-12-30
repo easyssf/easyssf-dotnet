@@ -335,7 +335,11 @@ prereleases follow the Java development line (`0.7.0-alpha.N` alongside `0.7.0-S
   transmitter were run on both the same way, which found that a SET published in a
   `TransactionScope` could keep the delivery from claiming on SQL Server: a connection from the
   pool still had the SERIALIZABLE of the scope, which the claim is refused under, and the claim
-  says the level it needs now.
+  says the level it needs now. And the statements that look through the outbox pass over
+  locked rows on SQL Server, which otherwise waits for every SET an application queued in a
+  transaction that is still open; what waited too long is found by a query and given up entry by
+  entry, so that a look does not wait for such a SET on MySQL and MariaDB either. As in easyssf
+  for Java.
 - A database that is compatible with another and that the stores do not know by its provider can
   be taken for that other one. `SsfDbDatabase` in `EasySsf.Core.Data` names the databases the
   stores have tables and statements for (`Sqlite`, `PostgreSql`, `MySql`, `MariaDb`, `Oracle`,

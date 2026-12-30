@@ -289,11 +289,15 @@ public sealed class DbSsfOutboxStore : ISsfOutboxStore
         {
             foreach (SsfOutboxStatus waiting in new[] { SsfOutboxStatus.Pending, SsfOutboxStatus.Held })
             {
-                givenUp += await UpdateAsync(statements.OutboxGiveUpWaiting,
-                    [
-                        Status(SsfOutboxStatus.Dead), Error(reason), now.ToUnixTimeMilliseconds(), kind, Status(waiting), _issuerKey,
-                        createdBefore.ToUnixTimeMilliseconds(), clock,
-                    ], cancellationToken).ConfigureAwait(false);
+                // found first and given up one by one: few wait that long, and an update that looks
+                // for them would wait for an entry a transaction of the application has not committed
+                foreach (string id in await _db.QueryAsync(statements.OutboxSelectWaitingTooLong, reader => reader.GetString(0),
+                    [kind, Status(waiting), _issuerKey, createdBefore.ToUnixTimeMilliseconds(), clock], cancellationToken).ConfigureAwait(false))
+                {
+                    givenUp += await UpdateAsync(statements.OutboxGiveUpWaiting,
+                        [Status(SsfOutboxStatus.Dead), Error(reason), now.ToUnixTimeMilliseconds(), id, Status(waiting), clock], cancellationToken)
+                        .ConfigureAwait(false);
+                }
             }
         }
         return givenUp;

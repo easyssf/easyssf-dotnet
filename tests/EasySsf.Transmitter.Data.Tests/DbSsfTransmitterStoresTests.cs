@@ -34,12 +34,6 @@ public sealed class DbSsfTransmitterStoresTests
     private static async Task<TestDatabase> OpenAsync(string kind)
     {
         TestDatabase database = await TestDatabase.OpenAsync(kind);
-        if (kind == TestDatabase.SqlServer)
-        {
-            // a reader of SQL Server waits for a transaction that is open unless the database
-            // keeps versions of its rows, which the stores of a transmitter need there
-            await database.ExecuteAsync("ALTER DATABASE CURRENT SET READ_COMMITTED_SNAPSHOT ON WITH ROLLBACK IMMEDIATE");
-        }
         await DbSsfTransmitterSchema.MigrateAsync(database.Db);
         return database;
     }
@@ -898,7 +892,8 @@ public sealed class DbSsfTransmitterStoresTests
         using SsfSetSigner signer = SsfSetSigner.Generate();
         CountingPusher pusher = new();
         await using SsfTransmitter transmitter = Transmitter(database, signer, pusher);
-        await transmitter.CreateStreamAsync("receiver", SsfJson.Parse("{\"delivery\":{\"method\":\"urn:ietf:rfc:8935\",\"endpoint_url\":\"https://receiver.example/push\"}}"));
+        string streamId = (await transmitter.CreateStreamAsync("receiver",
+            SsfJson.Parse("{\"delivery\":{\"method\":\"urn:ietf:rfc:8935\",\"endpoint_url\":\"https://receiver.example/push\"}}"))).StreamId!;
         using (TransactionScope rolledBack = new(TransactionScopeAsyncFlowOption.Enabled))
         {
             Assert.Equal(1, await transmitter.PublishAsync(SsfCaepEvent.Of("CaepSessionRevoked", null)!, Alice));
@@ -910,7 +905,17 @@ public sealed class DbSsfTransmitterStoresTests
             // another connection does not see it before the commit
             using (TransactionScope outside = new(TransactionScopeOption.Suppress, TransactionScopeAsyncFlowOption.Enabled))
             {
-                Assert.Empty(await transmitter.Outbox.ListAsync());
+                // nor does it wait for the transaction to end: not who lists the outbox or counts
+                // it, not a poll, and not a look through the outbox, which delivers what else is due
+                Task<int> look = Task.Run(async () =>
+                {
+                    Assert.Empty(await transmitter.Outbox.ListAsync());
+                    Assert.Empty(await transmitter.Outbox.CountAsync());
+                    Assert.Empty(await transmitter.Outbox.WaitingAsync(streamId, int.MaxValue));
+                    return await transmitter.DeliverDueAsync();
+                });
+                Assert.Same(look, await Task.WhenAny(look, Task.Delay(TimeSpan.FromSeconds(10))));
+                Assert.Equal(0, await look);
             }
             Assert.Empty(pusher.Sets);
             committed.Complete();

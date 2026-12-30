@@ -641,14 +641,31 @@ are compared exactly under every collation. Tested on SQLite, PostgreSQL, MySQL 
   refused under. Oracle Database claims in two steps.
 - **SQL Server and Oracle Database.** The stores are tested on SQL Server 2022 and Oracle
   Database 23ai Free, by hand, see the [README of the repository](../../README.md): running the
-  databases takes accepting a license. On SQL Server the database needs
-  `READ_COMMITTED_SNAPSHOT ON`, which Azure SQL has: without it a reader waits for every
-  transaction that is open, and looking at the outbox waits for an application that published in
-  one. A `DataSourceSsfDbOperations` for Oracle needs `ParameterPrefix = ":"`.
-- **A look through the outbox waits for a transaction that queued a SET** and is still open, on
-  MySQL, MariaDB and SQL Server: its statements meet the row the transaction holds. It goes on
-  when the transaction ends, and fails if that takes longer than the database or the command
-  waits, to be tried again with the next look. Keep the transactions short that publish.
+  databases takes accepting a license. A `DataSourceSsfDbOperations` for Oracle needs
+  `ParameterPrefix = ":"`.
+- **While a transaction that queued a SET is open**, the SET is a row other statements may have
+  to wait for. What waits depends on the database, and it goes on when the transaction ends:
+
+  | Database | A look through the outbox, a poll, the counts, a list | Changing the status of a stream |
+  |---|---|---|
+  | PostgreSQL | do not wait | does not wait |
+  | MySQL, MariaDB | do not wait | waits |
+  | SQL Server | do not wait | waits |
+
+  With its default isolation SQL Server has a statement wait for every row another transaction
+  wrote and has not committed, so one open transaction that queued a SET would stop the delivery
+  of all streams. The statements that look through the outbox pass over locked rows there
+  (`WITH (READCOMMITTEDLOCK, READPAST)`, `SsfDbDialect.PassingOverLockedRows`); a row another
+  statement of the stores is changing at that instant is passed over too, and is found with the
+  next look. `SsfDbDialect.SqlServerWith(false)` is the dialect without the hints, for a database
+  with `READ_COMMITTED_SNAPSHOT` on, which Azure SQL has, where nothing waits in the first place
+  and the hints do no harm. What waited too long is found by a query and given up entry by
+  entry: an update that looks for it would wait on MySQL and MariaDB as well. Changing the status
+  of a stream holds, releases or drops what waits for it with a statement that goes through the
+  entries of the stream, and that one waits. Keep the transaction that publishes short: a
+  statement that waits longer than the database allows fails, and a request that changes a
+  stream is answered with an error. Measured on PostgreSQL, MySQL, MariaDB and SQL Server; not on
+  Oracle Database, which the Java library found not to wait.
 - **A large outbox.** Every index of the outbox begins with the kind of its entries, pushed or
   polled, so the statements a look through the outbox runs name the kind, each kind by itself
   where a list of them has a database read the whole table. `OutboxQueryPlanTests` loads an outbox

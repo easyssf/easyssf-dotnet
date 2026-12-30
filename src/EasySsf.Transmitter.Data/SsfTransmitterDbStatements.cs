@@ -128,6 +128,19 @@ public class SsfTransmitterDbStatements
     // ---- the outbox
 
     /// <summary>
+    /// The table of the outbox in a statement that looks through it for the entries of a kind, a
+    /// stream or a status: the table, and what the dialect has a statement pass over locked rows
+    /// with (<see cref="SsfDbDialect.PassingOverLockedRows"/>). A SET that was queued in a
+    /// transaction that is still open is such a row, and it is none of the entries that wait
+    /// until that transaction ends.
+    /// <para>
+    /// Not for a statement that is about one entry, by its key, or that changes what waits for a
+    /// stream whose status changes: those have to meet every entry there is.
+    /// </para>
+    /// </summary>
+    public virtual string OutboxRead => OutboxTable + Dialect.PassingOverLockedRows;
+
+    /// <summary>
     /// Queues an entry; does nothing, or is refused by the unique key, when the stream has an
     /// entry with that <c>jti</c> already.
     /// <para>
@@ -156,7 +169,7 @@ public class SsfTransmitterDbStatements
     /// <see cref="OutboxColumns"/>.
     /// <para>Parameters: KIND, STATUS, the time they are due by, ISSUER_KEY, now.</para>
     /// </summary>
-    public virtual string OutboxSelectDue => "SELECT ID, " + OutboxColumns + " FROM " + OutboxTable
+    public virtual string OutboxSelectDue => "SELECT ID, " + OutboxColumns + " FROM " + OutboxRead
         + " WHERE KIND = ? AND STATUS = ? AND NEXT_ATTEMPT_AT <= ? AND ISSUER_KEY = " + Key + " AND (CLAIMED_UNTIL IS NULL OR CLAIMED_UNTIL <= ?)"
         + " ORDER BY CREATED_AT, ID";
 
@@ -202,7 +215,7 @@ public class SsfTransmitterDbStatements
     /// The entries of a stream that wait, the oldest first: <see cref="OutboxColumns"/>.
     /// <para>Parameters: ISSUER_KEY, OWNER_KEY, the two statuses of an entry that waits.</para>
     /// </summary>
-    public virtual string OutboxSelectWaiting => "SELECT " + OutboxColumns + " FROM " + OutboxTable
+    public virtual string OutboxSelectWaiting => "SELECT " + OutboxColumns + " FROM " + OutboxRead
         + " WHERE KIND IN " + OutboxKinds + " AND ISSUER_KEY = " + Key + " AND OWNER_KEY = " + Key + " AND STATUS IN (?, ?) ORDER BY CREATED_AT, ID";
 
     /// <summary>
@@ -259,33 +272,44 @@ public class SsfTransmitterDbStatements
     /// <c>(KIND, STATUS, SETTLED_AT)</c> is the one a database takes.
     /// <para>Parameters: KIND, ISSUER_KEY, STATUS, the time before which they were settled.</para>
     /// </summary>
-    public virtual string OutboxPurge => "DELETE FROM " + OutboxTable + " WHERE KIND = ? AND ISSUER_KEY = " + Key + " AND STATUS = ? AND SETTLED_AT < ?";
+    public virtual string OutboxPurge => "DELETE FROM " + OutboxRead + " WHERE KIND = ? AND ISSUER_KEY = " + Key + " AND STATUS = ? AND SETTLED_AT < ?";
 
     /// <summary>
     /// Every entry of a transmitter, the oldest first: <see cref="OutboxColumns"/>.
     /// <para>Parameters: ISSUER_KEY.</para>
     /// </summary>
-    public virtual string OutboxSelectAll => "SELECT " + OutboxColumns + " FROM " + OutboxTable + " WHERE ISSUER_KEY = " + Key + " ORDER BY CREATED_AT, ID";
+    public virtual string OutboxSelectAll => "SELECT " + OutboxColumns + " FROM " + OutboxRead + " WHERE ISSUER_KEY = " + Key + " ORDER BY CREATED_AT, ID";
 
     /// <summary>
     /// The streams entries of a kind are held for: one column, <c>OWNER_NAME</c>. Asked with every
     /// look through the outbox, for each kind by itself.
     /// <para>Parameters: KIND, STATUS, ISSUER_KEY.</para>
     /// </summary>
-    public virtual string OutboxSelectHeldStreams => "SELECT DISTINCT OWNER_NAME FROM " + OutboxTable + " WHERE KIND = ? AND STATUS = ? AND ISSUER_KEY = " + Key;
+    public virtual string OutboxSelectHeldStreams => "SELECT DISTINCT OWNER_NAME FROM " + OutboxRead + " WHERE KIND = ? AND STATUS = ? AND ISSUER_KEY = " + Key;
 
     /// <summary>
-    /// Gives up the entries of a kind that waited too long and that no node holds right now. Asked
-    /// with every look through the outbox, for each kind and each status of an entry that waits
-    /// by itself: a list of either has MariaDB read the whole table.
+    /// The entries of a kind that waited too long and that no node holds right now: their
+    /// <c>ID</c>. Asked with every look through the outbox, for each kind and each status of an
+    /// entry that waits by itself: a list of either has MariaDB read the whole table. A query and
+    /// no update, as an update goes through the entries that wait and stops at one a transaction
+    /// of the application queued and has not committed, on MySQL and MariaDB as on SQL Server.
     /// <para>
-    /// Parameters: the STATUS of an entry that was given up, LAST_ERROR, SETTLED_AT, KIND, the
-    /// STATUS it has, ISSUER_KEY, the time before which it was queued, now.
+    /// Parameters: KIND, the STATUS it has, ISSUER_KEY, the time before which it was queued, now.
+    /// </para>
+    /// </summary>
+    public virtual string OutboxSelectWaitingTooLong => "SELECT ID FROM " + OutboxRead + " WHERE KIND = ? AND STATUS = ? AND ISSUER_KEY = " + Key
+        + " AND CREATED_AT < ? AND (CLAIMED_UNTIL IS NULL OR CLAIMED_UNTIL <= ?)";
+
+    /// <summary>
+    /// Gives up one entry of <see cref="OutboxSelectWaitingTooLong"/>, if it still waits and no
+    /// node took it meanwhile.
+    /// <para>
+    /// Parameters: the STATUS of an entry that was given up, LAST_ERROR, SETTLED_AT, ID, the
+    /// STATUS it has, now.
     /// </para>
     /// </summary>
     public virtual string OutboxGiveUpWaiting => "UPDATE " + OutboxTable + " SET STATUS = ?, LAST_ERROR = ?, SETTLED_AT = ?, CLAIM_TOKEN = NULL,"
-        + " CLAIMED_UNTIL = NULL WHERE KIND = ? AND STATUS = ? AND ISSUER_KEY = " + Key
-        + " AND CREATED_AT < ? AND (CLAIMED_UNTIL IS NULL OR CLAIMED_UNTIL <= ?)";
+        + " CLAIMED_UNTIL = NULL WHERE ID = ? AND STATUS = ? AND (CLAIMED_UNTIL IS NULL OR CLAIMED_UNTIL <= ?)";
 
     /// <summary>
     /// One entry: <see cref="OutboxColumns"/>.
@@ -297,7 +321,7 @@ public class SsfTransmitterDbStatements
     /// The entries of a transmitter in a status, the oldest first: <see cref="OutboxColumns"/>.
     /// <para>Parameters: ISSUER_KEY, STATUS.</para>
     /// </summary>
-    public virtual string OutboxSelectByStatus => "SELECT " + OutboxColumns + " FROM " + OutboxTable + " WHERE KIND IN " + OutboxKinds
+    public virtual string OutboxSelectByStatus => "SELECT " + OutboxColumns + " FROM " + OutboxRead + " WHERE KIND IN " + OutboxKinds
         + " AND ISSUER_KEY = " + Key + " AND STATUS = ? ORDER BY CREATED_AT, ID";
 
     /// <summary>
@@ -306,7 +330,7 @@ public class SsfTransmitterDbStatements
     /// index of schema version 4 that has the issuer.
     /// <para>Parameters: KIND, ISSUER_KEY.</para>
     /// </summary>
-    public virtual string OutboxCount => "SELECT STATUS, COUNT(*) FROM " + OutboxTable + " WHERE KIND = ? AND ISSUER_KEY = " + Key + " GROUP BY STATUS";
+    public virtual string OutboxCount => "SELECT STATUS, COUNT(*) FROM " + OutboxRead + " WHERE KIND = ? AND ISSUER_KEY = " + Key + " GROUP BY STATUS";
 
     // ---- the streams
 
