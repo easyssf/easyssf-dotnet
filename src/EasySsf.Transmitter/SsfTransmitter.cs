@@ -1194,14 +1194,16 @@ public sealed class SsfTransmitter : IAsyncDisposable
     // ---- delivery
 
     /// <summary>
-    /// Looks through the outbox once: puts it right against the streams, pushes what is due, and
-    /// removes what was settled long enough ago. <see cref="Start"/> does this in the background.
+    /// Looks through the outbox once: releases what is held for a stream that was enabled, pushes
+    /// what is due, gives up what waited too long, and removes what was settled long enough ago. <see cref="Start"/> does this in the background.
     /// </summary>
     /// <returns>the number of SETs that were pushed and taken</returns>
     public async Task<int> DeliverDueAsync(CancellationToken cancellationToken = default)
     {
-        // only the streams something waits for, which the outbox knows without reading its entries
-        foreach (string streamId in await _outbox.WaitingStreamsAsync(cancellationToken).ConfigureAwait(false))
+        // the streams something is held for: nothing stays held for a stream that was enabled while
+        // a publisher queued for it as it was. What is pending for a stream that does not take it
+        // is put right when it turns up, see DeliverAsync
+        foreach (string streamId in await _outbox.HeldStreamsAsync(cancellationToken).ConfigureAwait(false))
         {
             await ReconcileAsync(streamId, cancellationToken).ConfigureAwait(false);
         }
@@ -1281,9 +1283,25 @@ public sealed class SsfTransmitter : IAsyncDisposable
             }
             return Delivery.Settled;
         }
-        if (!stream.Delivery.IsPush || _pusher is null || (!entry.AboutStream && stream.Status != SsfStreamState.Enabled))
+        if (!stream.Delivery.IsPush)
         {
-            // waits for its poll, or for its stream: nobody's again, as it was
+            // queued by a publisher that read the stream before it was polled: nobody's again, and
+            // with what else waits for the stream no work for the delivery any more
+            await _outbox.UpdateAsync(entry, cancellationToken).ConfigureAwait(false);
+            await _outbox.RetargetAsync(entry.StreamId, false, cancellationToken).ConfigureAwait(false);
+            return Delivery.Settled;
+        }
+        if (!entry.AboutStream && stream.Status == SsfStreamState.Paused)
+        {
+            // queued by a publisher that read the stream before it was paused: held with what
+            // else waits for it, until the stream is enabled
+            await _outbox.UpdateAsync(entry with { Status = SsfOutboxStatus.Held }, cancellationToken).ConfigureAwait(false);
+            await _outbox.HoldAsync(entry.StreamId, cancellationToken).ConfigureAwait(false);
+            return Delivery.Settled;
+        }
+        if (_pusher is null)
+        {
+            // nobody pushes: nobody's again, as it was
             await _outbox.UpdateAsync(entry, cancellationToken).ConfigureAwait(false);
             return Delivery.Settled;
         }

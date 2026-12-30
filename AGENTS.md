@@ -155,6 +155,13 @@ dotnet format --verify-no-changes               # formatting per .editorconfig
   (`EventActions`, `SetValidation:EventMaxAge`) take aliases and families, read with
   `SsfEventTypes.ResolveName` so that the case an environment variable loses does not matter, and
   a key that is no event type fails the start.
+- **A statement of the outbox is checked against a large outbox.** `OutboxQueryPlanTests`
+  (`EASYSSF_DATABASE_PERFORMANCE_TESTS=true`, Docker, about two minutes, run by no build) loads
+  200000 entries and fails if a statement a look through the outbox runs reads the whole table on
+  PostgreSQL, MySQL or MariaDB. Run it when such a statement or an index changes, add a new
+  statement of a look to it, and say so. Every index of the outbox begins with `KIND`: a
+  statement names the kind, and a value that is compared with a `*_KEY` column goes through
+  `SsfDbDialect.KeyParameter`, or PostgreSQL uses no index for it.
 - **The SQL of the transmitter stores lives in one place**, `SsfTransmitterDbStatements`: a store
   holds no statement of its own, a new statement is a virtual member there with its parameters
   documented in order, and what differs between databases goes through `SsfDbDialect`. An insert

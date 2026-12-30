@@ -475,7 +475,7 @@ The tables are those of `easyssf-transmitter-jdbc` of the Java library, from the
 [`EasySsf.Transmitter.Data/schema/`](../EasySsf.Transmitter.Data/schema): `schema.sql` for a
 database that is new, with `schema-oracle.sql` and `schema-sqlserver.sql` for the two whose types
 have other names, and numbered migrations in `schema/migration/` (`V1__baseline`,
-`V2__stream_generation`) that `DbSsfTransmitterSchema.MigrateAsync` applies and notes in
+`V2__stream_generation`, `V3__outbox_settled_index`) that `DbSsfTransmitterSchema.MigrateAsync` applies and notes in
 `EASYSSF_SCHEMA_VERSION` as the component `transmitter`, next to the versions of a receiver in the
 same database. `MismatchAsync` says whether the tables are where the release needs them without
 changing anything. The rows are not promised to be read by the Java transmitter: what is kept as
@@ -509,6 +509,29 @@ are compared exactly under every collation. Tested on SQLite, PostgreSQL, MySQL 
   and an update for each row, which is as safe and slower. Without statements a store asks the
   database what it is and takes the dialect for it. `SsfDbDialect.SqlServer` is there as the Java
   library has it; the stores were not run on SQL Server or Oracle.
+- **A large outbox.** Every index of the outbox begins with the kind of its entries, pushed or
+  polled, so the statements a look through the outbox runs name the kind, each kind by itself
+  where a list of them has a database read the whole table. `OutboxQueryPlanTests` loads an outbox
+  as a busy transmitter has it, 200000 entries for 400 streams by default, most of them delivered
+  and kept for a while, asks PostgreSQL, MySQL and MariaDB how they run these statements, and
+  fails if one of them reads the whole table. No build runs it:
+
+  ```sh
+  EASYSSF_DATABASE_PERFORMANCE_TESTS=true dotnet test tests/EasySsf.Transmitter.Data.Tests \
+    --filter "FullyQualifiedName~OutboxQueryPlanTests"     # needs Docker, about two minutes
+  ```
+
+  It writes the plans and how long each statement took to `outbox-query-plans-<database>.txt`
+  next to the test assembly. Run it when a statement of the outbox or one of its indexes changes.
+  It is how three things were found: that PostgreSQL used no index for a look-up by a key, as
+  its .NET provider sends a string as `text` and a `CHAR(64)` column that is compared with
+  `text` is compared as text (`SsfDbDialect.KeyParameter` says the type now); that MariaDB read
+  every entry to find the streams something waits for; and that it did so to give up what waited
+  too long. One statement is left that reads every entry of a kind, the count for the metrics:
+  no index has the issuer. It is asked every ten seconds at most, in the background, and took
+  seconds on MySQL with 200000 entries; a transmitter with such an outbox lowers
+  `DeliveredRetention`, raises `MeterSsfTransmitterMetrics.OutboxCountsMaxAge`, or switches the
+  metrics off.
 - **Several transmitters** share the tables: every row has its issuer, and a store is made for one.
 - **Several nodes.** `DbSsfOutboxStore.DueAsync` hands a SET to one node at a time: a node claims
   the rows it was handed for `ClaimLease`, five minutes, and writes back what became of them. A

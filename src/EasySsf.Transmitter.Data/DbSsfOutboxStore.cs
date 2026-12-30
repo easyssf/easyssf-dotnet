@@ -34,6 +34,8 @@ public sealed class DbSsfOutboxStore : ISsfOutboxStore
 
     private const string PollKind = "SET_POLL";
 
+    private static readonly string[] Kinds = [PushKind, PollKind];
+
     private const int MaxErrorLength = 2048;
 
     private static long _sequence;
@@ -245,10 +247,13 @@ public sealed class DbSsfOutboxStore : ISsfOutboxStore
     public async ValueTask PurgeAsync(DateTimeOffset deliveredBefore, DateTimeOffset deadBefore, CancellationToken cancellationToken = default)
     {
         SsfTransmitterDbStatements statements = await StatementsAsync(cancellationToken).ConfigureAwait(false);
-        await _db.UpdateAsync(statements.OutboxPurge,
-            [_issuerKey, Status(SsfOutboxStatus.Delivered), deliveredBefore.ToUnixTimeMilliseconds()], cancellationToken).ConfigureAwait(false);
-        await _db.UpdateAsync(statements.OutboxPurge,
-            [_issuerKey, Status(SsfOutboxStatus.Dead), deadBefore.ToUnixTimeMilliseconds()], cancellationToken).ConfigureAwait(false);
+        foreach (string kind in Kinds)
+        {
+            await _db.UpdateAsync(statements.OutboxPurge, [kind, _issuerKey, Status(SsfOutboxStatus.Delivered), deliveredBefore.ToUnixTimeMilliseconds()],
+                cancellationToken).ConfigureAwait(false);
+            await _db.UpdateAsync(statements.OutboxPurge, [kind, _issuerKey, Status(SsfOutboxStatus.Dead), deadBefore.ToUnixTimeMilliseconds()],
+                cancellationToken).ConfigureAwait(false);
+        }
     }
 
     /// <inheritdoc/>
@@ -259,11 +264,17 @@ public sealed class DbSsfOutboxStore : ISsfOutboxStore
     }
 
     /// <inheritdoc/>
-    public async ValueTask<IReadOnlyList<string>> WaitingStreamsAsync(CancellationToken cancellationToken = default)
+    public async ValueTask<IReadOnlyList<string>> HeldStreamsAsync(CancellationToken cancellationToken = default)
     {
         SsfTransmitterDbStatements statements = await StatementsAsync(cancellationToken).ConfigureAwait(false);
-        return await _db.QueryAsync(statements.OutboxSelectWaitingStreams, reader => reader.GetString(0),
-            [_issuerKey, Status(SsfOutboxStatus.Pending), Status(SsfOutboxStatus.Held)], cancellationToken).ConfigureAwait(false);
+        HashSet<string> streams = new(StringComparer.Ordinal);
+        // each kind by itself, which is what the indexes of the outbox begin with
+        foreach (string kind in Kinds)
+        {
+            streams.UnionWith(await _db.QueryAsync(statements.OutboxSelectHeldStreams, reader => reader.GetString(0),
+                [kind, Status(SsfOutboxStatus.Held), _issuerKey], cancellationToken).ConfigureAwait(false));
+        }
+        return [.. streams];
     }
 
     /// <inheritdoc/>
@@ -271,11 +282,20 @@ public sealed class DbSsfOutboxStore : ISsfOutboxStore
     {
         SsfTransmitterDbStatements statements = await StatementsAsync(cancellationToken).ConfigureAwait(false);
         // a claim is told by the clock of the store, as it was made
-        return await _db.UpdateAsync(statements.OutboxGiveUpWaiting,
-            [
-                Status(SsfOutboxStatus.Dead), Error(reason), now.ToUnixTimeMilliseconds(), _issuerKey, Status(SsfOutboxStatus.Pending), Status(SsfOutboxStatus.Held),
-                createdBefore.ToUnixTimeMilliseconds(), _timeProvider.GetUtcNow().ToUnixTimeMilliseconds(),
-            ], cancellationToken).ConfigureAwait(false);
+        long clock = _timeProvider.GetUtcNow().ToUnixTimeMilliseconds();
+        int givenUp = 0;
+        foreach (string kind in Kinds)
+        {
+            foreach (SsfOutboxStatus waiting in new[] { SsfOutboxStatus.Pending, SsfOutboxStatus.Held })
+            {
+                givenUp += await _db.UpdateAsync(statements.OutboxGiveUpWaiting,
+                    [
+                        Status(SsfOutboxStatus.Dead), Error(reason), now.ToUnixTimeMilliseconds(), kind, Status(waiting), _issuerKey,
+                        createdBefore.ToUnixTimeMilliseconds(), clock,
+                    ], cancellationToken).ConfigureAwait(false);
+            }
+        }
+        return givenUp;
     }
 
     /// <inheritdoc/>
@@ -302,12 +322,15 @@ public sealed class DbSsfOutboxStore : ISsfOutboxStore
     {
         SsfTransmitterDbStatements statements = await StatementsAsync(cancellationToken).ConfigureAwait(false);
         Dictionary<(bool Pushed, SsfOutboxStatus Status), long> counts = [];
-        foreach ((string kind, string status, long count) in await _db.QueryAsync(statements.OutboxCount,
-            reader => (reader.GetString(0), reader.GetString(1), Convert.ToInt64(reader.GetValue(2), CultureInfo.InvariantCulture)), [_issuerKey], cancellationToken)
-            .ConfigureAwait(false))
+        foreach (string kind in Kinds)
         {
-            (bool, SsfOutboxStatus) key = (kind == PushKind, Status(status));
-            counts[key] = counts.GetValueOrDefault(key) + count;
+            foreach ((string status, long count) in await _db.QueryAsync(statements.OutboxCount,
+                reader => (reader.GetString(0), Convert.ToInt64(reader.GetValue(1), CultureInfo.InvariantCulture)), [kind, _issuerKey], cancellationToken)
+                .ConfigureAwait(false))
+            {
+                (bool, SsfOutboxStatus) key = (kind == PushKind, Status(status));
+                counts[key] = counts.GetValueOrDefault(key) + count;
+            }
         }
         return counts;
     }

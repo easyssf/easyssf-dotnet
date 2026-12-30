@@ -18,7 +18,7 @@ public static class DbSsfTransmitterSchema
     /// </summary>
     public const string DefaultTablePrefix = "EASYSSF_";
 
-    private static readonly string[] MigrationNames = ["V1__baseline", "V2__stream_generation"];
+    private static readonly string[] MigrationNames = ["V1__baseline", "V2__stream_generation", "V3__outbox_settled_index"];
 
     /// <summary>
     /// The statements that create the tables of this release in a database that is new, with the

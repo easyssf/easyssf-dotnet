@@ -96,6 +96,77 @@ public sealed class SsfDeliveryPassTests
         Assert.Equal(1, await hurried.DeliverDueAsync());
     }
 
+    /// <summary>
+    /// The default backoff has eight delays, of which the last, a day, is waited as well: nine
+    /// attempts within about 31 hours, and not eight within seven.
+    /// </summary>
+    [Fact]
+    public async Task ReceiverThatIsGoneIsGivenUpAfterEveryDelayOfTheBackoffWasWaited()
+    {
+        using SsfSetSigner signer = SsfSetSigner.Generate();
+        TestClock clock = new();
+        Scripted pusher = new() { Fail = true };
+        SsfOutboxSettings outbox = new();
+        await using SsfTransmitter transmitter = await StartAsync(signer, pusher, clock, outbox, "receiver");
+        Assert.Equal(8, outbox.Backoff.Count);
+        Assert.Equal(TimeSpan.FromHours(24), outbox.Backoff[^1]);
+        await PublishAsync(transmitter, clock, 1);
+        DateTimeOffset queuedAt = clock.GetUtcNow();
+        await transmitter.DeliverDueAsync();
+        foreach (TimeSpan delay in outbox.Backoff)
+        {
+            Assert.Equal(SsfOutboxStatus.Pending, Assert.Single(await transmitter.Outbox.ListAsync()).Status);
+            clock.Advance(delay);
+            await transmitter.DeliverDueAsync();
+        }
+        SsfOutboxEntry dead = Assert.Single(await transmitter.Outbox.ListAsync());
+        Assert.Equal(SsfOutboxStatus.Dead, dead.Status);
+        Assert.Equal(9, dead.Attempts);
+        Assert.Equal(9, pusher.Pushed.Count);
+        Assert.InRange(clock.GetUtcNow() - queuedAt, TimeSpan.FromHours(31), TimeSpan.FromHours(32));
+    }
+
+    /// <summary>
+    /// A publisher that read its stream before the stream was paused, or before it was polled,
+    /// queues for the stream as it was. What it queued is put right when it turns up, and is no
+    /// work for the looks that follow.
+    /// </summary>
+    [Fact]
+    public async Task SetQueuedForAStreamAsItWasIsPutRightWhenItTurnsUp()
+    {
+        using SsfSetSigner signer = SsfSetSigner.Generate();
+        TestClock clock = new();
+        Scripted pusher = new();
+        await using SsfTransmitter transmitter = await StartAsync(signer, pusher, clock, new SsfOutboxSettings(), "paused", "polled");
+        IReadOnlyList<EasySsf.Transmitter.Stream.SsfEventStream> streams = await transmitter.StreamAdministration.GetStreamsAsync();
+        string paused = streams[0].StreamId;
+        string polled = streams[1].StreamId;
+        await transmitter.StreamAdministration.UpdateStatusAsync(paused, EasySsf.Core.Stream.SsfStreamState.Paused);
+        await transmitter.UpdateStreamAsync("polled", SsfJson.Parse("{\"stream_id\":\"" + polled + "\",\"delivery\":{\"method\":\"urn:ietf:rfc:8936\"}}"), false);
+        await transmitter.DeliverDueAsync();
+        int pushedBefore = pusher.Pushed.Count;
+        DateTimeOffset now = clock.GetUtcNow();
+        // as a publisher that read the streams before would have queued: pending, to push
+        foreach (string streamId in new[] { paused, polled })
+        {
+            await transmitter.Outbox.AddAsync(new SsfOutboxEntry(streamId, "late", "a.b.c", SsfEventTypes.CaepSessionRevoked, false, 0,
+                SsfOutboxStatus.Pending, 0, now, null, now, null, true));
+        }
+        Assert.Equal(0, await transmitter.DeliverDueAsync());
+        Assert.Equal(pushedBefore, pusher.Pushed.Count);
+        SsfOutboxEntry held = (await transmitter.Outbox.FindAsync(paused, "late"))!;
+        Assert.Equal(SsfOutboxStatus.Held, held.Status);
+        SsfOutboxEntry fetched = (await transmitter.Outbox.FindAsync(polled, "late"))!;
+        Assert.Equal(SsfOutboxStatus.Pending, fetched.Status);
+        Assert.False(fetched.Pushed);
+        // nothing of it is due any more
+        Assert.Empty(await transmitter.Outbox.DueAsync(clock.GetUtcNow(), 10));
+        // and the stream that is enabled again gets what was held for it
+        await transmitter.StreamAdministration.UpdateStatusAsync(paused, EasySsf.Core.Stream.SsfStreamState.Enabled);
+        await transmitter.DeliverDueAsync();
+        Assert.Contains(pusher.Pushed, push => push.Set == "a.b.c");
+    }
+
     // ---- several receivers
 
     [Fact]

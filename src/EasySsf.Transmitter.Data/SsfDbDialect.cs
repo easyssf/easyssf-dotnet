@@ -39,7 +39,8 @@ public abstract class SsfDbDialect
     /// <summary>
     /// <c>INSERT ... ON CONFLICT DO NOTHING</c>: a duplicate is no error, so a transaction of the
     /// caller goes on. Claims with
-    /// <c>UPDATE ... WHERE ID IN (SELECT ... FOR UPDATE SKIP LOCKED)</c>.
+    /// <c>UPDATE ... WHERE ID IN (SELECT ... FOR UPDATE SKIP LOCKED)</c>. A value that is compared
+    /// with a key is said to be <c>CHAR(64)</c>, see <see cref="KeyParameter"/>.
     /// </summary>
     public static SsfDbDialect PostgreSql { get; } = new PostgreSqlDialect();
 
@@ -102,6 +103,15 @@ public abstract class SsfDbDialect
     }
 
     /// <summary>
+    /// A placeholder for a value that is compared with a column ending in <c>_KEY</c>, which is
+    /// <c>CHAR(64)</c>: <c>?</c> unless the database needs to be told the type. PostgreSQL does
+    /// (<see cref="PostgreSql"/>): its .NET provider sends a string as <c>text</c>, and a
+    /// <c>CHAR</c> column that is compared with <c>text</c> is compared as text, by which no index
+    /// on the column is used and every look-up by a key reads the whole table.
+    /// </summary>
+    public virtual string KeyParameter => "?";
+
+    /// <summary>
     /// The statements of the stores for this dialect: every statement the stores run, by name. By
     /// default the statements of the library, which ask this dialect for the two that differ
     /// between databases. A dialect of an installation overrides this to hand out statements of
@@ -134,6 +144,8 @@ public abstract class SsfDbDialect
 
     private sealed class PostgreSqlDialect : SsfDbDialect
     {
+        public override string KeyParameter => "CAST(? AS CHAR(64))";
+
         public override string InsertIgnoringDuplicates(string table, IReadOnlyList<string> columns, IReadOnlyList<string> keyColumns)
         {
             ArgumentNullException.ThrowIfNull(keyColumns);

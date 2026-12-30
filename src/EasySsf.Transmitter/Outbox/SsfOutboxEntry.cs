@@ -142,14 +142,14 @@ public interface ISsfOutboxStore
     ValueTask<IReadOnlyList<SsfOutboxEntry>> ListAsync(CancellationToken cancellationToken = default);
 
     /// <summary>
-    /// The streams something waits for, pending or held: what a look through the outbox puts
-    /// right against its stream. By default read off <see cref="ListAsync"/>; a store on a
-    /// database asks it.
+    /// The streams entries are held for: what a look through the outbox puts right against its
+    /// stream, so that nothing stays held for a stream that was enabled meanwhile. By default read
+    /// off <see cref="ListAsync"/>; a store on a database asks it.
     /// </summary>
-    async ValueTask<IReadOnlyList<string>> WaitingStreamsAsync(CancellationToken cancellationToken = default)
+    async ValueTask<IReadOnlyList<string>> HeldStreamsAsync(CancellationToken cancellationToken = default)
     {
         return (await ListAsync(cancellationToken).ConfigureAwait(false))
-            .Where(entry => entry.Status is SsfOutboxStatus.Pending or SsfOutboxStatus.Held).Select(entry => entry.StreamId)
+            .Where(entry => entry.Status == SsfOutboxStatus.Held).Select(entry => entry.StreamId)
             .Distinct(StringComparer.Ordinal).ToArray();
     }
 

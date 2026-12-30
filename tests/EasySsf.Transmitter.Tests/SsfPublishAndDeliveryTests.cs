@@ -558,12 +558,19 @@ public sealed class SsfPublishAndDeliveryTests : IAsyncDisposable
         // held for a stream that is enabled: put right, and pushed
         Assert.Equal(1, await Transmitter.DeliverDueAsync());
         Assert.Equal("a.b.c", Assert.Single(_fixture.Pusher.Pushes).Set);
-        // and a SET for a stream that is gone is dropped
+        // and a SET to push for a stream that is gone is dropped when it turns up
         await Transmitter.Outbox.AddAsync(new SsfOutboxEntry("gone", "jti-2", "d.e.f", SsfEventTypes.CaepSessionRevoked, false, 0,
+            SsfOutboxStatus.Pending, 0, _fixture.Clock.GetUtcNow(), null, _fixture.Clock.GetUtcNow(), null, true));
+        // one nobody fetches any more waits as long as a SET may wait, and is given up then
+        await Transmitter.Outbox.AddAsync(new SsfOutboxEntry("gone-too", "jti-3", "g.h.i", SsfEventTypes.CaepSessionRevoked, false, 0,
             SsfOutboxStatus.Pending, 0, _fixture.Clock.GetUtcNow(), null, _fixture.Clock.GetUtcNow(), null));
         await Transmitter.DeliverDueAsync();
         Assert.DoesNotContain(await EntriesAsync(), entry => entry.StreamId == "gone");
         Assert.Single(_fixture.Pusher.Pushes);
+        Assert.Equal(SsfOutboxStatus.Pending, Assert.Single(await EntriesAsync(), entry => entry.StreamId == "gone-too").Status);
+        _fixture.Clock.Advance(TimeSpan.FromDays(3).Add(TimeSpan.FromMinutes(1)));
+        await Transmitter.DeliverDueAsync();
+        Assert.Equal(SsfOutboxStatus.Dead, Assert.Single(await EntriesAsync(), entry => entry.StreamId == "gone-too").Status);
     }
 
     [Fact]

@@ -39,6 +39,13 @@ public class SsfTransmitterDbStatements
     /// </summary>
     public const string StreamColumns = "STREAM_ID, RECEIVER, STATUS, STATUS_REASON, CONFIGURATION, REQUEST, ATTRIBUTES, CREATED_AT, UPDATED_AT, GENERATION";
 
+    /// <summary>
+    /// The kinds of the entries of a transmitter, pushed and polled, as a list for <c>KIND IN</c>.
+    /// Every index of the outbox begins with the kind: a statement that is for both says so, or
+    /// the database reads every entry to find the few it is asked for.
+    /// </summary>
+    public const string OutboxKinds = "('SET_PUSH', 'SET_POLL')";
+
     private static readonly string[] OutboxInsertColumns =
     [
         "ID", "KIND", "ISSUER_KEY", "ISSUER", "OWNER_KEY", "OWNER_NAME", "DEDUP_KEY", "CORRELATION_ID", "ENTRY_TYPE", "STATUS", "PAYLOAD", "METADATA",
@@ -84,6 +91,13 @@ public class SsfTransmitterDbStatements
     /// The prefix of the table names, <c>EASYSSF_</c> by default.
     /// </summary>
     public string TablePrefix { get; }
+
+    /// <summary>
+    /// The placeholder of a value that is compared with a key, as the dialect has it
+    /// (<see cref="SsfDbDialect.KeyParameter"/>). A statement of an installation uses it where the
+    /// statements of the library do.
+    /// </summary>
+    protected string Key => Dialect.KeyParameter;
 
     /// <summary>
     /// The name of the outbox table.
@@ -134,7 +148,7 @@ public class SsfTransmitterDbStatements
     /// Whether a stream has an entry with a <c>jti</c>: one column, a row if it has.
     /// <para>Parameters: DEDUP_KEY.</para>
     /// </summary>
-    public virtual string OutboxSelectByDedupKey => "SELECT ATTEMPTS FROM " + OutboxTable + " WHERE DEDUP_KEY = ?";
+    public virtual string OutboxSelectByDedupKey => "SELECT ATTEMPTS FROM " + OutboxTable + " WHERE DEDUP_KEY = " + Key;
 
     /// <summary>
     /// The entries that are due and not claimed, the oldest first: <c>ID</c>, then
@@ -142,7 +156,7 @@ public class SsfTransmitterDbStatements
     /// <para>Parameters: KIND, STATUS, the time they are due by, ISSUER_KEY, now.</para>
     /// </summary>
     public virtual string OutboxSelectDue => "SELECT ID, " + OutboxColumns + " FROM " + OutboxTable
-        + " WHERE KIND = ? AND STATUS = ? AND NEXT_ATTEMPT_AT <= ? AND ISSUER_KEY = ? AND (CLAIMED_UNTIL IS NULL OR CLAIMED_UNTIL <= ?)"
+        + " WHERE KIND = ? AND STATUS = ? AND NEXT_ATTEMPT_AT <= ? AND ISSUER_KEY = " + Key + " AND (CLAIMED_UNTIL IS NULL OR CLAIMED_UNTIL <= ?)"
         + " ORDER BY CREATED_AT, ID";
 
     /// <summary>
@@ -160,7 +174,7 @@ public class SsfTransmitterDbStatements
     /// <para>Parameters: KIND, STATUS, the time they are due by, ISSUER_KEY, now.</para>
     /// </summary>
     public virtual string OutboxSelectDueIds => "SELECT o.ID FROM " + OutboxTable
-        + " o WHERE o.KIND = ? AND o.STATUS = ? AND o.NEXT_ATTEMPT_AT <= ? AND o.ISSUER_KEY = ? AND (o.CLAIMED_UNTIL IS NULL OR o.CLAIMED_UNTIL <= ?)"
+        + " o WHERE o.KIND = ? AND o.STATUS = ? AND o.NEXT_ATTEMPT_AT <= ? AND o.ISSUER_KEY = " + Key + " AND (o.CLAIMED_UNTIL IS NULL OR o.CLAIMED_UNTIL <= ?)"
         + " ORDER BY o.CREATED_AT, o.ID";
 
     /// <summary>
@@ -181,14 +195,14 @@ public class SsfTransmitterDbStatements
     /// <para>Parameters: CLAIM_TOKEN, CLAIMED_UNTIL, ISSUER_KEY.</para>
     /// </summary>
     public virtual string OutboxSelectClaimedBy => "SELECT " + OutboxColumns + " FROM " + OutboxTable
-        + " WHERE CLAIM_TOKEN = ? AND CLAIMED_UNTIL = ? AND ISSUER_KEY = ? ORDER BY CREATED_AT, ID";
+        + " WHERE CLAIM_TOKEN = ? AND CLAIMED_UNTIL = ? AND ISSUER_KEY = " + Key + " ORDER BY CREATED_AT, ID";
 
     /// <summary>
     /// The entries of a stream that wait, the oldest first: <see cref="OutboxColumns"/>.
     /// <para>Parameters: ISSUER_KEY, OWNER_KEY, the two statuses of an entry that waits.</para>
     /// </summary>
     public virtual string OutboxSelectWaiting => "SELECT " + OutboxColumns + " FROM " + OutboxTable
-        + " WHERE ISSUER_KEY = ? AND OWNER_KEY = ? AND STATUS IN (?, ?) ORDER BY CREATED_AT, ID";
+        + " WHERE KIND IN " + OutboxKinds + " AND ISSUER_KEY = " + Key + " AND OWNER_KEY = " + Key + " AND STATUS IN (?, ?) ORDER BY CREATED_AT, ID";
 
     /// <summary>
     /// Records what became of an entry, which is nobody's any more.
@@ -201,86 +215,97 @@ public class SsfTransmitterDbStatements
     public virtual string OutboxUpdate(bool settled)
     {
         return "UPDATE " + OutboxTable + " SET KIND = ?, STATUS = ?, ATTEMPTS = ?, NEXT_ATTEMPT_AT = ?, LAST_ERROR = ?, METADATA = ?,"
-            + " CLAIM_TOKEN = NULL, CLAIMED_UNTIL = NULL, SETTLED_AT = " + (settled ? "?" : "NULL") + " WHERE DEDUP_KEY = ?";
+            + " CLAIM_TOKEN = NULL, CLAIMED_UNTIL = NULL, SETTLED_AT = " + (settled ? "?" : "NULL") + " WHERE DEDUP_KEY = " + Key;
     }
 
     /// <summary>
     /// Removes one entry.
     /// <para>Parameters: DEDUP_KEY.</para>
     /// </summary>
-    public virtual string OutboxDelete => "DELETE FROM " + OutboxTable + " WHERE DEDUP_KEY = ?";
+    public virtual string OutboxDelete => "DELETE FROM " + OutboxTable + " WHERE DEDUP_KEY = " + Key;
 
     /// <summary>
     /// Has what waits for a stream pushed or fetched, as the stream is delivered now.
     /// <para>Parameters: KIND, ISSUER_KEY, OWNER_KEY, the two statuses of an entry that waits.</para>
     /// </summary>
-    public virtual string OutboxRetarget => "UPDATE " + OutboxTable + " SET KIND = ? WHERE ISSUER_KEY = ? AND OWNER_KEY = ? AND STATUS IN (?, ?)";
+    public virtual string OutboxRetarget => "UPDATE " + OutboxTable + " SET KIND = ? WHERE KIND IN " + OutboxKinds
+        + " AND ISSUER_KEY = " + Key + " AND OWNER_KEY = " + Key + " AND STATUS IN (?, ?)";
 
     /// <summary>
     /// Holds what waits for a stream, or lets it go again, but for the events of one type.
     /// <para>Parameters: the new STATUS, ISSUER_KEY, OWNER_KEY, the STATUS it has, the ENTRY_TYPE that is left alone.</para>
     /// </summary>
-    public virtual string OutboxChangeStatus => "UPDATE " + OutboxTable + " SET STATUS = ? WHERE ISSUER_KEY = ? AND OWNER_KEY = ? AND STATUS = ? AND ENTRY_TYPE <> ?";
+    public virtual string OutboxChangeStatus => "UPDATE " + OutboxTable + " SET STATUS = ? WHERE KIND IN " + OutboxKinds
+        + " AND ISSUER_KEY = " + Key + " AND OWNER_KEY = " + Key + " AND STATUS = ? AND ENTRY_TYPE <> ?";
 
     /// <summary>
     /// Removes every entry of a stream.
     /// <para>Parameters: ISSUER_KEY, OWNER_KEY.</para>
     /// </summary>
-    public virtual string OutboxDeleteOfStream => "DELETE FROM " + OutboxTable + " WHERE ISSUER_KEY = ? AND OWNER_KEY = ?";
+    public virtual string OutboxDeleteOfStream => "DELETE FROM " + OutboxTable + " WHERE KIND IN " + OutboxKinds
+        + " AND ISSUER_KEY = " + Key + " AND OWNER_KEY = " + Key;
 
     /// <summary>
     /// Removes what waits for a stream, but for the events of one type.
     /// <para>Parameters: ISSUER_KEY, OWNER_KEY, the two statuses of an entry that waits, the ENTRY_TYPE that is left alone.</para>
     /// </summary>
     public virtual string OutboxDeleteWaitingOfStream => "DELETE FROM " + OutboxTable
-        + " WHERE ISSUER_KEY = ? AND OWNER_KEY = ? AND STATUS IN (?, ?) AND ENTRY_TYPE <> ?";
+        + " WHERE KIND IN " + OutboxKinds + " AND ISSUER_KEY = " + Key + " AND OWNER_KEY = " + Key + " AND STATUS IN (?, ?) AND ENTRY_TYPE <> ?";
 
     /// <summary>
-    /// Removes the entries of a status that were settled long enough ago.
-    /// <para>Parameters: ISSUER_KEY, STATUS, the time before which they were settled.</para>
+    /// Removes the entries of a kind and a status that were settled long enough ago. Asked with
+    /// every look through the outbox, for each kind by itself: so the index on
+    /// <c>(KIND, STATUS, SETTLED_AT)</c> is the one a database takes.
+    /// <para>Parameters: KIND, ISSUER_KEY, STATUS, the time before which they were settled.</para>
     /// </summary>
-    public virtual string OutboxPurge => "DELETE FROM " + OutboxTable + " WHERE ISSUER_KEY = ? AND STATUS = ? AND SETTLED_AT < ?";
+    public virtual string OutboxPurge => "DELETE FROM " + OutboxTable + " WHERE KIND = ? AND ISSUER_KEY = " + Key + " AND STATUS = ? AND SETTLED_AT < ?";
 
     /// <summary>
     /// Every entry of a transmitter, the oldest first: <see cref="OutboxColumns"/>.
     /// <para>Parameters: ISSUER_KEY.</para>
     /// </summary>
-    public virtual string OutboxSelectAll => "SELECT " + OutboxColumns + " FROM " + OutboxTable + " WHERE ISSUER_KEY = ? ORDER BY CREATED_AT, ID";
+    public virtual string OutboxSelectAll => "SELECT " + OutboxColumns + " FROM " + OutboxTable + " WHERE ISSUER_KEY = " + Key + " ORDER BY CREATED_AT, ID";
 
     /// <summary>
-    /// The streams something waits for: one column, <c>OWNER_NAME</c>.
-    /// <para>Parameters: ISSUER_KEY, the two statuses of an entry that waits.</para>
+    /// The streams entries of a kind are held for: one column, <c>OWNER_NAME</c>. Asked with every
+    /// look through the outbox, for each kind by itself.
+    /// <para>Parameters: KIND, STATUS, ISSUER_KEY.</para>
     /// </summary>
-    public virtual string OutboxSelectWaitingStreams => "SELECT DISTINCT OWNER_NAME FROM " + OutboxTable + " WHERE ISSUER_KEY = ? AND STATUS IN (?, ?)";
+    public virtual string OutboxSelectHeldStreams => "SELECT DISTINCT OWNER_NAME FROM " + OutboxTable + " WHERE KIND = ? AND STATUS = ? AND ISSUER_KEY = " + Key;
 
     /// <summary>
-    /// Gives up what waited too long and no node holds right now.
+    /// Gives up the entries of a kind that waited too long and that no node holds right now. Asked
+    /// with every look through the outbox, for each kind and each status of an entry that waits
+    /// by itself: a list of either has MariaDB read the whole table.
     /// <para>
-    /// Parameters: the STATUS of an entry that was given up, LAST_ERROR, SETTLED_AT, ISSUER_KEY,
-    /// the two statuses of an entry that waits, the time before which it was queued, now.
+    /// Parameters: the STATUS of an entry that was given up, LAST_ERROR, SETTLED_AT, KIND, the
+    /// STATUS it has, ISSUER_KEY, the time before which it was queued, now.
     /// </para>
     /// </summary>
     public virtual string OutboxGiveUpWaiting => "UPDATE " + OutboxTable + " SET STATUS = ?, LAST_ERROR = ?, SETTLED_AT = ?, CLAIM_TOKEN = NULL,"
-        + " CLAIMED_UNTIL = NULL WHERE ISSUER_KEY = ? AND STATUS IN (?, ?) AND CREATED_AT < ? AND (CLAIMED_UNTIL IS NULL OR CLAIMED_UNTIL <= ?)";
+        + " CLAIMED_UNTIL = NULL WHERE KIND = ? AND STATUS = ? AND ISSUER_KEY = " + Key
+        + " AND CREATED_AT < ? AND (CLAIMED_UNTIL IS NULL OR CLAIMED_UNTIL <= ?)";
 
     /// <summary>
     /// One entry: <see cref="OutboxColumns"/>.
     /// <para>Parameters: DEDUP_KEY.</para>
     /// </summary>
-    public virtual string OutboxSelectOne => "SELECT " + OutboxColumns + " FROM " + OutboxTable + " WHERE DEDUP_KEY = ?";
+    public virtual string OutboxSelectOne => "SELECT " + OutboxColumns + " FROM " + OutboxTable + " WHERE DEDUP_KEY = " + Key;
 
     /// <summary>
     /// The entries of a transmitter in a status, the oldest first: <see cref="OutboxColumns"/>.
     /// <para>Parameters: ISSUER_KEY, STATUS.</para>
     /// </summary>
-    public virtual string OutboxSelectByStatus => "SELECT " + OutboxColumns + " FROM " + OutboxTable + " WHERE ISSUER_KEY = ? AND STATUS = ? ORDER BY CREATED_AT, ID";
+    public virtual string OutboxSelectByStatus => "SELECT " + OutboxColumns + " FROM " + OutboxTable + " WHERE KIND IN " + OutboxKinds
+        + " AND ISSUER_KEY = " + Key + " AND STATUS = ? ORDER BY CREATED_AT, ID";
 
     /// <summary>
-    /// How many entries a transmitter has of each kind in each status: <c>KIND</c>, <c>STATUS</c>
-    /// and the number.
-    /// <para>Parameters: ISSUER_KEY.</para>
+    /// How many entries of a kind a transmitter has in each status: <c>STATUS</c> and the number.
+    /// For the metrics, every ten seconds at most. It reads every entry of the kind by what it
+    /// asks: no index of the outbox has the issuer.
+    /// <para>Parameters: KIND, ISSUER_KEY.</para>
     /// </summary>
-    public virtual string OutboxCount => "SELECT KIND, STATUS, COUNT(*) FROM " + OutboxTable + " WHERE ISSUER_KEY = ? GROUP BY KIND, STATUS";
+    public virtual string OutboxCount => "SELECT STATUS, COUNT(*) FROM " + OutboxTable + " WHERE KIND = ? AND ISSUER_KEY = " + Key + " GROUP BY STATUS";
 
     // ---- the streams
 
@@ -288,20 +313,20 @@ public class SsfTransmitterDbStatements
     /// One stream: <see cref="StreamColumns"/>.
     /// <para>Parameters: ISSUER_KEY, STREAM_ID.</para>
     /// </summary>
-    public virtual string StreamSelect => "SELECT " + StreamColumns + " FROM " + StreamTable + " WHERE ISSUER_KEY = ? AND STREAM_ID = ?";
+    public virtual string StreamSelect => "SELECT " + StreamColumns + " FROM " + StreamTable + " WHERE ISSUER_KEY = " + Key + " AND STREAM_ID = ?";
 
     /// <summary>
     /// The streams of a transmitter, the oldest first: <see cref="StreamColumns"/>.
     /// <para>Parameters: ISSUER_KEY.</para>
     /// </summary>
-    public virtual string StreamSelectAll => "SELECT " + StreamColumns + " FROM " + StreamTable + " WHERE ISSUER_KEY = ? ORDER BY CREATED_AT, STREAM_ID";
+    public virtual string StreamSelectAll => "SELECT " + StreamColumns + " FROM " + StreamTable + " WHERE ISSUER_KEY = " + Key + " ORDER BY CREATED_AT, STREAM_ID";
 
     /// <summary>
     /// The streams of a receiver, the oldest first: <see cref="StreamColumns"/>.
     /// <para>Parameters: ISSUER_KEY, RECEIVER_KEY.</para>
     /// </summary>
     public virtual string StreamSelectOfReceiver => "SELECT " + StreamColumns + " FROM " + StreamTable
-        + " WHERE ISSUER_KEY = ? AND RECEIVER_KEY = ? ORDER BY CREATED_AT, STREAM_ID";
+        + " WHERE ISSUER_KEY = " + Key + " AND RECEIVER_KEY = " + Key + " ORDER BY CREATED_AT, STREAM_ID";
 
     /// <summary>
     /// Stores a stream that is there.
@@ -311,8 +336,8 @@ public class SsfTransmitterDbStatements
     /// </para>
     /// </summary>
     public virtual string StreamUpdate => "UPDATE " + StreamTable
-        + " SET RECEIVER = ?, RECEIVER_KEY = ?, STATUS = ?, STATUS_REASON = ?, CONFIGURATION = ?, REQUEST = ?, ATTRIBUTES = ?,"
-        + " CREATED_AT = ?, UPDATED_AT = ?, GENERATION = ? WHERE ISSUER_KEY = ? AND STREAM_ID = ?";
+        + " SET RECEIVER = ?, RECEIVER_KEY = " + Key + ", STATUS = ?, STATUS_REASON = ?, CONFIGURATION = ?, REQUEST = ?, ATTRIBUTES = ?,"
+        + " CREATED_AT = ?, UPDATED_AT = ?, GENERATION = ? WHERE ISSUER_KEY = " + Key + " AND STREAM_ID = ?";
 
     /// <summary>
     /// Stores a stream that is new; does nothing, or is refused by the key, when another node
@@ -325,7 +350,7 @@ public class SsfTransmitterDbStatements
     /// Removes a stream.
     /// <para>Parameters: ISSUER_KEY, STREAM_ID.</para>
     /// </summary>
-    public virtual string StreamDelete => "DELETE FROM " + StreamTable + " WHERE ISSUER_KEY = ? AND STREAM_ID = ?";
+    public virtual string StreamDelete => "DELETE FROM " + StreamTable + " WHERE ISSUER_KEY = " + Key + " AND STREAM_ID = ?";
 
     // ---- the subjects of the streams
 
@@ -333,13 +358,13 @@ public class SsfTransmitterDbStatements
     /// Removes the subjects of a stream.
     /// <para>Parameters: ISSUER_KEY, STREAM_ID.</para>
     /// </summary>
-    public virtual string SubjectDeleteOfStream => "DELETE FROM " + StreamSubjectTable + " WHERE ISSUER_KEY = ? AND STREAM_ID = ?";
+    public virtual string SubjectDeleteOfStream => "DELETE FROM " + StreamSubjectTable + " WHERE ISSUER_KEY = " + Key + " AND STREAM_ID = ?";
 
     /// <summary>
     /// Says of a subject a stream knows whether it is followed or left out.
     /// <para>Parameters: KIND, ISSUER_KEY, SUBJECT_KEY, STREAM_ID.</para>
     /// </summary>
-    public virtual string SubjectUpdate => "UPDATE " + StreamSubjectTable + " SET KIND = ? WHERE ISSUER_KEY = ? AND SUBJECT_KEY = ? AND STREAM_ID = ?";
+    public virtual string SubjectUpdate => "UPDATE " + StreamSubjectTable + " SET KIND = ? WHERE ISSUER_KEY = " + Key + " AND SUBJECT_KEY = " + Key + " AND STREAM_ID = ?";
 
     /// <summary>
     /// Stores a subject a stream did not know; does nothing, or is refused by the key, when
@@ -353,7 +378,7 @@ public class SsfTransmitterDbStatements
     /// Removes the registration of a subject with a stream.
     /// <para>Parameters: ISSUER_KEY, SUBJECT_KEY, STREAM_ID.</para>
     /// </summary>
-    public virtual string SubjectDelete => "DELETE FROM " + StreamSubjectTable + " WHERE ISSUER_KEY = ? AND SUBJECT_KEY = ? AND STREAM_ID = ?";
+    public virtual string SubjectDelete => "DELETE FROM " + StreamSubjectTable + " WHERE ISSUER_KEY = " + Key + " AND SUBJECT_KEY = " + Key + " AND STREAM_ID = ?";
 
     /// <summary>
     /// The streams some subjects are registered with in one way: one column, <c>STREAM_ID</c>.
@@ -362,8 +387,8 @@ public class SsfTransmitterDbStatements
     /// <param name="subjects">how many subjects are asked for</param>
     public virtual string SubjectSelectStreams(int subjects)
     {
-        return "SELECT DISTINCT STREAM_ID FROM " + StreamSubjectTable + " WHERE ISSUER_KEY = ? AND KIND = ? AND SUBJECT_KEY IN ("
-            + string.Join(", ", Enumerable.Repeat("?", subjects)) + ")";
+        return "SELECT DISTINCT STREAM_ID FROM " + StreamSubjectTable + " WHERE ISSUER_KEY = " + Key + " AND KIND = ? AND SUBJECT_KEY IN ("
+            + string.Join(", ", Enumerable.Repeat(Key, subjects)) + ")";
     }
 
     // ---- the receivers
@@ -372,26 +397,26 @@ public class SsfTransmitterDbStatements
     /// The registration of a receiver: one column, <c>REGISTRATION</c>.
     /// <para>Parameters: ISSUER_KEY, NAME_KEY.</para>
     /// </summary>
-    public virtual string ReceiverSelectByName => "SELECT REGISTRATION FROM " + ReceiverTable + " WHERE ISSUER_KEY = ? AND NAME_KEY = ?";
+    public virtual string ReceiverSelectByName => "SELECT REGISTRATION FROM " + ReceiverTable + " WHERE ISSUER_KEY = " + Key + " AND NAME_KEY = " + Key;
 
     /// <summary>
     /// The registration of the receiver that is a client: one column, <c>REGISTRATION</c>.
     /// <para>Parameters: ISSUER_KEY, CLIENT_KEY.</para>
     /// </summary>
-    public virtual string ReceiverSelectByClient => "SELECT REGISTRATION FROM " + ReceiverTable + " WHERE ISSUER_KEY = ? AND CLIENT_KEY = ?";
+    public virtual string ReceiverSelectByClient => "SELECT REGISTRATION FROM " + ReceiverTable + " WHERE ISSUER_KEY = " + Key + " AND CLIENT_KEY = " + Key;
 
     /// <summary>
     /// The registrations of a transmitter, by the name of the receiver: one column, <c>REGISTRATION</c>.
     /// <para>Parameters: ISSUER_KEY.</para>
     /// </summary>
-    public virtual string ReceiverSelectAll => "SELECT REGISTRATION FROM " + ReceiverTable + " WHERE ISSUER_KEY = ? ORDER BY NAME";
+    public virtual string ReceiverSelectAll => "SELECT REGISTRATION FROM " + ReceiverTable + " WHERE ISSUER_KEY = " + Key + " ORDER BY NAME";
 
     /// <summary>
     /// Stores the registration of a receiver that has one. Refused by the key of the clients if
     /// another receiver is that client.
     /// <para>Parameters: CLIENT_KEY, REGISTRATION, ISSUER_KEY, NAME_KEY.</para>
     /// </summary>
-    public virtual string ReceiverUpdate => "UPDATE " + ReceiverTable + " SET CLIENT_KEY = ?, REGISTRATION = ? WHERE ISSUER_KEY = ? AND NAME_KEY = ?";
+    public virtual string ReceiverUpdate => "UPDATE " + ReceiverTable + " SET CLIENT_KEY = " + Key + ", REGISTRATION = ? WHERE ISSUER_KEY = " + Key + " AND NAME_KEY = " + Key;
 
     /// <summary>
     /// Stores the registration of a receiver that had none; does nothing, or is refused by the
@@ -405,7 +430,7 @@ public class SsfTransmitterDbStatements
     /// Removes the registration of a receiver.
     /// <para>Parameters: ISSUER_KEY, NAME_KEY.</para>
     /// </summary>
-    public virtual string ReceiverDelete => "DELETE FROM " + ReceiverTable + " WHERE ISSUER_KEY = ? AND NAME_KEY = ?";
+    public virtual string ReceiverDelete => "DELETE FROM " + ReceiverTable + " WHERE ISSUER_KEY = " + Key + " AND NAME_KEY = " + Key;
 
     // ---- the lock
 
@@ -414,7 +439,7 @@ public class SsfTransmitterDbStatements
     /// changes a row.
     /// <para>Parameters: HOLDER, LOCKED_UNTIL, NAME_KEY, HOLDER, now.</para>
     /// </summary>
-    public virtual string LockTake => "UPDATE " + LockTable + " SET HOLDER = ?, LOCKED_UNTIL = ? WHERE NAME_KEY = ? AND (HOLDER = ? OR LOCKED_UNTIL <= ?)";
+    public virtual string LockTake => "UPDATE " + LockTable + " SET HOLDER = ?, LOCKED_UNTIL = ? WHERE NAME_KEY = " + Key + " AND (HOLDER = ? OR LOCKED_UNTIL <= ?)";
 
     /// <summary>
     /// Takes a lock nobody ever had; does nothing, or is refused by the key, when another node
@@ -427,5 +452,5 @@ public class SsfTransmitterDbStatements
     /// Gives a lock back: free from now on, and still the row of the lock.
     /// <para>Parameters: NAME_KEY, HOLDER.</para>
     /// </summary>
-    public virtual string LockRelease => "UPDATE " + LockTable + " SET LOCKED_UNTIL = 0 WHERE NAME_KEY = ? AND HOLDER = ?";
+    public virtual string LockRelease => "UPDATE " + LockTable + " SET LOCKED_UNTIL = 0 WHERE NAME_KEY = " + Key + " AND HOLDER = ?";
 }

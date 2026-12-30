@@ -64,17 +64,43 @@ public sealed class DbSsfTransmitterStoresTests
         await using TestDatabase database = await TestDatabase.OpenAsync(kind);
         // an installation that may not change its tables is told that they are not there
         Assert.Contains("EASYSSF_SCHEMA_VERSION", await DbSsfTransmitterSchema.MismatchAsync(database.Db));
-        Assert.Equal([1, 2], (await DbSsfTransmitterSchema.MigrateAsync(database.Db)).Select(migration => migration.Version));
+        Assert.Equal([1, 2, 3], (await DbSsfTransmitterSchema.MigrateAsync(database.Db)).Select(migration => migration.Version));
         Assert.Empty(await DbSsfTransmitterSchema.MigrateAsync(database.Db));
         Assert.Null(await DbSsfTransmitterSchema.MismatchAsync(database.Db));
-        Assert.Equal(["transmitter", "transmitter"], await database.QueryAsync(
+        Assert.Equal(["transmitter", "transmitter", "transmitter"], await database.QueryAsync(
             "SELECT COMPONENT FROM EASYSSF_SCHEMA_VERSION ORDER BY VERSION", reader => reader.GetString(0)));
         // the generation of a stream came with version 2
         Assert.Equal(0, await database.CountAsync("EASYSSF_STREAM WHERE GENERATION IS NOT NULL"));
+        // the index for what was settled long enough ago to be removed came with version 3: it is there
+        await Assert.ThrowsAnyAsync<Exception>(
+            () => database.ExecuteAsync("CREATE INDEX EASYSSF_OUTBOX_SETTLED ON EASYSSF_OUTBOX (KIND, STATUS, SETTLED_AT)").AsTask());
         // a receiver in the same database keeps its versions next to them
         await DbSsfSchema.MigrateAsync(database.Db, DbSsfSchema.DefaultTablePrefix);
         Assert.Empty(await DbSsfTransmitterSchema.MigrateAsync(database.Db));
         Assert.Contains("receiver", await database.QueryAsync("SELECT COMPONENT FROM EASYSSF_SCHEMA_VERSION", reader => reader.GetString(0)));
+    }
+
+    /// <summary>
+    /// An installation that has the tables of version 2 gets the index of version 3 and nothing
+    /// else, and what is in its outbox stays.
+    /// </summary>
+    [Theory]
+    [MemberData(nameof(Databases))]
+    public async Task TablesOfAnEarlierVersionAreBroughtToTheSchemaOfTheRelease(string kind)
+    {
+        await using TestDatabase database = await OpenAsync(kind);
+        DbSsfOutboxStore outbox = new(database.Db, Issuer);
+        await outbox.AddAsync(Entry("stream-1", "kept"));
+        // as it was before version 3
+        await database.ExecuteAsync(database.IsMySqlOrMariaDb ? "DROP INDEX EASYSSF_OUTBOX_SETTLED ON EASYSSF_OUTBOX" : "DROP INDEX EASYSSF_OUTBOX_SETTLED");
+        await database.UpdateAsync("DELETE FROM EASYSSF_SCHEMA_VERSION WHERE COMPONENT = ? AND VERSION = ?", "transmitter", 3);
+        Assert.NotNull(await DbSsfTransmitterSchema.MismatchAsync(database.Db));
+
+        Assert.Equal([3], (await DbSsfTransmitterSchema.MigrateAsync(database.Db)).Select(migration => migration.Version));
+        Assert.Null(await DbSsfTransmitterSchema.MismatchAsync(database.Db));
+        Assert.Equal("kept", Assert.Single(await outbox.ListAsync()).Jti);
+        await Assert.ThrowsAnyAsync<Exception>(
+            () => database.ExecuteAsync("CREATE INDEX EASYSSF_OUTBOX_SETTLED ON EASYSSF_OUTBOX (KIND, STATUS, SETTLED_AT)").AsTask());
     }
 
     [Fact]
@@ -84,7 +110,9 @@ public sealed class DbSsfTransmitterStoresTests
         Assert.Contains("CREATE TABLE EASYSSF_OUTBOX", schema);
         Assert.Contains("GENERATION", schema);
         IReadOnlyList<DbSsfVersionedMigration> migrations = DbSsfTransmitterSchema.Migrations("TX_", null);
-        Assert.Equal(2, migrations.Count);
+        Assert.Equal(3, migrations.Count);
+        Assert.Contains(migrations[2].Statements, statement => statement.Contains("CREATE INDEX TX_OUTBOX_SETTLED ON TX_OUTBOX", StringComparison.Ordinal));
+        Assert.Contains("CREATE INDEX EASYSSF_OUTBOX_SETTLED ON EASYSSF_OUTBOX (KIND, STATUS, SETTLED_AT)", schema);
         Assert.All(migrations.SelectMany(migration => migration.Statements), statement => Assert.DoesNotContain("EASYSSF_", statement));
         Assert.Contains(migrations[1].Statements, statement => statement.Contains("TX_STREAM ADD GENERATION", StringComparison.Ordinal));
         Assert.NotNull(DbSsfTransmitterSchema.Resource("schema-oracle.sql"));
@@ -236,21 +264,22 @@ public sealed class DbSsfTransmitterStoresTests
 
     [Theory]
     [MemberData(nameof(Databases))]
-    public async Task StreamsSomethingWaitsForAreKnownAndWhatWaitedTooLongIsGivenUp(string kind)
+    public async Task StreamsSomethingIsHeldForAreKnownAndWhatWaitedTooLongIsGivenUp(string kind)
     {
         await using TestDatabase database = await OpenAsync(kind);
         Clock clock = new();
         foreach (ISsfOutboxStore outbox in new ISsfOutboxStore[] { new InMemorySsfOutboxStore(), new DbSsfOutboxStore(database.Db, Issuer, timeProvider: clock) })
         {
-            Assert.Empty(await outbox.WaitingStreamsAsync());
+            Assert.Empty(await outbox.HeldStreamsAsync());
             Assert.Equal(0, await outbox.GiveUpWaitingAsync(T0, T0, "too old"));
             await outbox.AddAsync(Entry("stream-1", "old", at: T0));
             await outbox.AddAsync(Entry("stream-1", "new", at: T0.AddHours(2)));
             await outbox.AddAsync(Entry("stream-2", "held", pushed: false, status: SsfOutboxStatus.Held, at: T0));
             await outbox.AddAsync(Entry("stream-3", "done", at: T0));
             await outbox.UpdateAsync(Entry("stream-3", "done", at: T0) with { Status = SsfOutboxStatus.Delivered, SettledAt = T0 });
-            // pending or held, and each stream once
-            Assert.Equal(["stream-1", "stream-2"], (await outbox.WaitingStreamsAsync()).Order());
+            await outbox.AddAsync(Entry("stream-2", "held-too", pushed: true, status: SsfOutboxStatus.Held, at: T0.AddHours(2)));
+            // held, pushed or polled, and each stream once: not what is pending
+            Assert.Equal(["stream-2"], await outbox.HeldStreamsAsync());
 
             // what was queued before the hour, pushed or polled, and nothing that is settled
             Assert.Equal(2, await outbox.GiveUpWaitingAsync(T0.AddHours(1), T0.AddHours(3), "too old"));
@@ -262,16 +291,21 @@ public sealed class DbSsfTransmitterStoresTests
             Assert.Equal(SsfOutboxStatus.Dead, (await outbox.FindAsync("stream-2", "held"))!.Status);
             Assert.Equal(SsfOutboxStatus.Pending, (await outbox.FindAsync("stream-1", "new"))!.Status);
             Assert.Equal(SsfOutboxStatus.Delivered, (await outbox.FindAsync("stream-3", "done"))!.Status);
-            Assert.Equal(["stream-1"], await outbox.WaitingStreamsAsync());
+            Assert.Equal(SsfOutboxStatus.Held, (await outbox.FindAsync("stream-2", "held-too"))!.Status);
+            Assert.Equal(["stream-2"], await outbox.HeldStreamsAsync());
         }
         // what a node holds right now is left to it: given up once its claim is over
         DbSsfOutboxStore store = new(database.Db, Issuer, timeProvider: clock);
         Assert.Equal("new", Assert.Single(await store.DueAsync(T0.AddHours(3), 10)).Jti);
+        // the one that is held for the other stream is given up, the one that is claimed is not
+        Assert.Equal(1, await store.GiveUpWaitingAsync(T0.AddHours(5), T0.AddHours(5), "too old"));
+        Assert.Equal(SsfOutboxStatus.Dead, (await store.FindAsync("stream-2", "held-too"))!.Status);
+        Assert.Equal(SsfOutboxStatus.Pending, (await store.FindAsync("stream-1", "new"))!.Status);
         Assert.Equal(0, await store.GiveUpWaitingAsync(T0.AddHours(5), T0.AddHours(5), "too old"));
         clock.Now += store.ClaimLease + TimeSpan.FromSeconds(1);
         Assert.Equal(1, await store.GiveUpWaitingAsync(T0.AddHours(5), T0.AddHours(5), "too old"));
         // of this transmitter only
-        Assert.Empty(await new DbSsfOutboxStore(database.Db, "https://tx.example/tenants/other").WaitingStreamsAsync());
+        Assert.Empty(await new DbSsfOutboxStore(database.Db, "https://tx.example/tenants/other").HeldStreamsAsync());
     }
 
     [Theory]
