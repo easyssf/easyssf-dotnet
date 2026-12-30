@@ -335,6 +335,13 @@ application that keeps sessions server-side registers an `ISsfSessionTerminator`
 addition; the receiver then ends the sessions of the event's subject when the event arrives, with
 `SsfSubjectClaimsMatcher` deciding which sessions belong to the subject.
 
+Each of the two calls is for one scheme, the default one or the one it names
+(`AddSsfTokenRevocation("partner")`). A JwtBearer scheme that was not given the check accepts the
+access tokens of a revoked session or user until they expire. The application warns at its start
+about such a scheme. The warning goes by whether `UseSsfTokenRevocation()` was called for the
+options of the scheme: it does not see a check you made another way, and not that the events of
+the options were replaced after the call, which takes the check away.
+
 #### Issuers a transmitter is responsible for
 
 The signature of a SET proves who sent it, not that the sender is responsible for the subject. A

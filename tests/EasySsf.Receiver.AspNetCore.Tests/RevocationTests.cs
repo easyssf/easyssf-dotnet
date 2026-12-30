@@ -12,6 +12,7 @@ using Microsoft.AspNetCore.Authentication.JwtBearer;
 using Microsoft.AspNetCore.Builder;
 using Microsoft.AspNetCore.Http;
 using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.Logging;
 using Microsoft.IdentityModel.Tokens;
 
 using static EasySsf.Core.Event.SsfSubjectIdentifiers;
@@ -29,6 +30,99 @@ public sealed class RevocationTests : IDisposable
     public void Dispose()
     {
         _transmitter.Dispose();
+    }
+
+    /// <summary>
+    /// AddSsfTokenRevocation() is for one scheme. An application with a second JwtBearer scheme
+    /// that was not given the check accepts the tokens of a revoked session there until they
+    /// expire, and nothing but a warning at the start can tell it.
+    /// </summary>
+    [Fact]
+    public async Task JwtBearerSchemeThatChecksNoRevocationIsWarnedAboutAtTheStart()
+    {
+        foreach ((Action<JwtBearerOptions> partner, Action<IServiceCollection> services, bool warned) in new (Action<JwtBearerOptions>, Action<IServiceCollection>, bool)[]
+        {
+            (_ => { }, _ => { }, true),
+            (_ => { }, all => all.AddSsfTokenRevocation("partner"), false),
+            // given the check by the application itself
+            (options => options.UseSsfTokenRevocation(), _ => { }, false),
+            // no revocations are kept: nothing a scheme could check
+            (_ => { }, all => all.Configure<SsfReceiverOptions>(receiver => receiver.Revocation.Enabled = false), false),
+        })
+        {
+            Warnings warnings = new();
+            await using ReceiverApp app = await ReceiverApp.StartAsync(new Dictionary<string, string?>
+            {
+                ["EasySsf:Receiver:TransmitterIssuer"] = _transmitter.Issuer,
+                ["EasySsf:Receiver:ExpectedAudience"] = TestTransmitter.Audience,
+            }, configure: builder =>
+            {
+                builder.Logging.AddProvider(warnings);
+                builder.Services.AddAuthentication(JwtBearerDefaults.AuthenticationScheme)
+                    .AddJwtBearer(options => options.Authority = "https://idp.example")
+                    .AddJwtBearer("partner", options =>
+                    {
+                        options.Authority = "https://partner.example";
+                        partner(options);
+                    });
+                builder.Services.AddSsfTokenRevocation();
+                services(builder.Services);
+            }, map: web => web.MapSsfPush(), _transmitter);
+
+            IEnumerable<string> about = warnings.Messages.Where(message => message.Contains("revoked", StringComparison.Ordinal)
+                && message.Contains("JwtBearer", StringComparison.Ordinal));
+            if (warned)
+            {
+                string warning = Assert.Single(about);
+                Assert.Contains("partner", warning);
+                Assert.Contains("AddSsfTokenRevocation(\"partner\")", warning);
+            }
+            else
+            {
+                Assert.Empty(about);
+            }
+        }
+    }
+
+    /// <summary>
+    /// Keeps the warnings an application logs.
+    /// </summary>
+    private sealed class Warnings : ILoggerProvider, ILogger
+    {
+        private readonly List<string> _messages = [];
+
+        public IReadOnlyList<string> Messages
+        {
+            get
+            {
+                lock (_messages)
+                {
+                    return [.. _messages];
+                }
+            }
+        }
+
+        public ILogger CreateLogger(string categoryName) => this;
+
+        public IDisposable? BeginScope<TState>(TState state)
+            where TState : notnull => null;
+
+        public bool IsEnabled(LogLevel logLevel) => logLevel == LogLevel.Warning;
+
+        public void Log<TState>(LogLevel logLevel, EventId eventId, TState state, Exception? exception, Func<TState, Exception?, string> formatter)
+        {
+            if (logLevel == LogLevel.Warning)
+            {
+                lock (_messages)
+                {
+                    _messages.Add(formatter(state, exception));
+                }
+            }
+        }
+
+        public void Dispose()
+        {
+        }
     }
 
     [Fact]

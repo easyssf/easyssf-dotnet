@@ -102,6 +102,12 @@ prereleases follow the Java development line (`0.7.0-alpha.N` alongside `0.7.0-S
 
 ### Added
 
+- `AddSsfTokenRevocation()` warns at the start of the application about a JwtBearer scheme it was
+  not called for: it is for one scheme, and a second one without the check accepts the access
+  tokens of a revoked session or user until they expire. It goes by whether
+  `UseSsfTokenRevocation()` was called for the options of the scheme, so it does not see a check
+  an application made another way, nor events that were replaced after the call. Nothing is
+  warned about when `Revocation:Enabled` is `false`.
 - `DbSsfSchema.ComparesIdentifiersExactlyAsync` and `RequireExactIdentifiersAsync` check a store's
   table, `ExactIdentifierStatements` supplies the MySQL and MariaDB statements for a table prefix.
   `DbSsfKeys` in `EasySsf.Core` makes the key of a row from what it is looked up by, as a SHA-256 in hex that

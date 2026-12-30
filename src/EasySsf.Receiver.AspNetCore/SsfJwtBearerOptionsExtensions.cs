@@ -37,6 +37,7 @@ public static class SsfJwtBearerOptionsExtensions
                 + " the services: a hook in options.Events would never be asked, and revoked tokens would be accepted. Use"
                 + " services.AddSsfTokenRevocation(), which puts the check around that class");
         }
+        Checking.AddOrUpdate(options, options);
         options.Events ??= new JwtBearerEvents();
         Func<TokenValidatedContext, Task> previous = options.Events.OnTokenValidated;
         options.Events.OnTokenValidated = async context =>
@@ -45,6 +46,21 @@ public static class SsfJwtBearerOptionsExtensions
             await RejectRevokedAsync(context).ConfigureAwait(false);
         };
         return options;
+    }
+
+    /// <summary>
+    /// The options the check was put on, for what tells an application of a scheme without it.
+    /// </summary>
+    private static readonly System.Runtime.CompilerServices.ConditionalWeakTable<JwtBearerOptions, object> Checking = [];
+
+    /// <summary>
+    /// Whether <see cref="UseSsfTokenRevocation"/> was called for the options. Not whether the
+    /// check is still there: an application that replaces the events of the options afterwards
+    /// takes it away unseen.
+    /// </summary>
+    internal static bool ChecksRevocation(JwtBearerOptions options)
+    {
+        return Checking.TryGetValue(options, out _);
     }
 
     /// <summary>

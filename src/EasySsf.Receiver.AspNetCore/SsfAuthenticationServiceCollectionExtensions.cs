@@ -4,6 +4,7 @@ using Microsoft.AspNetCore.Authentication.Cookies;
 using Microsoft.AspNetCore.Authentication.JwtBearer;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.DependencyInjection.Extensions;
+using Microsoft.Extensions.Hosting;
 using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Options;
 
@@ -19,7 +20,8 @@ public static class SsfAuthenticationServiceCollectionExtensions
     /// <see cref="SsfJwtBearerOptionsExtensions.UseSsfTokenRevocation"/>. Applied after the scheme's
     /// own configuration, so handlers the application set stay in place, also when the events of
     /// the scheme are a class of the application (<c>EventsType</c>) and when a handler said the
-    /// token is good (<c>context.Success()</c>).
+    /// token is good (<c>context.Success()</c>). It is for this one scheme: the application warns at
+    /// its start about another JwtBearer scheme that was not given the check.
     /// </summary>
     /// <param name="services">the services of the application, with <c>AddSsfReceiver()</c></param>
     /// <param name="scheme">the scheme, <see cref="JwtBearerDefaults.AuthenticationScheme"/> if <see langword="null"/></param>
@@ -29,6 +31,8 @@ public static class SsfAuthenticationServiceCollectionExtensions
         // events that are a class of the application are taken from the services by the handler:
         // the check goes around that class, where a hook in options.Events would never be asked
         services.TryAddScoped<SsfTokenRevocationJwtBearerEvents>();
+        // tells an application of a JwtBearer scheme this was not called for
+        services.TryAddEnumerable(ServiceDescriptor.Singleton<IHostedService, SsfTokenRevocationSchemes>());
         services.PostConfigure<JwtBearerOptions>(scheme ?? JwtBearerDefaults.AuthenticationScheme, options =>
         {
             SsfTokenRevocationJwtBearerEvents.Wrap(options);
