@@ -259,6 +259,25 @@ public sealed class DbSsfOutboxStore : ISsfOutboxStore
     }
 
     /// <inheritdoc/>
+    public async ValueTask<SsfOutboxEntry?> FindAsync(string streamId, string jti, CancellationToken cancellationToken = default)
+    {
+        ArgumentNullException.ThrowIfNull(streamId);
+        ArgumentNullException.ThrowIfNull(jti);
+        SsfTransmitterDbStatements statements = await StatementsAsync(cancellationToken).ConfigureAwait(false);
+        // compared here as well: the key is a hash, and the row says what it is of
+        return (await _db.QueryAsync(statements.OutboxSelectOne, reader => Read(reader, 0), [DedupKey(streamId, jti)], cancellationToken).ConfigureAwait(false))
+            .FirstOrDefault(entry => entry.StreamId == streamId && entry.Jti == jti);
+    }
+
+    /// <inheritdoc/>
+    public async ValueTask<IReadOnlyList<SsfOutboxEntry>> FindByStatusAsync(SsfOutboxStatus status, int limit, CancellationToken cancellationToken = default)
+    {
+        SsfTransmitterDbStatements statements = await StatementsAsync(cancellationToken).ConfigureAwait(false);
+        return await _db.QueryAsync(statements.OutboxSelectByStatus, (limit == int.MaxValue) ? 0 : limit, reader => Read(reader, 0),
+            [_issuerKey, Status(status)], cancellationToken).ConfigureAwait(false);
+    }
+
+    /// <inheritdoc/>
     public async ValueTask<IReadOnlyDictionary<(bool Pushed, SsfOutboxStatus Status), long>> CountAsync(CancellationToken cancellationToken = default)
     {
         SsfTransmitterDbStatements statements = await StatementsAsync(cancellationToken).ConfigureAwait(false);

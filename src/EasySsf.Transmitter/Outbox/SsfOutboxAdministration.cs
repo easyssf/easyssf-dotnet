@@ -1,0 +1,118 @@
+namespace EasySsf.Transmitter.Outbox;
+
+/// <summary>
+/// The outbox of a transmitter as whoever operates it sees it: how much waits, which SETs were
+/// given up and why, and what to do about them.
+/// <para>
+/// An entry is a signed SET, which may hold personal data: <see cref="SsfOutboxEntry.ToString"/>
+/// leaves the SET out, and so should whatever shows entries to people. Who may look and who may
+/// change is for what calls this to decide: in an ASP.NET Core application the authorization of
+/// the endpoints that are mapped for it.
+/// </para>
+/// </summary>
+public sealed class SsfOutboxAdministration
+{
+    private readonly ISsfOutboxStore _outbox;
+
+    private readonly Action _requeued;
+
+    private readonly TimeProvider _timeProvider;
+
+    /// <param name="outbox">the outbox of the transmitter</param>
+    /// <param name="requeued">
+    /// is run when an entry was queued anew, to have it delivered at once and not when the outbox
+    /// is next looked through; nothing if <see langword="null"/>
+    /// </param>
+    /// <param name="timeProvider">the clock, the system clock if <see langword="null"/></param>
+    public SsfOutboxAdministration(ISsfOutboxStore outbox, Action? requeued = null, TimeProvider? timeProvider = null)
+    {
+        ArgumentNullException.ThrowIfNull(outbox);
+        _outbox = outbox;
+        _requeued = requeued ?? (() => { });
+        _timeProvider = timeProvider ?? TimeProvider.System;
+    }
+
+    /// <summary>
+    /// How many entries the transmitter has of each kind of delivery in each status; a status
+    /// without entries is missing.
+    /// </summary>
+    public ValueTask<IReadOnlyDictionary<(bool Pushed, SsfOutboxStatus Status), long>> CountsAsync(CancellationToken cancellationToken = default)
+    {
+        return _outbox.CountAsync(cancellationToken);
+    }
+
+    /// <summary>
+    /// The SETs that were given up, oldest first, each with the error of its last attempt.
+    /// </summary>
+    /// <param name="limit">how many entries to return at most</param>
+    /// <param name="cancellationToken">cancels the call</param>
+    public ValueTask<IReadOnlyList<SsfOutboxEntry>> DeadLettersAsync(int limit, CancellationToken cancellationToken = default)
+    {
+        return EntriesAsync(SsfOutboxStatus.Dead, limit, cancellationToken);
+    }
+
+    /// <summary>
+    /// The entries of the transmitter in a status, oldest first.
+    /// </summary>
+    /// <param name="status">the status of the entries</param>
+    /// <param name="limit">how many entries to return at most</param>
+    /// <param name="cancellationToken">cancels the call</param>
+    public ValueTask<IReadOnlyList<SsfOutboxEntry>> EntriesAsync(SsfOutboxStatus status, int limit, CancellationToken cancellationToken = default)
+    {
+        ArgumentOutOfRangeException.ThrowIfLessThan(limit, 1);
+        return _outbox.FindByStatusAsync(status, limit, cancellationToken);
+    }
+
+    /// <summary>
+    /// The entry of a stream with a <c>jti</c>, <see langword="null"/> if the transmitter has none.
+    /// </summary>
+    public ValueTask<SsfOutboxEntry?> EntryAsync(string streamId, string jti, CancellationToken cancellationToken = default)
+    {
+        ArgumentNullException.ThrowIfNull(streamId);
+        ArgumentNullException.ThrowIfNull(jti);
+        return _outbox.FindAsync(streamId, jti, cancellationToken);
+    }
+
+    /// <summary>
+    /// Queues an entry anew that was given up or delivered: it is tried as if it had just been
+    /// queued, with all its attempts. What is pushed is pushed at once; what is polled is there
+    /// for the next poll request. An entry that still waits is left as it is, and so is the SET:
+    /// it is the one that was signed, with the <c>jti</c> a receiver may know already.
+    /// </summary>
+    /// <returns>whether the entry was queued anew</returns>
+    public async ValueTask<bool> RetryAsync(string streamId, string jti, CancellationToken cancellationToken = default)
+    {
+        ArgumentNullException.ThrowIfNull(streamId);
+        ArgumentNullException.ThrowIfNull(jti);
+        if (await _outbox.FindAsync(streamId, jti, cancellationToken).ConfigureAwait(false) is not { Status: SsfOutboxStatus.Dead or SsfOutboxStatus.Delivered } entry)
+        {
+            return false;
+        }
+        await _outbox.UpdateAsync(entry with
+        {
+            Status = SsfOutboxStatus.Pending,
+            Attempts = 0,
+            NextAttemptAt = _timeProvider.GetUtcNow(),
+            LastError = null,
+            SettledAt = null,
+        }, cancellationToken).ConfigureAwait(false);
+        _requeued();
+        return true;
+    }
+
+    /// <summary>
+    /// Removes an entry for good.
+    /// </summary>
+    /// <returns>whether there was such an entry</returns>
+    public async ValueTask<bool> DeleteAsync(string streamId, string jti, CancellationToken cancellationToken = default)
+    {
+        ArgumentNullException.ThrowIfNull(streamId);
+        ArgumentNullException.ThrowIfNull(jti);
+        if (await _outbox.FindAsync(streamId, jti, cancellationToken).ConfigureAwait(false) is null)
+        {
+            return false;
+        }
+        await _outbox.RemoveAsync(streamId, jti, cancellationToken).ConfigureAwait(false);
+        return true;
+    }
+}

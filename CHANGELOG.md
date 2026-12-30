@@ -227,7 +227,9 @@ prereleases follow the Java development line (`0.7.0-alpha.N` alongside `0.7.0-S
   transmitter records what it does on the meter `EasySsf.Transmitter`, under the names of the
   Java library (`easyssf.transmitter.events`, `.push`, `.dead.letters`, `.poll.*`,
   `.outbox.entries` and others), and `AddHealthChecks().AddSsfTransmitter()` says whether its
-  outbox can be read. The
+  outbox can be read. `transmitter.OutboxAdministration` shows whoever operates the transmitter
+  what waits and what was given up, and has a SET tried again or removed;
+  `MapSsfTransmitterOutbox()` maps that over HTTP, and requires authorization. The
   `Authorization` header a receiver wants on its pushes is kept by an `ISsfSecretStore`, as in the
   Java library: with the stream in clear text by default, and encrypted with ASP.NET Core Data
   Protection with `AddSsfTransmitterSecretProtection()`.

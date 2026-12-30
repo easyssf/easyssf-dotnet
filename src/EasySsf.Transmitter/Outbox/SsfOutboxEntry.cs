@@ -1,3 +1,5 @@
+using EasySsf.Core.Event;
+
 namespace EasySsf.Transmitter.Outbox;
 
 /// <summary>
@@ -52,7 +54,18 @@ public enum SsfOutboxStatus
 /// </param>
 public sealed record SsfOutboxEntry(string StreamId, string Jti, string Set, string EventType, bool AboutStream, long Generation,
         SsfOutboxStatus Status, int Attempts, DateTimeOffset NextAttemptAt, string? LastError, DateTimeOffset CreatedAt, DateTimeOffset? SettledAt,
-        bool Pushed = false);
+        bool Pushed = false)
+{
+    /// <summary>
+    /// The entry without its SET, which is signed and may hold personal data: what a log or
+    /// whoever shows entries to people gets.
+    /// </summary>
+    public override string ToString()
+    {
+        return "SsfOutboxEntry[stream " + StreamId + ", jti " + Jti + ", " + SsfEventTypes.AliasOf(EventType) + ", " + (Pushed ? "push" : "poll") + ", " + Status
+            + ", " + Attempts.ToString(System.Globalization.CultureInfo.InvariantCulture) + " attempt(s)" + ((LastError is null) ? "" : ", " + LastError) + "]";
+    }
+}
 
 /// <summary>
 /// The SETs that wait for delivery and what became of them. In memory by default; a database
@@ -127,6 +140,27 @@ public interface ISsfOutboxStore
     /// All entries, for whoever operates the transmitter, and for tests.
     /// </summary>
     ValueTask<IReadOnlyList<SsfOutboxEntry>> ListAsync(CancellationToken cancellationToken = default);
+
+    /// <summary>
+    /// The entry of a stream with a <c>jti</c>, <see langword="null"/> if there is none. By
+    /// default looked for in <see cref="ListAsync"/>; a store on a database asks it.
+    /// </summary>
+    async ValueTask<SsfOutboxEntry?> FindAsync(string streamId, string jti, CancellationToken cancellationToken = default)
+    {
+        return (await ListAsync(cancellationToken).ConfigureAwait(false)).FirstOrDefault(entry => entry.StreamId == streamId && entry.Jti == jti);
+    }
+
+    /// <summary>
+    /// The entries in a status, oldest first, for whoever operates the transmitter. By default
+    /// taken from <see cref="ListAsync"/>; a store on a database asks it.
+    /// </summary>
+    /// <param name="status">the status of the entries</param>
+    /// <param name="limit">how many entries to return at most</param>
+    /// <param name="cancellationToken">cancels the call</param>
+    async ValueTask<IReadOnlyList<SsfOutboxEntry>> FindByStatusAsync(SsfOutboxStatus status, int limit, CancellationToken cancellationToken = default)
+    {
+        return (await ListAsync(cancellationToken).ConfigureAwait(false)).Where(entry => entry.Status == status).Take(limit).ToArray();
+    }
 
     /// <summary>
     /// How many entries there are of each kind of delivery in each status, for the metrics. By

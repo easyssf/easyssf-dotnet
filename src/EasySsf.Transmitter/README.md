@@ -336,6 +336,34 @@ The check names the issuer and the kind of the failure; what a database said goe
 many SETs wait or were given up is not health, as an instance that is restarted for it delivers
 them no better: that is what `outbox.entries` and `dead.letters` are for.
 
+## Operating the outbox
+
+`transmitter.OutboxAdministration` is the outbox as whoever operates the transmitter sees it: how
+many SETs are pushed and fetched in which status (`CountsAsync`), the SETs that were given up,
+oldest first, each with the error of its last attempt (`DeadLettersAsync`), one entry
+(`EntryAsync`), and what to do about one: `RetryAsync` queues an entry anew that was given up or
+delivered, with all its attempts, and `DeleteAsync` removes it for good. A SET that is tried again
+is the SET that was signed, with the `jti` a receiver may know already. An entry is a signed SET
+and may hold personal data: `SsfOutboxEntry.ToString()` leaves the SET out.
+
+In an ASP.NET Core application the same is there over HTTP, where the application maps it:
+
+```csharp
+app.MapSsfTransmitterOutbox().RequireAuthorization("SsfOperator");   // at /ssf-outbox
+```
+
+| | |
+|---|---|
+| `GET /ssf-outbox` | the counts by delivery and status, and up to 100 SETs that were given up |
+| `GET /ssf-outbox/{streamId}/{jti}` | one entry |
+| `POST /ssf-outbox/{streamId}/{jti}/retry` | queues it anew; 409 if it still waits |
+| `DELETE /ssf-outbox/{streamId}/{jti}` | removes it |
+
+These endpoints **require authorization**, the default policy of the application unless it names
+another: who reaches them reads what was sent to whom and sends SETs again. An application without
+authorization answers them with an error, not to everybody; the token of a receiver is no
+credential for them. An entry is shown without its SET.
+
 ## On a database
 
 [`EasySsf.Transmitter.Data`](../EasySsf.Transmitter.Data), not published either, has the stores on
@@ -462,8 +490,9 @@ Compared with the transmitter of easyssf for Java, this version leaves out:
 - of a registration: the profile of a receiver, and with it the legacy SSE profile, its inactivity
   timeout, a verification event after a stream was created or whatever the status of a stream is,
   and the propagation of a trace;
-- what whoever operates a transmitter does with it: an administration of the streams and of the
-  outbox (look at what was given up, try it again, remove it), and who may do that;
+- an administration of the streams for whoever operates a transmitter (pause, disable, delete or
+  verify a stream of any receiver), and an authorizer of its own: who may operate the outbox is
+  the authorization of ASP.NET Core here;
 - the machinery of the outbox: a drainer for each kind of entry with settings of its own, delivery
   in the order of each stream by one node at a time, handlers for entries of the application, a
   listener;

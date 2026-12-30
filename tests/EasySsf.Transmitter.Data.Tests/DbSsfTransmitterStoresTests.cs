@@ -234,6 +234,38 @@ public sealed class DbSsfTransmitterStoresTests
         Assert.Empty(await new DbSsfOutboxStore(database.Db, "https://tx.example/tenants/other").CountAsync());
     }
 
+    [Theory]
+    [MemberData(nameof(Databases))]
+    public async Task EntriesAreFoundByTheirKeyAndByTheirStatus(string kind)
+    {
+        await using TestDatabase database = await OpenAsync(kind);
+        foreach (ISsfOutboxStore outbox in new ISsfOutboxStore[] { new InMemorySsfOutboxStore(), new DbSsfOutboxStore(database.Db, Issuer) })
+        {
+            Assert.Null(await outbox.FindAsync("stream-1", "a"));
+            Assert.Empty(await outbox.FindByStatusAsync(SsfOutboxStatus.Dead, 10));
+            await outbox.AddAsync(Entry("stream-1", "a", at: T0));
+            await outbox.AddAsync(Entry("stream-1", "b", at: T0.AddSeconds(1)));
+            await outbox.AddAsync(Entry("stream-2", "a", at: T0.AddSeconds(2)));
+            foreach (string jti in new[] { "a", "b" })
+            {
+                await outbox.UpdateAsync(Entry("stream-1", jti) with { Status = SsfOutboxStatus.Dead, LastError = "given up", SettledAt = T0.AddSeconds(5) });
+            }
+            SsfOutboxEntry found = (await outbox.FindAsync("stream-1", "a"))!;
+            Assert.Equal(SsfOutboxStatus.Dead, found.Status);
+            Assert.Equal("given up", found.LastError);
+            Assert.Equal(SsfOutboxStatus.Pending, (await outbox.FindAsync("stream-2", "a"))!.Status);
+            // the key is the stream and the jti, compared exactly
+            Assert.Null(await outbox.FindAsync("stream-1", "A"));
+            Assert.Null(await outbox.FindAsync("stream-3", "a"));
+            // the oldest first, and no more than asked for
+            Assert.Equal(["a", "b"], (await outbox.FindByStatusAsync(SsfOutboxStatus.Dead, 10)).Select(entry => entry.Jti));
+            Assert.Equal(["a"], (await outbox.FindByStatusAsync(SsfOutboxStatus.Dead, 1)).Select(entry => entry.Jti));
+            Assert.Equal("stream-2", Assert.Single(await outbox.FindByStatusAsync(SsfOutboxStatus.Pending, 10)).StreamId);
+        }
+        Assert.Null(await new DbSsfOutboxStore(database.Db, "https://tx.example/tenants/other").FindAsync("stream-1", "a"));
+        Assert.Empty(await new DbSsfOutboxStore(database.Db, "https://tx.example/tenants/other").FindByStatusAsync(SsfOutboxStatus.Dead, 10));
+    }
+
     // ---- the streams
 
     [Theory]

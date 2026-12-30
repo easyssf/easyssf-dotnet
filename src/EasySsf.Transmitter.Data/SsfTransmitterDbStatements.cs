@@ -248,6 +248,18 @@ public class SsfTransmitterDbStatements
     public virtual string OutboxSelectAll => "SELECT " + OutboxColumns + " FROM " + OutboxTable + " WHERE ISSUER_KEY = ? ORDER BY CREATED_AT, ID";
 
     /// <summary>
+    /// One entry: <see cref="OutboxColumns"/>.
+    /// <para>Parameters: DEDUP_KEY.</para>
+    /// </summary>
+    public virtual string OutboxSelectOne => "SELECT " + OutboxColumns + " FROM " + OutboxTable + " WHERE DEDUP_KEY = ?";
+
+    /// <summary>
+    /// The entries of a transmitter in a status, the oldest first: <see cref="OutboxColumns"/>.
+    /// <para>Parameters: ISSUER_KEY, STATUS.</para>
+    /// </summary>
+    public virtual string OutboxSelectByStatus => "SELECT " + OutboxColumns + " FROM " + OutboxTable + " WHERE ISSUER_KEY = ? AND STATUS = ? ORDER BY CREATED_AT, ID";
+
+    /// <summary>
     /// How many entries a transmitter has of each kind in each status: <c>KIND</c>, <c>STATUS</c>
     /// and the number.
     /// <para>Parameters: ISSUER_KEY.</para>

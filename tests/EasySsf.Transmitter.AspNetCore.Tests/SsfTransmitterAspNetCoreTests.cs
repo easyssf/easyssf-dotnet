@@ -20,6 +20,7 @@ using EasySsf.Transmitter.Outbox;
 using EasySsf.Transmitter.Registration;
 using EasySsf.Transmitter.Stream;
 
+using Microsoft.AspNetCore.Authentication;
 using Microsoft.AspNetCore.Builder;
 using Microsoft.AspNetCore.DataProtection;
 using Microsoft.AspNetCore.Hosting;
@@ -27,6 +28,7 @@ using Microsoft.AspNetCore.Http;
 using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Diagnostics.HealthChecks;
+using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Options;
 
 namespace EasySsf.Transmitter.AspNetCore.Tests;
@@ -45,6 +47,8 @@ public sealed class SsfTransmitterAspNetCoreTests : IAsyncDisposable
     private readonly List<string> _pushed = [];
 
     private Action<IServiceCollection>? _services;
+
+    private Action<WebApplication>? _application;
 
     public async ValueTask DisposeAsync()
     {
@@ -92,6 +96,7 @@ public sealed class SsfTransmitterAspNetCoreTests : IAsyncDisposable
         builder.Services.AddSsfTransmitter(builder.Configuration.GetSection(SsfTransmitterOptions.ConfigurationSection));
         WebApplication app = builder.Build();
         app.MapSsfTransmitter();
+        _application?.Invoke(app);
         app.MapPost("/receiver/push", async (HttpRequest request) =>
         {
             using StreamReader reader = new(request.Body);
@@ -264,6 +269,122 @@ public sealed class SsfTransmitterAspNetCoreTests : IAsyncDisposable
         public ValueTask PurgeAsync(DateTimeOffset deliveredBefore, DateTimeOffset deadBefore, CancellationToken cancellationToken = default) => throw Failure;
 
         public ValueTask<IReadOnlyList<SsfOutboxEntry>> ListAsync(CancellationToken cancellationToken = default) => throw Failure;
+    }
+
+    // ---- the outbox for whoever operates the application
+
+    private void WithOperators()
+    {
+        _services = services =>
+        {
+            services.AddAuthentication("operator").AddScheme<AuthenticationSchemeOptions, OperatorHandler>("operator", null);
+            services.AddAuthorization(options => options.AddPolicy("SsfOperator", policy => policy.RequireClaim("role", "ssf-operator")));
+        };
+        _application = app =>
+        {
+            app.UseAuthentication();
+            app.UseAuthorization();
+            app.MapSsfTransmitterOutbox();
+            app.MapSsfTransmitterOutbox("/operators/outbox").RequireAuthorization("SsfOperator");
+        };
+    }
+
+    private async Task<(HttpStatusCode Status, JsonElement? Body)> OutboxAsync(HttpMethod method, string url, string? @operator)
+    {
+        using HttpRequestMessage request = new(method, url);
+        if (@operator is not null)
+        {
+            request.Headers.Add("X-Operator", @operator);
+        }
+        using HttpResponseMessage response = await _http.SendAsync(request);
+        string text = await response.Content.ReadAsStringAsync();
+        return (response.StatusCode, (text.Length > 0) ? JsonDocument.Parse(text).RootElement.Clone() : null);
+    }
+
+    [Fact]
+    public async Task OutboxIsNotShownToWhoeverComesAlong()
+    {
+        WithOperators();
+        (_, string issuer) = await StartAsync();
+        string origin = new Uri(issuer).GetLeftPart(UriPartial.Authority);
+        foreach (HttpMethod method in new[] { HttpMethod.Get, HttpMethod.Delete })
+        {
+            Assert.Equal(HttpStatusCode.Unauthorized, (await OutboxAsync(method, origin + "/ssf-outbox" + ((method == HttpMethod.Get) ? "" : "/s/j"), null)).Status);
+        }
+        Assert.Equal(HttpStatusCode.Unauthorized, (await OutboxAsync(HttpMethod.Post, origin + "/ssf-outbox/s/j/retry", null)).Status);
+        // a receiver is no operator, with whatever token
+        using HttpRequestMessage asReceiver = new(HttpMethod.Get, origin + "/ssf-outbox");
+        asReceiver.Headers.Authorization = new AuthenticationHeaderValue("Bearer", "manage-token");
+        using HttpResponseMessage refused = await _http.SendAsync(asReceiver);
+        Assert.Equal(HttpStatusCode.Unauthorized, refused.StatusCode);
+        // and who is somebody is not an operator where a policy of the application says who is
+        Assert.Equal(HttpStatusCode.Forbidden, (await OutboxAsync(HttpMethod.Get, origin + "/operators/outbox", "somebody")).Status);
+        Assert.Equal(HttpStatusCode.OK, (await OutboxAsync(HttpMethod.Get, origin + "/operators/outbox", "ssf-operator")).Status);
+    }
+
+    [Fact]
+    public async Task OperatorSeesWhatWasGivenUpWithoutTheSetsAndHasItTriedAgainOrRemoved()
+    {
+        WithOperators();
+        (WebApplication app, string issuer) = await StartAsync(("EasySsf:Transmitter:Outbox:Interval", "01:00:00"));
+        string outbox = new Uri(issuer).GetLeftPart(UriPartial.Authority) + "/ssf-outbox";
+        SsfTransmitter transmitter = app.Services.GetRequiredService<SsfTransmitter>();
+        (_, JsonElement? created, _) = await CallAsync(HttpMethod.Post, issuer + "/streams", "manage-token", "{\"delivery\":{\"method\":\"urn:ietf:rfc:8936\"}}");
+        string streamId = created!.Value.GetProperty("stream_id").GetString()!;
+        await transmitter.PublishAsync(SsfCaepEvent.Of("CaepSessionRevoked", null)!, Alice);
+        await transmitter.PublishAsync(SsfCaepEvent.Of("CaepSessionRevoked", null)!, Alice);
+        JsonElement sets = (await CallAsync(HttpMethod.Post, issuer + "/poll/" + streamId, "manage-token", "{}")).Body!.Value.GetProperty("sets");
+        string jti = sets.EnumerateObject().First().Name;
+        string set = sets.EnumerateObject().First().Value.GetString()!;
+        // the receiver reports an error for one: given up
+        await CallAsync(HttpMethod.Post, issuer + "/poll/" + streamId, "manage-token", "{\"setErrs\":{\"" + jti + "\":{\"err\":\"invalid_key\"}}}");
+
+        (HttpStatusCode status, JsonElement? overview) = await OutboxAsync(HttpMethod.Get, outbox, "somebody");
+        Assert.Equal(HttpStatusCode.OK, status);
+        Assert.Equal(issuer, overview!.Value.GetProperty("issuer").GetString());
+        Assert.Equal(1, overview.Value.GetProperty("counts").GetProperty("poll").GetProperty("pending").GetInt64());
+        Assert.Equal(1, overview.Value.GetProperty("counts").GetProperty("poll").GetProperty("dead_letter").GetInt64());
+        JsonElement deadLetter = Assert.Single(overview.Value.GetProperty("dead_letters").EnumerateArray());
+        Assert.Equal(jti, deadLetter.GetProperty("jti").GetString());
+        Assert.Equal("CaepSessionRevoked", deadLetter.GetProperty("event").GetString());
+        Assert.Equal("The receiver reported invalid_key", deadLetter.GetProperty("last_error").GetString());
+        // neither the SET nor its claims
+        Assert.DoesNotContain(set.Split('.')[1], overview.Value.GetRawText());
+        Assert.DoesNotContain("alice", overview.Value.GetRawText());
+
+        string entry = outbox + "/" + streamId + "/" + jti;
+        Assert.Equal("dead_letter", (await OutboxAsync(HttpMethod.Get, entry, "somebody")).Body!.Value.GetProperty("status").GetString());
+        Assert.Equal(HttpStatusCode.NotFound, (await OutboxAsync(HttpMethod.Get, outbox + "/" + streamId + "/unknown", "somebody")).Status);
+        Assert.Equal(HttpStatusCode.NotFound, (await OutboxAsync(HttpMethod.Post, outbox + "/" + streamId + "/unknown/retry", "somebody")).Status);
+
+        (status, JsonElement? retried) = await OutboxAsync(HttpMethod.Post, entry + "/retry", "somebody");
+        Assert.Equal(HttpStatusCode.OK, status);
+        Assert.Equal("pending", retried!.Value.GetProperty("status").GetString());
+        // it waits already
+        Assert.Equal(HttpStatusCode.Conflict, (await OutboxAsync(HttpMethod.Post, entry + "/retry", "somebody")).Status);
+        Assert.Equal(2, (await CallAsync(HttpMethod.Post, issuer + "/poll/" + streamId, "manage-token", "{}")).Body!.Value.GetProperty("sets").EnumerateObject().Count());
+
+        Assert.Equal(HttpStatusCode.NoContent, (await OutboxAsync(HttpMethod.Delete, entry, "somebody")).Status);
+        Assert.Equal(HttpStatusCode.NotFound, (await OutboxAsync(HttpMethod.Delete, entry, "somebody")).Status);
+        Assert.Single((await CallAsync(HttpMethod.Post, issuer + "/poll/" + streamId, "manage-token", "{}")).Body!.Value.GetProperty("sets").EnumerateObject());
+    }
+
+    /// <summary>
+    /// Knows an operator by a header, for the tests: whoever names itself is somebody, and its
+    /// name is its role.
+    /// </summary>
+    private sealed class OperatorHandler(IOptionsMonitor<AuthenticationSchemeOptions> options, ILoggerFactory logger, System.Text.Encodings.Web.UrlEncoder encoder)
+        : AuthenticationHandler<AuthenticationSchemeOptions>(options, logger, encoder)
+    {
+        protected override Task<AuthenticateResult> HandleAuthenticateAsync()
+        {
+            if (!Request.Headers.TryGetValue("X-Operator", out Microsoft.Extensions.Primitives.StringValues name))
+            {
+                return Task.FromResult(AuthenticateResult.NoResult());
+            }
+            System.Security.Claims.ClaimsIdentity identity = new([new System.Security.Claims.Claim("role", name.ToString())], Scheme.Name);
+            return Task.FromResult(AuthenticateResult.Success(new AuthenticationTicket(new System.Security.Claims.ClaimsPrincipal(identity), Scheme.Name)));
+        }
     }
 
     // ---- what the configuration says of a receiver

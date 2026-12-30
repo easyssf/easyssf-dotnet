@@ -33,9 +33,9 @@ order:
 | `src/EasySsf.Receiver.Hosting` | Options bound from `EasySsf:Receiver`, `AddSsfReceiver()`, `SsfTransmitterFactory`, options validation, the hosted service and the health check | Receiver, `Microsoft.Extensions.Hosting.Abstractions`, `.Http`, `.Options.ConfigurationExtensions`, `.Diagnostics.HealthChecks` |
 | `src/EasySsf.Receiver.AspNetCore` | `MapSsfPush()`, the push endpoints, shared and per transmitter; `AddSsfTokenRevocation()` and `AddSsfSessionRevocation()`, the JwtBearer and cookie hooks | Hosting, `Microsoft.AspNetCore.App`, `Microsoft.AspNetCore.Authentication.JwtBearer` |
 | `src/EasySsf.Receiver.Data` | The database stores (processed SETs, revocations, poll acknowledgements) in plain SQL over `ISsfDbOperations`, `DbSsfSchema` with the SQL and the numbered migrations, `AddDatabaseStores()`, the cleanup hosted service | Hosting, `System.Data.Common` |
-| `src/EasySsf.Transmitter` | EXPERIMENTAL, a proof of concept as in the Java repository, `IsPackable=false`: a minimal transmitter in memory (metadata, stream management, fixed token and RFC 9068 access tokens, signing, outbox with push and poll, stream generations), its own `README.md` says what it does and does not; neither the receiver nor the core may depend on it | Core, `Microsoft.Extensions.Logging.Abstractions` |
-| `src/EasySsf.Transmitter.AspNetCore` | EXPERIMENTAL, `IsPackable=false`: options bound from `EasySsf:Transmitter`, `AddSsfTransmitter()`, `MapSsfTransmitter()`, the hosted service that delivers | Transmitter, `Microsoft.AspNetCore.App` |
-| `src/EasySsf.Transmitter.Data` | EXPERIMENTAL, `IsPackable=false`: the stores of the transmitter in plain SQL (`DbSsfStreamStore`, `DbSsfOutboxStore`), `DbSsfTransmitterSchema` with the scripts of the Java `easyssf-transmitter-jdbc` and their migrations | Transmitter (Core has `ISsfDbOperations` and the migrator) |
+| `src/EasySsf.Transmitter` | EXPERIMENTAL, a proof of concept as in the Java repository, `IsPackable=false`: a minimal transmitter in memory (metadata, stream management, fixed token and RFC 9068 access tokens, signing, outbox with push and poll, stream generations, subject registrations asked from the subject, receiver registrations, secret store, metrics, outbox administration), its own `README.md` says what it does and does not; neither the receiver nor the core may depend on it | Core, `Microsoft.Extensions.Logging.Abstractions` |
+| `src/EasySsf.Transmitter.AspNetCore` | EXPERIMENTAL, `IsPackable=false`: options bound from `EasySsf:Transmitter`, `AddSsfTransmitter()`, `MapSsfTransmitter()`, the hosted service that delivers, the health check, `MapSsfTransmitterOutbox()` for operators, the secret store on Data Protection | Transmitter, `Microsoft.AspNetCore.App` |
+| `src/EasySsf.Transmitter.Data` | EXPERIMENTAL, `IsPackable=false`: the stores of the transmitter in plain SQL (`DbSsfStreamStore`, `DbSsfStreamSubjectStore`, `DbSsfReceiverRegistrationStore`, `DbSsfOutboxStore`, `DbSsfTransmitterLock`), every statement a member of `SsfTransmitterDbStatements` with what differs between databases in `SsfDbDialect`, `DbSsfTransmitterSchema` with the scripts of the Java `easyssf-transmitter-jdbc` and their migrations in `schema/` | Transmitter (Core has `ISsfDbOperations` and the migrator) |
 | `src/EasySsf.Testing.Conformance` | The conformance harness: the suite in Testcontainers, its API client, the receiver plans, the scenarios a receiver plays (`ConformanceRun`), the expected outcome per module and `ConformancePlanRunner` | Receiver, Testcontainers |
 | `tests/EasySsf.Conformance.Receiver` | The receiver under test for the suite, an ASP.NET Core application (`CtsApplication`) with the `/cts/*` control endpoints and `/ssf/push`; also runs by hand against a local suite | Testing.Conformance, ASP.NET Core |
 | `examples-receiver/` | A resource server and an OIDC client against Keycloak (`keycloak/compose.yaml`, realm `ssf-demo`) and a SCIM provisioning example with the in-process `TestTransmitter`; not published, built with the solution | AspNetCore, Hosting, Testing |
@@ -151,6 +151,13 @@ dotnet format --verify-no-changes               # formatting per .editorconfig
   (`EventActions`, `SetValidation:EventMaxAge`) take aliases and families, read with
   `SsfEventTypes.ResolveName` so that the case an environment variable loses does not matter, and
   a key that is no event type fails the start.
+- **The SQL of the transmitter stores lives in one place**, `SsfTransmitterDbStatements`: a store
+  holds no statement of its own, a new statement is a virtual member there with its parameters
+  documented in order, and what differs between databases goes through `SsfDbDialect`. An insert
+  that may meet its row goes through `InsertIgnoringDuplicates`, and the store takes "no row
+  changed" and `SsfDbDuplicateKeyException` for the same: PostgreSQL gives up the transaction of
+  the caller on a statement it refuses. A store in memory and its store on a database are tested
+  as one contract, in one theory over `TestDatabase.All`.
 - **The transmitter is a proof of concept** (`src/EasySsf.Transmitter`, `IsPackable=false`).
   Nothing in `EasySsf.Core`, the receiver packages or `EasySsf.Testing` references it; its tests
   may reference the receiver. Keep its README's "Limits" true when it changes.

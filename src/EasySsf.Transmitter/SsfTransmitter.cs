@@ -231,6 +231,12 @@ public sealed class SsfTransmitter : IAsyncDisposable
     /// </summary>
     public ISsfOutboxStore Outbox => _outbox;
 
+    /// <summary>
+    /// The outbox as whoever operates the transmitter sees it: what waits, what was given up, and
+    /// what to do about it. An entry that is queued anew is delivered at once.
+    /// </summary>
+    public SsfOutboxAdministration OutboxAdministration => new(_outbox, WakeUp, Settings.TimeProvider);
+
     private DateTimeOffset Now => Settings.TimeProvider.GetUtcNow();
 
     private Uri Endpoint(string path)
