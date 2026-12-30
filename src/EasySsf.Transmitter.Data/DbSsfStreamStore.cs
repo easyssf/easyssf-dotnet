@@ -24,10 +24,6 @@ namespace EasySsf.Transmitter.Data;
 /// </summary>
 public sealed class DbSsfStreamStore : ISsfStreamStore
 {
-    private const string Added = "ADDED";
-
-    private const string Removed = "REMOVED";
-
     private readonly ISsfDbOperations _db;
 
     private readonly string _issuer;
@@ -133,68 +129,7 @@ public sealed class DbSsfStreamStore : ISsfStreamStore
     {
         ArgumentNullException.ThrowIfNull(streamId);
         SsfTransmitterDbStatements statements = await StatementsAsync(cancellationToken).ConfigureAwait(false);
-        await _db.UpdateAsync(statements.SubjectDeleteOfStream, [_issuerKey, streamId], cancellationToken).ConfigureAwait(false);
         return await _db.UpdateAsync(statements.StreamDelete, [_issuerKey, streamId], cancellationToken).ConfigureAwait(false) > 0;
-    }
-
-    /// <inheritdoc/>
-    public ValueTask AddSubjectAsync(string streamId, SsfSubject subject, CancellationToken cancellationToken = default)
-    {
-        return PutSubjectAsync(streamId, subject, Added, cancellationToken);
-    }
-
-    /// <inheritdoc/>
-    public ValueTask RemoveSubjectAsync(string streamId, SsfSubject subject, CancellationToken cancellationToken = default)
-    {
-        return PutSubjectAsync(streamId, subject, Removed, cancellationToken);
-    }
-
-    private async ValueTask PutSubjectAsync(string streamId, SsfSubject subject, string kind, CancellationToken cancellationToken)
-    {
-        ArgumentNullException.ThrowIfNull(streamId);
-        ArgumentNullException.ThrowIfNull(subject);
-        string json = Canonical(subject.Raw);
-        string key = DbSsfKeys.OfText(json);
-        SsfTransmitterDbStatements statements = await StatementsAsync(cancellationToken).ConfigureAwait(false);
-        // a subject is followed or left out, the last that was said
-        object?[] update = [kind, _issuerKey, key, streamId];
-        if (await _db.UpdateAsync(statements.SubjectUpdate, update, cancellationToken).ConfigureAwait(false) > 0)
-        {
-            return;
-        }
-        bool inserted;
-        try
-        {
-            inserted = await _db.UpdateAsync(statements.SubjectInsert, [_issuerKey, key, streamId, kind, json], cancellationToken).ConfigureAwait(false) > 0;
-        }
-        catch (SsfDbDuplicateKeyException)
-        {
-            inserted = false;
-        }
-        if (!inserted)
-        {
-            // another node stored it in between, perhaps as the other kind
-            await _db.UpdateAsync(statements.SubjectUpdate, update, cancellationToken).ConfigureAwait(false);
-        }
-    }
-
-    /// <summary>
-    /// Whether a stream is told of events about a subject. The subjects of the stream are read and
-    /// held against the subject of the event as <see cref="SsfSubjectMatching.StandsFor"/> says:
-    /// one read for a stream and an event, where the Java library asks from the subject.
-    /// </summary>
-    public async ValueTask<bool> HasSubjectAsync(string streamId, SsfSubject subject, bool allByDefault, CancellationToken cancellationToken = default)
-    {
-        ArgumentNullException.ThrowIfNull(streamId);
-        ArgumentNullException.ThrowIfNull(subject);
-        SsfTransmitterDbStatements statements = await StatementsAsync(cancellationToken).ConfigureAwait(false);
-        IReadOnlyList<(string Kind, SsfSubject Subject)> registered = await _db.QueryAsync(statements.SubjectSelectOfStream,
-            reader => (reader.GetString(0), SsfSubject.From(SsfJson.Parse(reader.GetString(1)))), [_issuerKey, streamId], cancellationToken).ConfigureAwait(false);
-        if (registered.Any(one => one.Kind == Removed && SsfSubjectMatching.StandsFor(one.Subject, subject)))
-        {
-            return false;
-        }
-        return allByDefault || registered.Any(one => one.Kind == Added && SsfSubjectMatching.StandsFor(one.Subject, subject));
     }
 
     private static SsfEventStream Read(DbDataReader reader)
@@ -236,33 +171,5 @@ public sealed class DbSsfStreamStore : ISsfStreamStore
             }
         }
         return request;
-    }
-
-    /// <summary>
-    /// A subject as text that is the same however its members were ordered when it was sent.
-    /// </summary>
-    internal static string Canonical(JsonElement value)
-    {
-        return Sorted(value)?.ToJsonString() ?? "null";
-    }
-
-    private static JsonNode? Sorted(JsonElement value)
-    {
-        switch (value.ValueKind)
-        {
-            case JsonValueKind.Object:
-                JsonObject sorted = [];
-                foreach (JsonProperty member in value.EnumerateObject().OrderBy(member => member.Name, StringComparer.Ordinal))
-                {
-                    sorted[member.Name] = Sorted(member.Value);
-                }
-                return sorted;
-            case JsonValueKind.Array:
-                return new JsonArray([.. value.EnumerateArray().Select(Sorted)]);
-            case JsonValueKind.Null or JsonValueKind.Undefined:
-                return null;
-            default:
-                return JsonValue.Create(value);
-        }
     }
 }

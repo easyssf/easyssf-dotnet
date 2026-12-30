@@ -261,20 +261,5 @@ public sealed class SsfSecretStoreTests
         {
             return _streams.DeleteAsync(streamId, cancellationToken);
         }
-
-        public ValueTask AddSubjectAsync(string streamId, SsfSubject subject, CancellationToken cancellationToken = default)
-        {
-            return _streams.AddSubjectAsync(streamId, subject, cancellationToken);
-        }
-
-        public ValueTask RemoveSubjectAsync(string streamId, SsfSubject subject, CancellationToken cancellationToken = default)
-        {
-            return _streams.RemoveSubjectAsync(streamId, subject, cancellationToken);
-        }
-
-        public ValueTask<bool> HasSubjectAsync(string streamId, SsfSubject subject, bool allByDefault, CancellationToken cancellationToken = default)
-        {
-            return _streams.HasSubjectAsync(streamId, subject, allByDefault, cancellationToken);
-        }
     }
 }

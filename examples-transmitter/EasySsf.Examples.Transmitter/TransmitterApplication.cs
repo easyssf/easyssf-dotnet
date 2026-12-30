@@ -34,6 +34,7 @@ public static class TransmitterApplication
         string connectionString = new SqliteConnectionStringBuilder { DataSource = Path.Combine(data, "transmitter.db") }.ToString();
         DataSourceSsfDbOperations db = new(() => new SqliteConnection(connectionString));
         builder.Services.AddSingleton<ISsfStreamStore>(provider => new DbSsfStreamStore(db, Issuer(provider)));
+        builder.Services.AddSingleton<ISsfStreamSubjectStore>(provider => new DbSsfStreamSubjectStore(db, Issuer(provider)));
         builder.Services.AddSingleton<ISsfOutboxStore>(provider => new DbSsfOutboxStore(db, Issuer(provider)));
         builder.Services.AddSingleton<ISsfTransmitterLock>(new DbSsfTransmitterLock(db));
 

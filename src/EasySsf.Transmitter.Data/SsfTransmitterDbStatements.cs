@@ -310,10 +310,21 @@ public class SsfTransmitterDbStatements
         ["ISSUER_KEY", "SUBJECT_KEY", "STREAM_ID"]);
 
     /// <summary>
-    /// The subjects of a stream: <c>KIND</c> and <c>SUBJECT</c>.
-    /// <para>Parameters: ISSUER_KEY, STREAM_ID.</para>
+    /// Removes the registration of a subject with a stream.
+    /// <para>Parameters: ISSUER_KEY, SUBJECT_KEY, STREAM_ID.</para>
     /// </summary>
-    public virtual string SubjectSelectOfStream => "SELECT KIND, SUBJECT FROM " + StreamSubjectTable + " WHERE ISSUER_KEY = ? AND STREAM_ID = ?";
+    public virtual string SubjectDelete => "DELETE FROM " + StreamSubjectTable + " WHERE ISSUER_KEY = ? AND SUBJECT_KEY = ? AND STREAM_ID = ?";
+
+    /// <summary>
+    /// The streams some subjects are registered with in one way: one column, <c>STREAM_ID</c>.
+    /// <para>Parameters: ISSUER_KEY, KIND, a SUBJECT_KEY for each subject.</para>
+    /// </summary>
+    /// <param name="subjects">how many subjects are asked for</param>
+    public virtual string SubjectSelectStreams(int subjects)
+    {
+        return "SELECT DISTINCT STREAM_ID FROM " + StreamSubjectTable + " WHERE ISSUER_KEY = ? AND KIND = ? AND SUBJECT_KEY IN ("
+            + string.Join(", ", Enumerable.Repeat("?", subjects)) + ")";
+    }
 
     // ---- the lock
 

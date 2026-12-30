@@ -167,6 +167,23 @@ set. A token that is bound to its holder is accepted from that holder only:
   `ISsfDpopProofStore` is in memory, so several nodes need one they share;
 - bound in another way: refused, as it cannot be checked here.
 
+## Which streams an event is for
+
+A stream gets the events of every subject, or of none, as `DefaultSubjects` says (SSF 1.0, section
+7.1), and its receiver changes that subject by subject (section 8.1.3): with `ALL` it removes the
+subjects to leave out, with `NONE` it adds the ones to follow. These registrations are kept by an
+`ISsfStreamSubjectStore` (`SsfTransmitterParts.SubjectStore`), which is asked from the subject:
+one look-up for an event, however many streams and registrations there are.
+
+A registration counts for an event if it is about the subject of the event, about one member of a
+complex subject by itself, or about a complex subject made of some of its members, so a stream
+that follows a user gets the event about a session of that user (`SsfSubjects.Matching`). What
+else stands for a subject is the application's to say, with an `ISsfSubjectMatcher`
+(`SsfTransmitterParts.SubjectMatcher`, or a service of that type): a group for its members, a
+tenant for its users. `SsfSubjectMatchers.UriOrigin` lets a trust domain stand for its workloads,
+`wimse://trust.example.com` for `wimse://trust.example.com/workload/payment`. A matcher names
+subjects and never compares, so a rule costs a look-up key and nothing for every stream.
+
 ## Subjects as a receiver knows them
 
 An application publishes an event about a subject as it knows it itself. By default every receiver
@@ -254,6 +271,7 @@ await DbSsfTransmitterSchema.MigrateAsync(db);      // creates or updates the ta
 SsfTransmitter transmitter = new(settings, signer, new SsfTransmitterParts
 {
     StreamStore = new DbSsfStreamStore(db, settings.Issuer),
+    SubjectStore = new DbSsfStreamSubjectStore(db, settings.Issuer),
     OutboxStore = new DbSsfOutboxStore(db, settings.Issuer),
     Lock = new DbSsfTransmitterLock(db),
     Pusher = new HttpSsfSetPusher(httpClient),
@@ -261,13 +279,14 @@ SsfTransmitter transmitter = new(settings, signer, new SsfTransmitterParts
 ```
 
 In an ASP.NET Core application the stores and the lock are registered as `ISsfStreamStore`,
+`ISsfStreamSubjectStore`,
 `ISsfOutboxStore`, `ISsfTransmitterLock` and `ISsfSecretStore` before `AddSsfTransmitter()`.
 
 | Store | Table | Holds |
 |---|---|---|
 | `DbSsfOutboxStore` | `EASYSSF_OUTBOX` | The SETs that wait for delivery and what became of them |
 | `DbSsfStreamStore` | `EASYSSF_STREAM` | The streams: request and configuration as JSON, status, receiver, times, generation |
-| | `EASYSSF_STREAM_SUBJECT` | A row for every subject a stream follows or leaves out |
+| `DbSsfStreamSubjectStore` | `EASYSSF_STREAM_SUBJECT` | A row for every subject a stream follows or leaves out, found by the hash of the subject |
 | `DbSsfTransmitterLock` | `EASYSSF_LOCK` | Which node changes the streams of a transmitter right now |
 
 The tables are those of `easyssf-transmitter-jdbc` of the Java library, from the same scripts, in
@@ -352,8 +371,6 @@ are compared exactly under every collation. Tested on SQLite, PostgreSQL, MySQL 
   be had, the push is tried again later and never sent without it. A stream that was created with
   one store cannot be pushed to with another: changing the store means the receivers name their
   headers again.
-- Whether a stream has a subject is decided from the subjects of that stream, read for every
-  stream and event; the Java library asks from the subject, which scales further.
 
 ## Limits
 

@@ -38,9 +38,21 @@ public sealed record SsfPublication(string? Txn = null, string? IdempotencyKey =
 public sealed class SsfTransmitterParts
 {
     /// <summary>
-    /// Keeps the streams and their subjects.
+    /// Keeps the streams.
     /// </summary>
     public ISsfStreamStore StreamStore { get; init; } = new InMemorySsfStreamStore();
+
+    /// <summary>
+    /// Keeps which stream follows or leaves out which subject, and is asked from the subject of an
+    /// event.
+    /// </summary>
+    public ISsfStreamSubjectStore SubjectStore { get; init; } = new InMemorySsfStreamSubjectStore();
+
+    /// <summary>
+    /// Says which subjects a receiver may have registered that stand for the subject of an event,
+    /// besides the subject itself and the members of a complex subject; by default none.
+    /// </summary>
+    public ISsfSubjectMatcher SubjectMatcher { get; init; } = SsfSubjectMatchers.Exact;
 
     /// <summary>
     /// Keeps the SETs that wait for delivery.
@@ -102,6 +114,10 @@ public sealed class SsfTransmitter : IAsyncDisposable
 
     private readonly ISsfStreamStore _streams;
 
+    private readonly ISsfStreamSubjectStore _subjects;
+
+    private readonly ISsfSubjectMatcher _subjectMatcher;
+
     private readonly ISsfOutboxStore _outbox;
 
     private readonly ISsfSetPusher? _pusher;
@@ -146,6 +162,8 @@ public sealed class SsfTransmitter : IAsyncDisposable
         Settings = settings;
         _signer = signer;
         _streams = parts.StreamStore;
+        _subjects = parts.SubjectStore;
+        _subjectMatcher = parts.SubjectMatcher;
         _outbox = parts.OutboxStore;
         _pusher = parts.Pusher;
         _lock = parts.Lock;
@@ -478,6 +496,8 @@ public sealed class SsfTransmitter : IAsyncDisposable
             SsfEventStream stream = await StreamOfAsync(receiver, streamId, cancellationToken).ConfigureAwait(false);
             await _outbox.DiscardAsync(stream.StreamId, true, cancellationToken).ConfigureAwait(false);
             await _streams.DeleteAsync(stream.StreamId, cancellationToken).ConfigureAwait(false);
+            // nothing follows or leaves out a subject on its behalf any more
+            await _subjects.ClearAsync(stream.StreamId, cancellationToken).ConfigureAwait(false);
             if (stream.Delivery.AuthorizationHeader is { } reference)
             {
                 await ForgetSecretAsync(new SsfSecretContext(Settings.Issuer, stream.Receiver, stream.StreamId), reference).ConfigureAwait(false);
@@ -609,13 +629,16 @@ public sealed class SsfTransmitter : IAsyncDisposable
             throw new SsfTransmitterException(404, "The subject is none of the receiver");
         }
         subject = mapped;
-        if (add)
+        // a stream that gets nothing by default follows what is added, and one that gets everything
+        // leaves out what is removed: the other of the two takes the registration away
+        if (add == Settings.DefaultsToNoSubjects)
         {
-            await _streams.AddSubjectAsync(stream.StreamId, subject, cancellationToken).ConfigureAwait(false);
+            await _subjects.RegisterAsync(stream.StreamId, subject, add ? SsfSubjectRegistration.Followed : SsfSubjectRegistration.Excluded, cancellationToken)
+                .ConfigureAwait(false);
         }
         else
         {
-            await _streams.RemoveSubjectAsync(stream.StreamId, subject, cancellationToken).ConfigureAwait(false);
+            await _subjects.UnregisterAsync(stream.StreamId, subject, cancellationToken).ConfigureAwait(false);
         }
     }
 
@@ -816,10 +839,15 @@ public sealed class SsfTransmitter : IAsyncDisposable
         // the events of one occurrence have one txn (RFC 8417, section 2.2)
         string txn = publication?.Txn ?? Guid.NewGuid().ToString("N");
         List<string> queued = [];
+        // SSF 1.0, section 7.1: a stream gets the events of the subjects it follows, or of all but
+        // the ones its receiver removed; either is found from the subject, in one look-up
+        List<SsfSubject> matching = [.. SsfSubjects.Matching(subject), .. _subjectMatcher.StandingFor(subject) ?? []];
+        IReadOnlySet<string> registered = await _subjects.FindStreamsAsync(matching,
+            Settings.DefaultsToNoSubjects ? SsfSubjectRegistration.Followed : SsfSubjectRegistration.Excluded, cancellationToken).ConfigureAwait(false);
         foreach (SsfEventStream stream in await _streams.ListAsync(null, cancellationToken).ConfigureAwait(false))
         {
             if (stream.Status == SsfStreamState.Disabled || !stream.Delivers(ssfEvent.EventType)
-                    || !await _streams.HasSubjectAsync(stream.StreamId, subject, !Settings.DefaultsToNoSubjects, cancellationToken).ConfigureAwait(false))
+                    || registered.Contains(stream.StreamId) != Settings.DefaultsToNoSubjects)
             {
                 continue;
             }

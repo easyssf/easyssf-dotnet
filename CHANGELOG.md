@@ -216,7 +216,10 @@ prereleases follow the Java development line (`0.7.0-alpha.N` alongside `0.7.0-S
   statement of these stores is a member of `SsfTransmitterDbStatements` that an installation
   overrides, and what differs between databases is an `SsfDbDialect`: on PostgreSQL a row that is
   there already is no statement the database refuses, which would give up the transaction of the
-  application, and due SETs are claimed with `SKIP LOCKED`. The
+  application, and due SETs are claimed with `SKIP LOCKED`. Which stream follows or leaves out
+  which subject is kept by an `ISsfStreamSubjectStore` that is asked from the subject of an event,
+  one look-up however many streams there are (`DbSsfStreamSubjectStore` by the hash of the
+  subject), and an `ISsfSubjectMatcher` says what else stands for a subject. The
   `Authorization` header a receiver wants on its pushes is kept by an `ISsfSecretStore`, as in the
   Java library: with the stream in clear text by default, and encrypted with ASP.NET Core Data
   Protection with `AddSsfTransmitterSecretProtection()`.

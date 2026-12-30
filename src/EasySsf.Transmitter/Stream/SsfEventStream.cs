@@ -77,48 +77,17 @@ public interface ISsfStreamStore
     /// </summary>
     /// <returns>whether there was one</returns>
     ValueTask<bool> DeleteAsync(string streamId, CancellationToken cancellationToken = default);
-
-    /// <summary>
-    /// Adds a subject to a stream (SSF 1.0, section 8.1.3.2): the stream follows it, also where it
-    /// was removed before.
-    /// </summary>
-    ValueTask AddSubjectAsync(string streamId, SsfSubject subject, CancellationToken cancellationToken = default);
-
-    /// <summary>
-    /// Removes a subject from a stream (SSF 1.0, section 8.1.3.3): the stream leaves it out, also
-    /// where it has all subjects by default.
-    /// </summary>
-    ValueTask RemoveSubjectAsync(string streamId, SsfSubject subject, CancellationToken cancellationToken = default);
-
-    /// <summary>
-    /// Whether a stream is told of events about a subject.
-    /// </summary>
-    /// <param name="streamId">the stream</param>
-    /// <param name="subject">the subject of an event</param>
-    /// <param name="allByDefault">whether a stream has all subjects until some are removed</param>
-    /// <param name="cancellationToken">cancels the call</param>
-    ValueTask<bool> HasSubjectAsync(string streamId, SsfSubject subject, bool allByDefault, CancellationToken cancellationToken = default);
 }
 
 /// <summary>
-/// <see cref="ISsfStreamStore"/> in memory.
-/// <para>
-/// A subject a receiver registered stands for the subject of an event if the two are the same
-/// identifier, or if every member of a registered complex subject is the same as that member of
-/// the event's subject: a stream that follows a user is told of an event about a session of that
-/// user. A simple identifier that is registered also stands for the <c>user</c> of a complex
-/// subject.
-/// </para>
+/// Keeps the streams in memory: they are gone when the process ends, and each instance of the
+/// application has its own.
 /// </summary>
 public sealed class InMemorySsfStreamStore : ISsfStreamStore
 {
     private readonly Lock _lock = new();
 
     private readonly OrderedDictionary<string, SsfEventStream> _streams = new(StringComparer.Ordinal);
-
-    private readonly Dictionary<string, List<SsfSubject>> _added = new(StringComparer.Ordinal);
-
-    private readonly Dictionary<string, List<SsfSubject>> _removed = new(StringComparer.Ordinal);
 
     /// <inheritdoc/>
     public ValueTask<SsfEventStream?> FindAsync(string streamId, CancellationToken cancellationToken = default)
@@ -155,85 +124,7 @@ public sealed class InMemorySsfStreamStore : ISsfStreamStore
     {
         lock (_lock)
         {
-            _added.Remove(streamId);
-            _removed.Remove(streamId);
             return ValueTask.FromResult(_streams.Remove(streamId));
         }
-    }
-
-    /// <inheritdoc/>
-    public ValueTask AddSubjectAsync(string streamId, SsfSubject subject, CancellationToken cancellationToken = default)
-    {
-        Move(streamId, subject, _removed, _added);
-        return ValueTask.CompletedTask;
-    }
-
-    /// <inheritdoc/>
-    public ValueTask RemoveSubjectAsync(string streamId, SsfSubject subject, CancellationToken cancellationToken = default)
-    {
-        Move(streamId, subject, _added, _removed);
-        return ValueTask.CompletedTask;
-    }
-
-    private void Move(string streamId, SsfSubject subject, Dictionary<string, List<SsfSubject>> from, Dictionary<string, List<SsfSubject>> to)
-    {
-        ArgumentNullException.ThrowIfNull(subject);
-        lock (_lock)
-        {
-            from.GetValueOrDefault(streamId)?.RemoveAll(other => other.Equals(subject));
-            if (!to.TryGetValue(streamId, out List<SsfSubject>? subjects))
-            {
-                to[streamId] = subjects = [];
-            }
-            if (!subjects.Contains(subject))
-            {
-                subjects.Add(subject);
-            }
-        }
-    }
-
-    /// <inheritdoc/>
-    public ValueTask<bool> HasSubjectAsync(string streamId, SsfSubject subject, bool allByDefault, CancellationToken cancellationToken = default)
-    {
-        ArgumentNullException.ThrowIfNull(subject);
-        lock (_lock)
-        {
-            if (_removed.GetValueOrDefault(streamId)?.Any(removed => SsfSubjectMatching.StandsFor(removed, subject)) == true)
-            {
-                return ValueTask.FromResult(false);
-            }
-            return ValueTask.FromResult(allByDefault || _added.GetValueOrDefault(streamId)?.Any(added => SsfSubjectMatching.StandsFor(added, subject)) == true);
-        }
-    }
-}
-
-/// <summary>
-/// Which subject a receiver registered stands for the subject of an event, for a store of streams.
-/// </summary>
-public static class SsfSubjectMatching
-{
-    /// <summary>
-    /// Whether a subject a receiver registered stands for the subject of an event: the two are the
-    /// same identifier, or every member of a registered complex subject is the same as that member
-    /// of the event's subject, or a simple identifier that is registered is the <c>user</c> of a
-    /// complex subject.
-    /// </summary>
-    public static bool StandsFor(SsfSubject registered, SsfSubject ofEvent)
-    {
-        if (registered.Equals(ofEvent))
-        {
-            return true;
-        }
-        if (registered.IsComplex)
-        {
-            return ofEvent.IsComplex && registered.MemberIdentifiers.All(member =>
-                ofEvent.MemberIdentifiers.TryGetValue(member.Key, out SsfSubjectIdentifier? other) && Same(member.Value, other));
-        }
-        return registered.Identifier is { } identifier && ofEvent.User is { } user && Same(identifier, user);
-    }
-
-    private static bool Same(SsfSubjectIdentifier one, SsfSubjectIdentifier other)
-    {
-        return one.Equals(other);
     }
 }

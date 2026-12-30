@@ -74,6 +74,7 @@ public static class SsfTransmitterServiceCollectionExtensions
         services.AddHttpClient(PushHttpClientName);
         services.AddHttpClient(OAuth2HttpClientName);
         services.TryAddSingleton<ISsfStreamStore, InMemorySsfStreamStore>();
+        services.TryAddSingleton<ISsfStreamSubjectStore, InMemorySsfStreamSubjectStore>();
         services.TryAddSingleton<ISsfOutboxStore, InMemorySsfOutboxStore>();
         services.TryAddSingleton<ISsfSetSigner>(provider =>
         {
@@ -96,6 +97,8 @@ public static class SsfTransmitterServiceCollectionExtensions
             new SsfTransmitterParts
             {
                 StreamStore = provider.GetRequiredService<ISsfStreamStore>(),
+                SubjectStore = provider.GetRequiredService<ISsfStreamSubjectStore>(),
+                SubjectMatcher = SsfSubjectMatchers.AnyOf([.. provider.GetServices<ISsfSubjectMatcher>(), SsfSubjectMatchers.Exact]),
                 OutboxStore = provider.GetRequiredService<ISsfOutboxStore>(),
                 Pusher = provider.GetRequiredService<ISsfSetPusher>(),
                 Lock = provider.GetService<ISsfTransmitterLock>() ?? SsfTransmitterLocks.Local,

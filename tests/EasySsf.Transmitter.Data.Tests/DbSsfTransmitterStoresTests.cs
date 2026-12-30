@@ -258,39 +258,60 @@ public sealed class DbSsfTransmitterStoresTests
         Assert.Null(await streams.FindAsync("stream-1"));
     }
 
+    /// <summary>
+    /// The registrations of subjects, asked from the subject: the store in memory and the one on
+    /// a database answer the same.
+    /// </summary>
     [Theory]
     [MemberData(nameof(Databases))]
-    public async Task SubjectsOfAStreamAreFollowedAndLeftOut(string kind)
+    public async Task StreamsAreFoundByTheSubjectsTheyFollowOrLeaveOut(string kind)
     {
         await using TestDatabase database = await OpenAsync(kind);
-        DbSsfStreamStore streams = new(database.Db, Issuer);
-        SsfSubject bob = SsfSubject.ForIssSub("https://idp.example", "bob");
-        // nothing said: all subjects, or none
-        Assert.True(await streams.HasSubjectAsync("stream-1", Alice, true));
-        Assert.False(await streams.HasSubjectAsync("stream-1", Alice, false));
-        await streams.AddSubjectAsync("stream-1", Alice);
-        await streams.AddSubjectAsync("stream-1", Alice);
-        Assert.True(await streams.HasSubjectAsync("stream-1", Alice, false));
-        Assert.False(await streams.HasSubjectAsync("stream-1", bob, false));
-        Assert.False(await streams.HasSubjectAsync("stream-2", Alice, false));
-        // however the members of the identifier were ordered when it was sent
-        Assert.True(await streams.HasSubjectAsync("stream-1", SsfSubject.From(SsfJson.Parse("{\"sub\":\"alice\",\"iss\":\"https://idp.example\",\"format\":\"iss_sub\"}")), false));
-        // a stream that follows a user is told of an event about a session of that user
-        Assert.True(await streams.HasSubjectAsync("stream-1",
-            SsfSubject.ForUserAndSession(SsfSubjectIdentifiers.IssSub("https://idp.example", "alice"), SsfSubjectIdentifiers.Opaque("s-1")), false));
-        // subjects are compared exactly
-        Assert.False(await streams.HasSubjectAsync("stream-1", SsfSubject.ForIssSub("https://idp.example", "ALICE"), false));
+        foreach (ISsfStreamSubjectStore subjects in new ISsfStreamSubjectStore[] { new InMemorySsfStreamSubjectStore(), new DbSsfStreamSubjectStore(database.Db, Issuer) })
+        {
+            SsfSubject bob = SsfSubject.ForIssSub("https://idp.example", "bob");
+            SsfSubject aliceInAnotherOrder = SsfSubject.From(SsfJson.Parse("{\"sub\":\"alice\",\"iss\":\"https://idp.example\",\"format\":\"iss_sub\"}"));
+            // nothing said, nothing found
+            Assert.Empty(await subjects.FindStreamsAsync([Alice], SsfSubjectRegistration.Followed));
+            Assert.Empty(await subjects.FindStreamsAsync([], SsfSubjectRegistration.Followed));
+            Assert.False(await subjects.UnregisterAsync("stream-1", Alice));
 
-        await streams.RemoveSubjectAsync("stream-1", Alice);
-        Assert.False(await streams.HasSubjectAsync("stream-1", Alice, false));
-        Assert.False(await streams.HasSubjectAsync("stream-1", Alice, true));
-        Assert.True(await streams.HasSubjectAsync("stream-1", bob, true));
-        await streams.AddSubjectAsync("stream-1", Alice);
-        Assert.True(await streams.HasSubjectAsync("stream-1", Alice, true));
-        // gone with the stream
-        await streams.DeleteAsync("stream-1");
-        Assert.False(await streams.HasSubjectAsync("stream-1", Alice, false));
-        Assert.Equal(0, await database.CountAsync("EASYSSF_STREAM_SUBJECT"));
+            await subjects.RegisterAsync("stream-1", Alice, SsfSubjectRegistration.Followed);
+            await subjects.RegisterAsync("stream-1", Alice, SsfSubjectRegistration.Followed);
+            await subjects.RegisterAsync("stream-2", aliceInAnotherOrder, SsfSubjectRegistration.Followed);
+            await subjects.RegisterAsync("stream-3", bob, SsfSubjectRegistration.Followed);
+            await subjects.RegisterAsync("stream-4", Alice, SsfSubjectRegistration.Excluded);
+            // however the members of the identifier were ordered when it was sent
+            Assert.Equal(["stream-1", "stream-2"], (await subjects.FindStreamsAsync([Alice], SsfSubjectRegistration.Followed)).Order());
+            Assert.Equal(["stream-4"], await subjects.FindStreamsAsync([aliceInAnotherOrder], SsfSubjectRegistration.Excluded));
+            Assert.Equal(["stream-1", "stream-2", "stream-3"], (await subjects.FindStreamsAsync([Alice, bob, Alice], SsfSubjectRegistration.Followed)).Order());
+            // subjects are compared exactly, and as a whole
+            Assert.Empty(await subjects.FindStreamsAsync([SsfSubject.ForIssSub("https://idp.example", "ALICE")], SsfSubjectRegistration.Followed));
+            Assert.Empty(await subjects.FindStreamsAsync(
+                [SsfSubject.ForUserAndSession(SsfSubjectIdentifiers.IssSub("https://idp.example", "alice"), SsfSubjectIdentifiers.Opaque("s-1"))],
+                SsfSubjectRegistration.Followed));
+            // more subjects than one query asks for
+            SsfSubject[] many = [.. Enumerable.Range(0, 250).Select(i => SsfSubject.ForOpaque("s-" + i)), bob];
+            Assert.Equal(["stream-3"], await subjects.FindStreamsAsync(many, SsfSubjectRegistration.Followed));
+
+            // one registration with a stream: the other kind takes its place
+            await subjects.RegisterAsync("stream-1", Alice, SsfSubjectRegistration.Excluded);
+            Assert.Equal(["stream-2"], await subjects.FindStreamsAsync([Alice], SsfSubjectRegistration.Followed));
+            Assert.Equal(["stream-1", "stream-4"], (await subjects.FindStreamsAsync([Alice], SsfSubjectRegistration.Excluded)).Order());
+            Assert.True(await subjects.UnregisterAsync("stream-1", Alice));
+            Assert.False(await subjects.UnregisterAsync("stream-1", Alice));
+            Assert.Equal(["stream-4"], await subjects.FindStreamsAsync([Alice], SsfSubjectRegistration.Excluded));
+
+            // gone with the stream, and with that stream only
+            await subjects.RegisterAsync("stream-2", bob, SsfSubjectRegistration.Followed);
+            await subjects.ClearAsync("stream-2");
+            Assert.Empty(await subjects.FindStreamsAsync([Alice], SsfSubjectRegistration.Followed));
+            Assert.Equal(["stream-3"], await subjects.FindStreamsAsync([bob], SsfSubjectRegistration.Followed));
+        }
+        // a row for each registration that is left, under the names the Java library has for the kinds
+        Assert.Equal(["EXCLUDED", "FOLLOWED"], (await database.QueryAsync("SELECT KIND FROM EASYSSF_STREAM_SUBJECT", reader => reader.GetString(0))).Order());
+        // and another transmitter on the same tables does not see them
+        Assert.Empty(await new DbSsfStreamSubjectStore(database.Db, "https://tx.example/tenants/other").FindStreamsAsync([Alice], SsfSubjectRegistration.Excluded));
     }
 
     // ---- the lock
@@ -361,6 +382,7 @@ public sealed class DbSsfTransmitterStoresTests
         return new SsfTransmitter(new SsfTransmitterSettings(Issuer) { EventsSupported = ["CaepSessionRevoked"] }, signer, new SsfTransmitterParts
         {
             StreamStore = new DbSsfStreamStore(database.Db, Issuer),
+            SubjectStore = new DbSsfStreamSubjectStore(database.Db, Issuer),
             OutboxStore = new DbSsfOutboxStore(database.Db, Issuer),
             Lock = new DbSsfTransmitterLock(database.Db),
             Pusher = pusher,
@@ -542,8 +564,10 @@ public sealed class DbSsfTransmitterStoresTests
             Assert.Equal(1, await transmitter.PublishAsync(SsfCaepEvent.Of("CaepSessionRevoked", null)!, Alice, new SsfPublication(IdempotencyKey: "logout-2")));
             // and so is a subject that is added a second time, and a stream that is saved again
             DbSsfStreamStore streams = new(database.Db, Issuer);
-            await streams.AddSubjectAsync(streamId, Alice);
-            await streams.AddSubjectAsync(streamId, Alice);
+            DbSsfStreamSubjectStore subjects = new(database.Db, Issuer);
+            await subjects.RegisterAsync(streamId, Alice, SsfSubjectRegistration.Excluded);
+            await subjects.RegisterAsync(streamId, Alice, SsfSubjectRegistration.Excluded);
+            await subjects.UnregisterAsync(streamId, Alice);
             await streams.SaveAsync((await streams.FindAsync(streamId))!);
             // another node may queue the SET between the look and the insert: the insert itself
             // finds the row there, which is no statement the database refuses
