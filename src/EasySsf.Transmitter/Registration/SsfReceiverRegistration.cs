@@ -96,13 +96,20 @@ public sealed class SsfReceiverRegistration
 
     /// <summary>
     /// Where the transmitter may push the SETs of the receiver, as <see cref="SsfUrlPatterns"/>
-    /// reads them: a URL, or a URL with <c>*</c> at its end. Empty if it may push wherever the
+    /// reads them: a URL with a path, or such a URL with <c>*</c> at its end. Scheme, host and
+    /// port are always the ones of a pattern, and a URL that names another place than it looks
+    /// like fits none. Empty if it may push wherever the
     /// receiver says, within what the transmitter pushes to at all.
     /// </summary>
     public IReadOnlyList<string> PushEndpointPatterns
     {
         get => _pushEndpointPatterns;
-        init => _pushEndpointPatterns = [.. value ?? []];
+        init
+        {
+            string[] patterns = [.. value ?? []];
+            SsfUrlPatterns.Validate(patterns);
+            _pushEndpointPatterns = patterns;
+        }
     }
 
     /// <summary>

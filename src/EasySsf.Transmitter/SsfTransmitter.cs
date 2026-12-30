@@ -1338,8 +1338,9 @@ public sealed class SsfTransmitter : IAsyncDisposable
             _metrics.DeadLettered(Settings.Issuer, stream.Receiver, true, "refused");
             outcome = Delivery.Settled;
         }
-        else if (attempts >= backoff.Count)
+        else if (attempts > backoff.Count)
         {
+            // one attempt more than there are delays, so that the last delay is waited as well
             settled = entry with { Status = SsfOutboxStatus.Dead, Attempts = attempts, LastError = result.Error, SettledAt = now };
             _logger.LogWarning("Gave up SET {Jti} of stream {StreamId} after {Attempts} attempts: {Reason}", entry.Jti, entry.StreamId, attempts, result.Error);
             _metrics.Pushed(Settings.Issuer, stream.Receiver, SsfPushMetricOutcome.Retry, took);

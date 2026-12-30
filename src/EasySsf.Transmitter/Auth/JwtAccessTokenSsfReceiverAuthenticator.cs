@@ -24,7 +24,19 @@ public sealed class SsfJwtAccessTokenOptions : SsfAccessTokenOptions
     /// URL, a URL with <c>*</c> at its end, or <c>http://*</c> for any. Everything else is
     /// <c>https</c>.
     /// </summary>
-    public IReadOnlyList<string> InsecureUrlPatterns { get; init; } = [];
+    public IReadOnlyList<string> InsecureUrlPatterns
+    {
+        get => _insecureUrlPatterns;
+        init
+        {
+            ArgumentNullException.ThrowIfNull(value);
+            string[] patterns = [.. value];
+            SsfUrlPatterns.Validate(patterns);
+            _insecureUrlPatterns = patterns;
+        }
+    }
+
+    private readonly IReadOnlyList<string> _insecureUrlPatterns = [];
 
     /// <summary>
     /// How much the clocks of the two sides may differ.

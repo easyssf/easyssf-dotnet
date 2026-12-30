@@ -398,7 +398,7 @@ public sealed class SsfPublishAndDeliveryTests : IAsyncDisposable
             Outbox = new SsfOutboxSettings { Backoff = [TimeSpan.FromSeconds(1), TimeSpan.FromSeconds(5), TimeSpan.FromSeconds(30)] },
         });
         string streamId = await fixture.CreatePushStreamAsync();
-        for (int i = 0; i < 3; i++)
+        for (int i = 0; i < 4; i++)
         {
             fixture.Pusher.Results.Enqueue(new SsfPushResult(SsfPushOutcome.Failed, "The receiver answered with status 503", null));
         }
@@ -419,14 +419,22 @@ public sealed class SsfPublishAndDeliveryTests : IAsyncDisposable
         fixture.Clock.Advance(TimeSpan.FromSeconds(1));
         await fixture.Transmitter.DeliverDueAsync();
         Assert.Equal(3, fixture.Pusher.Pushes.Count);
+        // the last delay is waited as well: one attempt more than there are delays
+        Assert.Equal(SsfOutboxStatus.Pending, Assert.Single(await fixture.Transmitter.Outbox.ListAsync()).Status);
+        fixture.Clock.Advance(TimeSpan.FromSeconds(29));
+        await fixture.Transmitter.DeliverDueAsync();
+        Assert.Equal(3, fixture.Pusher.Pushes.Count);
+        fixture.Clock.Advance(TimeSpan.FromSeconds(1));
+        await fixture.Transmitter.DeliverDueAsync();
+        Assert.Equal(4, fixture.Pusher.Pushes.Count);
         // given up after the last attempt, and kept for a while
         SsfOutboxEntry dead = Assert.Single(await fixture.Transmitter.Outbox.ListAsync());
         Assert.Equal(SsfOutboxStatus.Dead, dead.Status);
-        Assert.Equal(3, dead.Attempts);
+        Assert.Equal(4, dead.Attempts);
         Assert.Equal("The receiver answered with status 503", dead.LastError);
         fixture.Clock.Advance(TimeSpan.FromDays(1));
         await fixture.Transmitter.DeliverDueAsync();
-        Assert.Equal(3, fixture.Pusher.Pushes.Count);
+        Assert.Equal(4, fixture.Pusher.Pushes.Count);
         Assert.Single(await fixture.Transmitter.Outbox.ListAsync());
         fixture.Clock.Advance(TimeSpan.FromDays(7));
         await fixture.Transmitter.DeliverDueAsync();

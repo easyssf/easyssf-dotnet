@@ -18,12 +18,17 @@ What it does:
 - lets a receiver create, read, update, replace and delete its stream, read and set its status, add
   and remove subjects, and ask for a verification event (section 8.1), with requests read strictly
   (`SsfStreamRequest.Parse`);
-- knows receivers by a fixed bearer token or by a JWT access token (RFC 9068), with read or manage
-  access (`ssf.read`, `ssf.manage`);
+- knows receivers by a fixed bearer token, by a JWT access token (RFC 9068) or by asking the
+  authorization server about a token (RFC 7662), with read or manage access (`ssf.read`,
+  `ssf.manage`), and accepts a token that is bound to a certificate or a key from its holder only;
+- knows what each receiver may have, where it is registered: its audience, the events and
+  delivery methods it may ask for, and where it may be pushed to;
 - signs one SET per event and stream (RFC 8417, `typ: secevent+jwt`) and delivers it through an
   outbox, **polled** (RFC 8936) or **pushed** (RFC 8935);
 - takes events of any type the transmitter supports from the application:
-  `PublishAsync(ISsfEvent, SsfSubject)`.
+  `PublishAsync(ISsfEvent, SsfSubject)`;
+- keeps its streams, their subjects, its receivers and its outbox in a database, records metrics,
+  says whether it is healthy, and shows whoever operates it its streams and its outbox.
 
 ## Using it
 
@@ -103,7 +108,7 @@ await transmitter.PublishAsync(SsfCaepEvent.Of("CaepSessionRevoked", null)!, Ssf
 | `MaxStreamsPerReceiver` | `1` | A further stream is refused with 409. |
 | `MaxPollEvents` | `100` | The most SETs a poll hands out. |
 | `MinVerificationInterval` | `00:01:00` | Between two verification requests for a stream. |
-| `InsecurePushEndpointUrls` | | The `http` URLs the transmitter pushes to, for development: a URL, a URL with `*` at its end, `http://*`. |
+| `InsecurePushEndpointUrls` | | The `http` URLs the transmitter pushes to, for development: a URL with a path, such a URL with `*` at its end, or `http://*` for any, see [Where the transmitter calls out](#where-the-transmitter-calls-out). |
 | `Outbox:Interval` | `00:00:05` | How often the outbox is looked through. |
 | `Outbox:PushTimeout` | `00:00:10` | How long one push may take. |
 | `Outbox:DeliveryConcurrency` | `1` | To how many streams SETs are pushed at the same time. The SETs of one stream go out one after another whatever this is. |
@@ -123,7 +128,7 @@ await transmitter.PublishAsync(SsfCaepEvent.Of("CaepSessionRevoked", null)!, Ssf
 | `Receivers:<name>:Audience` | the name | The `aud` of the streams and SETs of the receiver. |
 | `Receivers:<name>:Events` | all | The event types the receiver may get, out of `EventsSupported`. |
 | `Receivers:<name>:DeliveryMethods` | all | The delivery methods the receiver may ask for, out of `DeliveryMethods`. |
-| `Receivers:<name>:PushEndpointPatterns` | any | Where the SETs of the receiver may be pushed: a URL, or a URL with `*` at its end. |
+| `Receivers:<name>:PushEndpointPatterns` | any | Where the SETs of the receiver may be pushed: a URL with a path, or such a URL with `*` at its end. Scheme, host and port are always the ones of the pattern. |
 | `Receivers:<name>:MinVerificationInterval` | | In place of `MinVerificationInterval` for this receiver; zero for no limit. |
 | `Receivers:<name>:DefaultStreamStatus` | `Enabled` | The status of a stream of the receiver when it was created: `Enabled`, `Paused` or `Disabled`. |
 | `OAuth2:Issuer` | | The authorization server whose access tokens receivers call with. |
@@ -286,7 +291,8 @@ A SET is signed when its event is published and goes into the outbox. From there
 
 - **Push.** A look through the outbox (`Start()` does one every five seconds and whenever something
   was queued, `DeliverDueAsync()` does one now) pushes what is due. A push that fails is tried
-  again after `SsfOutboxSettings.Backoff` (1 s, 5 s, 30 s, 2 min, 10 min, 1 h, 6 h, 24 h), a
+  again after `SsfOutboxSettings.Backoff` (1 s, 5 s, 30 s, 2 min, 10 min, 1 h, 6 h, 24 h: nine
+  attempts within about 31 hours, one more than there are delays, so that the last is waited too), a
   receiver that answers `Retry-After` is waited for, and after the last attempt the SET is given up
   and kept for `DeadLetterRetention`. A SET the receiver refuses with an error (400, RFC 8935,
   section 2.3) is not sent again.
@@ -349,9 +355,19 @@ puts right what waits against the streams as they are.
 ### Where the transmitter calls out
 
 - It pushes over `https` only (RFC 8935, section 5.1). `InsecurePushEndpointPatterns` names the
-  `http` URLs it pushes to for development: a URL, a URL with `*` at its end, or `http://*`. This
-  is asked when a stream is created or changed and again before every push, and is not concluded
-  from the issuer or from a loopback address.
+  `http` URLs it pushes to for development. This is asked when a stream is created or changed and
+  again before every push, and is not concluded from the issuer or from a loopback address.
+- **A pattern** (`SsfUrlPatterns`), here, for the push endpoints of a registered receiver and for
+  the `http` URLs of an authorization server, is one of three: a URL with scheme, host and path,
+  which a URL has to be exactly; such a URL followed by `*`, which a URL has to begin with; or a
+  scheme followed by `://*` for every URL of that scheme, which says nothing about where and is
+  for development. Scheme, host and port are always the ones of a pattern: there is no wildcard
+  for a part of a host, and `https://receiver.example*` is no pattern, as it would fit
+  `https://receiver.example.attacker.example`. What is no pattern is refused where it is set.
+- **A URL that names another place than it looks like fits no pattern**: one with user
+  information or a fragment, and one whose path has `.` or `..` as a segment, also at its end, a
+  dot that is percent-encoded, or a backslash, as it is or percent-encoded, which some servers
+  take for a slash. The URL is looked at as it was written, not as .NET normalizes it.
 - The metadata and the keys of an authorization server are read over `https` only, unless
   `SsfJwtAccessTokenOptions.InsecureUrlPatterns` allows a URL. An issuer without a host, or with a
   query or a fragment, is refused before any URL is made of it (RFC 8414, section 2), and metadata

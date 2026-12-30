@@ -16,7 +16,8 @@ public sealed class SsfOutboxAdministrationTests : IAsyncDisposable
     {
         TimeProvider = settings.TimeProvider,
         EventsSupported = settings.EventsSupported,
-        Outbox = new SsfOutboxSettings { Backoff = [TimeSpan.FromSeconds(1)] },
+        // given up after the first attempt that fails
+        Outbox = new SsfOutboxSettings { Backoff = [] },
     });
 
     public ValueTask DisposeAsync()

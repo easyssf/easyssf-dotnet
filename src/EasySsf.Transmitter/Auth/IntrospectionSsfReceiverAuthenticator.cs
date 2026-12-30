@@ -19,7 +19,19 @@ public sealed class SsfIntrospectionOptions : SsfAccessTokenOptions
     /// end, or <c>http://*</c> for any. Everything else is <c>https</c>: the request carries the
     /// access token of a receiver and the secret of the transmitter.
     /// </summary>
-    public IReadOnlyList<string> InsecureUrlPatterns { get; init; } = [];
+    public IReadOnlyList<string> InsecureUrlPatterns
+    {
+        get => _insecureUrlPatterns;
+        init
+        {
+            ArgumentNullException.ThrowIfNull(value);
+            string[] patterns = [.. value];
+            SsfUrlPatterns.Validate(patterns);
+            _insecureUrlPatterns = patterns;
+        }
+    }
+
+    private readonly IReadOnlyList<string> _insecureUrlPatterns = [];
 
     /// <summary>
     /// How long an answer is kept, at most until the token expires. Zero, the default, asks about

@@ -113,7 +113,19 @@ public sealed class SsfTransmitterSettings
     /// nothing else (RFC 8935, section 5.1); where it pushes without TLS is not concluded from
     /// its issuer.
     /// </summary>
-    public IReadOnlyList<string> InsecurePushEndpointPatterns { get; init; } = [];
+    public IReadOnlyList<string> InsecurePushEndpointPatterns
+    {
+        get => _insecurePushEndpointPatterns;
+        init
+        {
+            ArgumentNullException.ThrowIfNull(value);
+            string[] patterns = [.. value];
+            SsfUrlPatterns.Validate(patterns);
+            _insecurePushEndpointPatterns = patterns;
+        }
+    }
+
+    private readonly IReadOnlyList<string> _insecurePushEndpointPatterns = [];
 
     /// <summary>
     /// How long a change of the streams waits for the lock another node holds, before the request
@@ -161,8 +173,10 @@ public sealed class SsfTransmitterSettings
 public sealed class SsfOutboxSettings
 {
     /// <summary>
-    /// How long to wait before each further attempt to push a SET; a SET is given up after as many
-    /// failed attempts as there are entries. By default 1 s, 5 s, 30 s, 2 min, 10 min, 1 h, 6 h, 24 h.
+    /// How long to wait before each further attempt to push a SET. A SET is given up after one
+    /// failed attempt more than there are entries, so that the last delay is waited as well. By
+    /// default 1 s, 5 s, 30 s, 2 min, 10 min, 1 h, 6 h, 24 h: nine attempts within about 31 hours,
+    /// so that an outage of a receiver over a night and a working day is waited out.
     /// </summary>
     public IReadOnlyList<TimeSpan> Backoff { get; init; } =
     [
@@ -234,27 +248,156 @@ public sealed class SsfOutboxSettings
 }
 
 /// <summary>
-/// The URLs a setting allows for development: a URL, a URL with <c>*</c> at its end, or
-/// <c>http://*</c> for any.
+/// Patterns for the URLs a transmitter may call: the push endpoints of its receivers, and for
+/// development the <c>http</c> URLs of an authorization server. The <c>endpoint_url</c> of a
+/// stream is chosen by its receiver (RFC 8935, section 2), and the transmitter calls it: a
+/// pattern says which URLs it is willing to call.
+/// <para>
+/// A pattern is one of three:
+/// </para>
+/// <list type="bullet">
+/// <item>a URL with scheme, host and path, which a URL has to be exactly:
+/// <c>https://receiver.example/ssf/push</c></item>
+/// <item>such a URL followed by <c>*</c>, which a URL has to begin with:
+/// <c>https://receiver.example/ssf/*</c>. Scheme, host and port are always the ones of the
+/// pattern; there is no wildcard for a part of a host</item>
+/// <item>a scheme followed by <c>://*</c>, for every URL of that scheme: <c>http://*</c>. It says
+/// nothing about where, so it is for development</item>
+/// </list>
 /// </summary>
 public static class SsfUrlPatterns
 {
     /// <summary>
-    /// Whether one of the patterns names the URL.
+    /// Refuses what is no pattern.
     /// </summary>
+    /// <exception cref="ArgumentException">if one of them is no pattern</exception>
+    public static void Validate(IEnumerable<string> patterns)
+    {
+        ArgumentNullException.ThrowIfNull(patterns);
+        foreach (string pattern in patterns)
+        {
+            if (string.IsNullOrWhiteSpace(pattern))
+            {
+                throw new ArgumentException("A URL pattern must not be empty", nameof(patterns));
+            }
+            if (AnyOfScheme(pattern) is not null)
+            {
+                continue;
+            }
+            string url = pattern.EndsWith('*') ? pattern[..^1] : pattern;
+            if (url.Contains('*') || !Uri.TryCreate(url, UriKind.Absolute, out Uri? uri) || string.IsNullOrEmpty(uri.Host) || uri.UserInfo.Length > 0
+                    || uri.Fragment.Length > 0 || !RawPath(url).StartsWith('/'))
+            {
+                throw new ArgumentException(
+                    "A URL pattern is a URL with scheme, host and path, with * at its end at most, or a scheme followed by ://*: " + pattern,
+                    nameof(patterns));
+            }
+        }
+    }
+
+    /// <summary>
+    /// Whether a URL fits one of the patterns; <see langword="false"/> for no patterns, and for a
+    /// URL that names another place than it looks like: one with user information or a fragment,
+    /// or whose path has a segment a server or a client may read as another place (RFC 3986,
+    /// section 5.2.4): <c>.</c> and <c>..</c>, wherever they are and also at the end, a dot that
+    /// is percent-encoded, and a backslash, which some take for a slash, as it is or
+    /// percent-encoded. The URL is looked at as it was written, not as it is normalized.
+    /// </summary>
+    /// <param name="patterns">the patterns, validated</param>
+    /// <param name="url">the URL that is to be called</param>
     public static bool Matches(IEnumerable<string> patterns, Uri url)
     {
         ArgumentNullException.ThrowIfNull(patterns);
         ArgumentNullException.ThrowIfNull(url);
-        string text = url.AbsoluteUri;
+        if (!url.IsAbsoluteUri || string.IsNullOrEmpty(url.Host) || url.UserInfo.Length > 0 || url.Fragment.Length > 0)
+        {
+            return false;
+        }
+        string written = url.OriginalString;
+        string path = RawPath(written);
+        if (written.Contains('#') || NamesAnotherPlace(path))
+        {
+            return false;
+        }
+        string pathAndQuery = path + RawQuery(written);
         foreach (string pattern in patterns)
         {
-            if (pattern.EndsWith('*') ? text.StartsWith(pattern[..^1], StringComparison.Ordinal)
-                : text == pattern || text == pattern + "/")
+            if (AnyOfScheme(pattern) is { } any)
+            {
+                if (any.Equals(url.Scheme, StringComparison.OrdinalIgnoreCase))
+                {
+                    return true;
+                }
+                continue;
+            }
+            bool prefix = pattern.EndsWith('*');
+            string allowedUrl = prefix ? pattern[..^1] : pattern;
+            if (!Uri.TryCreate(allowedUrl, UriKind.Absolute, out Uri? allowed) || !allowed.Scheme.Equals(url.Scheme, StringComparison.OrdinalIgnoreCase)
+                    || !allowed.IdnHost.Equals(url.IdnHost, StringComparison.OrdinalIgnoreCase) || allowed.Port != url.Port)
+            {
+                continue;
+            }
+            string allowedPath = RawPath(allowedUrl) + RawQuery(allowedUrl);
+            if (prefix ? path.StartsWith(allowedPath, StringComparison.Ordinal) : pathAndQuery == allowedPath)
             {
                 return true;
             }
         }
         return false;
+    }
+
+    private static bool NamesAnotherPlace(string path)
+    {
+        return path.Contains("/../", StringComparison.Ordinal) || path.EndsWith("/..", StringComparison.Ordinal)
+            || path.Contains("/./", StringComparison.Ordinal) || path.EndsWith("/.", StringComparison.Ordinal)
+            || path.Contains("%2e", StringComparison.OrdinalIgnoreCase) || path.Contains('\\')
+            || path.Contains("%5c", StringComparison.OrdinalIgnoreCase);
+    }
+
+    /// <summary>
+    /// The scheme of a pattern for every URL of a scheme, <see langword="null"/> for another
+    /// pattern.
+    /// </summary>
+    private static string? AnyOfScheme(string pattern)
+    {
+        if (!pattern.EndsWith("://*", StringComparison.Ordinal))
+        {
+            return null;
+        }
+        string scheme = pattern[..^4];
+        return (scheme.Length > 0 && char.IsAsciiLetter(scheme[0]) && scheme.All(c => char.IsAsciiLetterOrDigit(c) || c is '+' or '.' or '-'))
+            ? scheme.ToLowerInvariant() : null;
+    }
+
+    /// <summary>
+    /// The path of a URL as it was written: what follows the authority, up to the query or the
+    /// fragment. System.Uri normalizes a path, which is not what a server at the other end has to
+    /// do with it.
+    /// </summary>
+    private static string RawPath(string url)
+    {
+        int authority = url.IndexOf("://", StringComparison.Ordinal);
+        if (authority < 0)
+        {
+            return "";
+        }
+        int start = url.IndexOfAny(['/', '\\', '?', '#'], authority + 3);
+        if (start < 0 || url[start] is '?' or '#')
+        {
+            return "";
+        }
+        int end = url.IndexOfAny(['?', '#'], start);
+        return (end < 0) ? url[start..] : url[start..end];
+    }
+
+    private static string RawQuery(string url)
+    {
+        int query = url.IndexOf('?');
+        if (query < 0)
+        {
+            return "";
+        }
+        int fragment = url.IndexOf('#', query);
+        return (fragment < 0) ? url[query..] : url[query..fragment];
     }
 }

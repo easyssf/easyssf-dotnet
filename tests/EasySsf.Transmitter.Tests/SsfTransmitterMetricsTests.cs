@@ -45,7 +45,7 @@ public sealed class SsfTransmitterMetricsTests : IAsyncDisposable
         {
             TimeProvider = settings.TimeProvider,
             EventsSupported = settings.EventsSupported,
-            Outbox = new SsfOutboxSettings { Backoff = [TimeSpan.FromSeconds(1), TimeSpan.FromSeconds(5)] },
+            Outbox = new SsfOutboxSettings { Backoff = [TimeSpan.FromSeconds(1)] },
         }, metrics: _metrics);
     }
 
