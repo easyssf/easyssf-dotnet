@@ -35,7 +35,7 @@ What it is and what it offers; this is what its metadata is made of.
 | Setting | Default | |
 |---|---|---|
 | `Enabled` | `true` | Off, no endpoint is mapped and nothing is delivered. |
-| `Issuer` | | The issuer: `https`, with a host, without query or fragment; `http` on a loopback address only. Its path is where the endpoints are. Required. |
+| `Issuer` | | The issuer: `https`, with a host, without query, fragment or user information; `http` on a loopback address only. Its path is where the endpoints are. Required. |
 | `EventsSupported` | CAEP, RISC, SCIM | The event types the transmitter can send: aliases, URIs, or the name of an event family for all its event types. |
 | `DeliveryMethods` | `Push`, `Poll` | The delivery methods it offers. |
 | `DefaultSubjects` | `ALL` | Whether a new stream has all subjects or none (`NONE`). |

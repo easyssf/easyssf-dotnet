@@ -405,6 +405,17 @@ puts right what waits against the streams as they are.
   for development. Scheme, host and port are always the ones of a pattern: there is no wildcard
   for a part of a host, and `https://receiver.example*` is no pattern, as it would fit
   `https://receiver.example.attacker.example`. What is no pattern is refused where it is set.
+- **No URL with user information.** A push endpoint with a name or a password before its host
+  is refused when a stream names it, and is never pushed to: a push is authorized with the
+  `authorization_header` of the stream (SSF 1.0, section 6.1.1). The same holds for the issuer
+  of the transmitter, the issuer of an authorization server, and its metadata, JWK Set and
+  introspection URLs. A stream that was kept with such an endpoint before is read as one that
+  names none.
+- **What is kept and logged of a failure.** With an entry of the outbox the transmitter keeps the
+  error code of a receiver that refused the SET, if it is one that is known
+  (`SsfDeliveryProtocol.KnownErrorCode`, `invalid_request` otherwise), never its description. What
+  a pusher, a secret store or an HTTP handler of the application throws is named by its type and
+  not by its words, which may name where the transmitter pushes to.
 - **A URL that names another place than it looks like fits no pattern**: one with user
   information or a fragment, and one whose path has `.` or `..` as a segment, also at its end, a
   dot that is percent-encoded, or a backslash, as it is or percent-encoded, which some servers

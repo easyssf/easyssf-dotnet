@@ -211,7 +211,9 @@ public abstract class AccessTokenSsfReceiverAuthenticator : ISsfReceiverAuthenti
         }
         // without query and fragment (RFC 9449, section 4.2), and as it was sent
         Uri url = request.Url;
-        if (!url.IsAbsoluteUri || string.IsNullOrEmpty(url.Host))
+        // no user information: a client authenticates to an authorization server with its
+        // credentials, not with a password in a URL
+        if (!url.IsAbsoluteUri || string.IsNullOrEmpty(url.Host) || SsfUris.HasUserInformation(url))
         {
             return false;
         }

@@ -34,11 +34,16 @@ public sealed class SsfTransmitterSettings
         if (!Uri.TryCreate(issuer, UriKind.Absolute, out Uri? uri) || string.IsNullOrEmpty(uri.Host) || uri.IsFile
                 || !string.IsNullOrEmpty(uri.Query) || !string.IsNullOrEmpty(uri.Fragment) || issuer.Contains('?') || issuer.Contains('#'))
         {
-            throw new ArgumentException("The issuer must be a URL with a host and without query or fragment: " + issuer, nameof(issuer));
+            throw new ArgumentException("The issuer must be a URL with a host and without query or fragment: " + SsfUris.ForMessage(issuer), nameof(issuer));
+        }
+        if (SsfUris.HasUserInformation(uri))
+        {
+            // an issuer names a transmitter, it is the iss of its SETs: nothing to log in with
+            throw new ArgumentException("The issuer must not have user information: " + SsfUris.ForMessage(issuer), nameof(issuer));
         }
         if (uri.Scheme != Uri.UriSchemeHttps && !(uri.Scheme == Uri.UriSchemeHttp && SsfUris.IsLoopback(uri)))
         {
-            throw new ArgumentException("The issuer must use https, or http on a loopback address: " + issuer, nameof(issuer));
+            throw new ArgumentException("The issuer must use https, or http on a loopback address: " + SsfUris.ForMessage(issuer), nameof(issuer));
         }
         Issuer = issuer.TrimEnd('/');
         IssuerUri = new Uri(Issuer);
@@ -203,12 +208,15 @@ public sealed class SsfTransmitterSettings
 
     /// <summary>
     /// Whether the transmitter may push to a URL: <c>https</c>, or one of
-    /// <see cref="InsecurePushEndpointPatterns"/>. Asked when a stream is created or its delivery
+    /// <see cref="InsecurePushEndpointPatterns"/>, and without user information. Asked when a stream is created or its delivery
     /// changed, and again before every push.
     /// </summary>
     public bool MayPushTo(Uri? endpoint)
     {
-        if (endpoint is null || !endpoint.IsAbsoluteUri || string.IsNullOrEmpty(endpoint.Host))
+        // not with user information: a push is authorized with the authorization_header of the
+        // stream (SSF 1.0, section 6.1.1). A stream may have been kept with such an endpoint
+        // from before it was refused
+        if (endpoint is null || !endpoint.IsAbsoluteUri || string.IsNullOrEmpty(endpoint.Host) || SsfUris.HasUserInformation(endpoint))
         {
             return false;
         }

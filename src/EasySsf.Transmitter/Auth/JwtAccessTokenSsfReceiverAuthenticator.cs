@@ -129,10 +129,14 @@ public sealed class JwtAccessTokenSsfReceiverAuthenticator : AccessTokenSsfRecei
             throw new ArgumentException("The issuer " + SsfUris.ForMessage(issuer) + " is no https URL", nameof(issuer));
         }
         // not left to Uri, which takes https:/host/path for https://host/path
-        if (!issuer.AsSpan(colon + 1).StartsWith("//") || !Uri.TryCreate(issuer, UriKind.Absolute, out Uri? uri) || string.IsNullOrEmpty(uri.Host)
-                || !string.IsNullOrEmpty(uri.UserInfo))
+        if (!issuer.AsSpan(colon + 1).StartsWith("//") || !Uri.TryCreate(issuer, UriKind.Absolute, out Uri? uri) || string.IsNullOrEmpty(uri.Host))
         {
             throw new ArgumentException("The issuer " + SsfUris.ForMessage(issuer) + " is no URL of an authorization server: it needs a host, as in https://host/path",
+                nameof(issuer));
+        }
+        if (SsfUris.HasUserInformation(uri))
+        {
+            throw new ArgumentException("The issuer " + SsfUris.ForMessage(issuer) + " is no URL of an authorization server: it may have no user information",
                 nameof(issuer));
         }
         if (issuer.Contains('?') || issuer.Contains('#'))
@@ -308,8 +312,14 @@ public sealed class JwtAccessTokenSsfReceiverAuthenticator : AccessTokenSsfRecei
             JsonElement json = SsfJson.Parse(await response.Content.ReadAsByteArrayAsync(cancellationToken).ConfigureAwait(false));
             return (json.ValueKind == JsonValueKind.Object) ? json : null;
         }
-        catch (Exception ex) when (ex is HttpRequestException or JsonException || (ex is OperationCanceledException && !cancellationToken.IsCancellationRequested))
+        catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
         {
+            throw;
+        }
+        catch (Exception)
+        {
+            // a call that failed, whatever it failed with: an HTTP handler of the application
+            // may throw another exception than HttpRequestException, and name the URL in it
             return null;
         }
     }

@@ -91,8 +91,11 @@ public sealed class HttpSsfSetPusher(HttpClient httpClient, TimeSpan? timeout = 
                 ?? ((response.Headers.RetryAfter?.Date is { } date) ? date - DateTimeOffset.UtcNow : null);
             if (status == 400)
             {
-                string? error = await ErrorCodeAsync(response, timeout.Token).ConfigureAwait(false);
-                return new SsfPushResult(SsfPushOutcome.Rejected, "The receiver refused the SET with " + (error ?? "status 400"), null);
+                // kept with the entry of the outbox: the error code if it is one that is known,
+                // and not the description, which is text of the receiver and may quote the push
+                // endpoint with its query or the header of the push
+                string error = await ErrorCodeAsync(response, timeout.Token).ConfigureAwait(false) ?? SsfDeliveryProtocol.ErrorInvalidRequest;
+                return new SsfPushResult(SsfPushOutcome.Rejected, "The receiver refused the SET with " + error, null);
             }
             return new SsfPushResult(SsfPushOutcome.Failed, "The receiver answered with status " + status, retryAfter);
         }
@@ -104,11 +107,22 @@ public sealed class HttpSsfSetPusher(HttpClient httpClient, TimeSpan? timeout = 
         {
             return new SsfPushResult(SsfPushOutcome.Failed, "The push failed: " + (ex.HttpRequestError.ToString()), null);
         }
+        catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+        {
+            throw;
+        }
+        catch (Exception ex)
+        {
+            // an HTTP handler of the application may fail with any exception, and name the
+            // endpoint in it: the push has failed, and why is said by its type
+            return new SsfPushResult(SsfPushOutcome.Failed, "The push failed: " + (ex.GetType().FullName ?? ex.GetType().Name), null);
+        }
     }
 
     /// <summary>
-    /// The <c>err</c> of an error response, if it is one of a few characters a log can take: the
-    /// body of a receiver is not kept as it is.
+    /// The <c>err</c> of an error response, if it is a code that is known
+    /// (<see cref="SsfDeliveryProtocol.KnownErrorCode"/>): what a receiver puts where a code
+    /// belongs may be anything it was sent, the header of the push for instance.
     /// </summary>
     private static async Task<string?> ErrorCodeAsync(HttpResponseMessage response, CancellationToken cancellationToken)
     {
@@ -118,8 +132,7 @@ public sealed class HttpSsfSetPusher(HttpClient httpClient, TimeSpan? timeout = 
             byte[] buffer = new byte[MaxResponseSize];
             int read = await body.ReadAtLeastAsync(buffer, buffer.Length, false, cancellationToken).ConfigureAwait(false);
             JsonElement error = SsfJson.Parse(buffer.AsMemory(0, read));
-            string? code = error.StringMember(SsfDeliveryProtocol.Err);
-            return (code is { Length: <= 64 } && code.All(c => char.IsAsciiLetterOrDigit(c) || c is '_' or '-')) ? code : null;
+            return (error.ValueKind == JsonValueKind.Object) ? SsfDeliveryProtocol.KnownErrorCode(error.StringMember(SsfDeliveryProtocol.Err)) : null;
         }
         catch (Exception ex) when (ex is JsonException or IOException or HttpRequestException)
         {

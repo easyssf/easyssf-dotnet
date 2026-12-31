@@ -37,7 +37,7 @@ Who sends the events, and how they are delivered.
 | Setting | Default | |
 |---|---|---|
 | `Enabled` | `true` | Switches the receiver off entirely when `false`. |
-| `TransmitterIssuer` | | Issuer of the transmitter, must match `iss` of every SET. An `https` URL without query or fragment; `http` only on loopback addresses or with `AllowInsecureHttp`. Required unless transmitters are configured by name. |
+| `TransmitterIssuer` | | Issuer of the transmitter, must match `iss` of every SET. An `https` URL without query, fragment or user information; `http` only on loopback addresses or with `AllowInsecureHttp`. Required unless transmitters are configured by name. |
 | `TransmitterMetadataUrl` | derived | By default `<host>/.well-known/ssf-configuration<issuer-path>` (SSF 1.0, section 7.2), falling back to `<issuer>/.well-known/ssf-configuration`. |
 | `TransmitterJwksUrl` | from metadata | Skips metadata discovery for the keys when set. |
 | `AllowInsecureHttp` | `false` | Accepts `http` for the transmitter issuer, the endpoints it publishes and the poll endpoint on any host, with a warning on startup. For development only. |

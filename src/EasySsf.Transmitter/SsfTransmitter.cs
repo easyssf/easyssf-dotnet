@@ -382,7 +382,7 @@ public sealed class SsfTransmitter : IAsyncDisposable
             catch (SsfTransmitterException ex) when (ex.Status == 404)
             {
                 // another node was faster: the stream is gone
-                _logger.LogDebug("Stream {StreamId} was not expired: {Reason}", stream.StreamId, ex.Message);
+                _logger.LogDebug("Stream {StreamId} was not expired: {Reason}", stream.StreamId, SsfUris.ReasonOf(ex));
             }
         }
         return expired;
@@ -457,7 +457,7 @@ public sealed class SsfTransmitter : IAsyncDisposable
                 catch (Exception ex)
                 {
                     // the next look puts right what this one left
-                    _logger.LogWarning("Could not deliver from the outbox of {Issuer}: {Reason}", Settings.Issuer, ex.Message);
+                    _logger.LogWarning("Could not deliver from the outbox of {Issuer}: {Reason}", Settings.Issuer, SsfUris.ReasonOf(ex));
                     try
                     {
                         await Task.Delay(Settings.Outbox.Interval, stopping).ConfigureAwait(false);
@@ -488,7 +488,7 @@ public sealed class SsfTransmitter : IAsyncDisposable
                 }
                 catch (Exception ex)
                 {
-                    _logger.LogWarning("Could not look for inactive streams of {Issuer}: {Reason}", Settings.Issuer, ex.Message);
+                    _logger.LogWarning("Could not look for inactive streams of {Issuer}: {Reason}", Settings.Issuer, SsfUris.ReasonOf(ex));
                     try
                     {
                         await Task.Delay(TimeSpan.FromSeconds(1), stopping).ConfigureAwait(false);
@@ -571,7 +571,7 @@ public sealed class SsfTransmitter : IAsyncDisposable
         catch (Exception ex)
         {
             // the lease frees it
-            _logger.LogWarning("Could not give the lock of the streams of {Issuer} back, it is free once its lease is over: {Reason}", Settings.Issuer, ex.Message);
+            _logger.LogWarning("Could not give the lock of the streams of {Issuer} back, it is free once its lease is over: {Reason}", Settings.Issuer, SsfUris.ReasonOf(ex));
         }
         finally
         {
@@ -1393,7 +1393,7 @@ public sealed class SsfTransmitter : IAsyncDisposable
             catch (Exception ex)
             {
                 _logger.LogWarning("Could not look at the streams of {Issuer} after publishing, the outbox is put right with its next look: {Reason}",
-                    Settings.Issuer, ex.Message);
+                    Settings.Issuer, SsfUris.ReasonOf(ex));
             }
         }
         Transaction? transaction = Transaction.Current;
@@ -1749,9 +1749,20 @@ public sealed class SsfTransmitter : IAsyncDisposable
         {
             return await pusher.PushAsync(stream.Delivery.EndpointUrl!, header, entry.Set, cancellationToken).ConfigureAwait(false);
         }
-        catch (Exception ex) when (Failed(sending, ex))
+        catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
         {
             throw;
+        }
+        catch (Exception ex)
+        {
+            // a pusher of the application that throws has failed the push, which is tried again
+            // like any other. By its type, whatever the type, in the log and with the entry: what
+            // a pusher or what it calls says is text of somebody else, and may name where it
+            // pushes to. A pusher says what went wrong with its result
+            Failed(sending, ex);
+            string type = ex.GetType().FullName ?? ex.GetType().Name;
+            _logger.LogWarning("The push of SET {Jti} of stream {StreamId} failed: {Reason}", entry.Jti, entry.StreamId, type);
+            return new SsfPushResult(SsfPushOutcome.Failed, "The push failed: " + type, null);
         }
         finally
         {
@@ -1809,7 +1820,8 @@ public sealed class SsfTransmitter : IAsyncDisposable
             foreach (JsonProperty error in errors.EnumerateObject())
             {
                 string? code = error.Value.StringMember(SsfDeliveryProtocol.Err);
-                reported[error.Name] = (code is { Length: <= 64 } && code.All(c => char.IsAsciiLetterOrDigit(c) || c is '_' or '-')) ? code : "an error";
+                // kept with the entry: a code that is known, not whatever a receiver put there
+                reported[error.Name] = SsfDeliveryProtocol.KnownErrorCode(code) ?? "an error";
             }
         }
         DateTimeOffset now = Now;

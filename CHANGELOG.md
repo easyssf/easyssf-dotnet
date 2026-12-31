@@ -451,6 +451,18 @@ prereleases follow the Java development line (`0.7.0-alpha.N` alongside `0.7.0-S
 
 ### Fixed
 
+- Experimental transmitter: text of somebody else is not kept or logged. With an entry of the
+  outbox a refused push kept whatever word the receiver had put where an error code belongs, a
+  header it echoed for instance: it keeps a code that is known, and `invalid_request` otherwise,
+  for a SET a poll reports as well. A pusher of the application that threw ended the whole look
+  through the outbox with its message in the log; it has failed the push now, which is tried
+  again, and is named by its type, in the log and with the entry. An HTTP handler that fails with
+  another exception than `HttpRequestException` while a SET is pushed, or while the metadata, the
+  keys or the introspection of an authorization server are read, is a call that failed.
+- Experimental transmitter: user information is refused in the issuer of the transmitter, in the
+  issuer of an authorization server and in the URLs of one that are called, and a push endpoint
+  with user information is never pushed to. `DbSsfStreamStore` reads a stream that was kept with
+  such an endpoint as one that names none, so that it does not keep the others from being read.
 - Experimental transmitter: `SsfEndpointRequest` and `SsfAuthenticationRequest` are records, and
   the text of a record has all its members: the `Authorization` header, the DPoP proof and the
   body of a request were printed by whatever logged one. Their text has the method, the URL

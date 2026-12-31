@@ -198,9 +198,15 @@ public sealed class IntrospectionSsfReceiverAuthenticator : AccessTokenSsfReceiv
             JsonElement json = SsfJson.Parse(await response.Content.ReadAsByteArrayAsync(cancellationToken).ConfigureAwait(false));
             return (json.ValueKind == JsonValueKind.Object) ? json : null;
         }
-        catch (Exception ex) when (ex is HttpRequestException or JsonException || (ex is OperationCanceledException && !cancellationToken.IsCancellationRequested))
+        catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
         {
-            // an authorization server that cannot be asked vouches for nobody
+            throw;
+        }
+        catch (Exception)
+        {
+            // an authorization server that cannot be asked vouches for nobody, whatever the call
+            // failed with: an HTTP handler of the application may throw another exception than
+            // HttpRequestException, and name the URL in it
             return null;
         }
     }
