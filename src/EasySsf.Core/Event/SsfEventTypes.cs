@@ -225,7 +225,9 @@ public static class SsfEventTypes
                 $"An event type alias must be a name without ':' or '/' and surrounding whitespace: '{alias}'",
                 nameof(alias));
         }
-        if (string.IsNullOrWhiteSpace(uri) || !uri.Contains(':') || uri != uri.Trim())
+        // RFC 8417, section 2.2: an event type is a URI. A text with a colon is not one yet, and
+        // the alias would stand for it wherever event types are listed
+        if (string.IsNullOrWhiteSpace(uri) || uri != uri.Trim() || !IsAbsoluteUri(uri))
         {
             throw new ArgumentException($"An event type must be an absolute URI: '{uri}'", nameof(uri));
         }
@@ -413,10 +415,19 @@ public static class SsfEventTypes
     /// has a constant for, and the name of a family an application registered is the event types
     /// it registered for it. This is for what an application says: what a peer sent is event
     /// types and is not read this way.
+    /// <para>
+    /// A name that is none of these is refused, and not taken for an event type as
+    /// <see cref="Resolve"/> takes it: an alias that is misspelled would otherwise be requested of
+    /// a transmitter, or published in the metadata of one, as an event type that is no URI (RFC
+    /// 8417, section 2.2). An alias is found in any case, as <see cref="ResolveName"/> finds it.
+    /// </para>
     /// </summary>
     /// <param name="names">aliases, URIs and names of families</param>
     /// <returns>the event type URIs, each once, in the order they were named</returns>
-    /// <exception cref="ArgumentException">if a family is named that has no event types known by name, which would be a list of nothing</exception>
+    /// <exception cref="ArgumentException">
+    /// if a name is no event type, alias or family, or if a family is named that has no event
+    /// types known by name, which would be a list of nothing
+    /// </exception>
     public static IReadOnlyList<string> ResolveAll(IEnumerable<string> names)
     {
         ArgumentNullException.ThrowIfNull(names);
@@ -426,7 +437,8 @@ public static class SsfEventTypes
         {
             if (SsfEventFamily.Named(name) is not { } family)
             {
-                string eventType = Resolve(name);
+                string eventType = ResolveName(name) ?? throw new ArgumentException($"'{name}' is no event type: not the URI of one, no alias and not"
+                    + $" the name of an event family ({string.Join(", ", SsfEventFamily.Names)})", nameof(names));
                 if (seen.Add(eventType))
                 {
                     resolved.Add(eventType);

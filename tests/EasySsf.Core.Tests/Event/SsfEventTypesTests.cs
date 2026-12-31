@@ -376,4 +376,34 @@ public class SsfEventTypesTests
         // the alias is there to be named all the same
         Assert.Equal("https://vendor.example/events/thing-happened", SsfEventTypes.Resolve("VendorThingHappened"));
     }
+
+    /// <summary>
+    /// Where event types are listed by the application, a name that is none is refused: a
+    /// misspelled alias is no event type to ask a transmitter for, or to publish in the metadata
+    /// of one.
+    /// </summary>
+    [Fact]
+    public void NameThatIsNoEventTypeIsRefusedWhereEventTypesAreListed()
+    {
+        foreach (string name in new[] { "CaepSesionRevoked", "session-revoked", "Caep Session Revoked", "", " " })
+        {
+            ArgumentException ex = Assert.Throws<ArgumentException>(() => SsfEventTypes.ResolveAll(["CaepSessionRevoked", name]));
+            Assert.Contains("is no event type", ex.Message);
+        }
+        // an alias in any case, a URI of the application and a family are what they were
+        Assert.Equal([SsfEventTypes.CaepSessionRevoked, "https://events.example/own", "urn:example:own"],
+            SsfEventTypes.ResolveAll(["caepsessionrevoked", "https://events.example/own", "urn:example:own"]));
+        Assert.NotEmpty(SsfEventTypes.ResolveAll(["risc"]));
+    }
+
+    /// <summary>
+    /// RFC 8417, section 2.2: an event type is a URI. A text with a colon is not one yet.
+    /// </summary>
+    [Fact]
+    public void AliasIsRegisteredForAnAbsoluteUriOnly()
+    {
+        Assert.Throws<ArgumentException>(() => SsfEventTypes.RegisterAlias("FleetVehicleStoppedCheck", "https://events.example/vehicle stopped"));
+        Assert.Throws<ArgumentException>(() => SsfEventTypes.RegisterAlias("FleetVehicleStoppedCheck", "no uri: at all"));
+        Assert.Throws<ArgumentException>(() => SsfEventTypes.ResolveAll(["fleetvehiclestoppedcheck"]));
+    }
 }

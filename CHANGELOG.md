@@ -40,6 +40,13 @@ prereleases follow the Java development line (`0.7.0-alpha.N` alongside `0.7.0-S
 
 ### Breaking changes
 
+- **A name that is no event type is refused where event types are listed.**
+  `SsfEventTypes.ResolveAll` took a name that is no alias, no family and no URI for an event type,
+  as `Resolve` does, so a misspelled alias in `Stream:EventsRequested`, `EventsSupported` or the
+  `Events` of a registration was requested of a transmitter, or published in the metadata of one,
+  as an event type that is no URI (RFC 8417, section 2.2). It fails with the name now, and an
+  alias is found in any case. `SsfEventTypes.RegisterAlias` takes an absolute URI only, not any
+  text with a colon.
 - **The access of the database stores to a database is in `EasySsf.Core`.** `ISsfDbOperations`,
   `SsfDbException`, `SsfDbDuplicateKeyException` and `DataSourceSsfDbOperations` moved from the
   package `EasySsf.Receiver.Data` and its namespace to `EasySsf.Core`, namespace
