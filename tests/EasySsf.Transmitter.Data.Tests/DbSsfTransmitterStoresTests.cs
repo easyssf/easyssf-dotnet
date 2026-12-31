@@ -526,6 +526,40 @@ public sealed class DbSsfTransmitterStoresTests
 
     // ---- the streams
 
+    /// <summary>
+    /// A push endpoint with user information is refused when a stream names it. A stream that was
+    /// kept with one before that was so must not keep the store from reading the others, and
+    /// with it the transmitter from delivering any event: its endpoint counts as not named.
+    /// </summary>
+    [Theory]
+    [MemberData(nameof(Databases))]
+    public async Task StreamKeptWithUserInformationInItsEndpointDoesNotKeepTheOthersFromBeingRead(string kind)
+    {
+        await using TestDatabase database = await OpenAsync(kind);
+        DbSsfStreamStore streams = new(database.Db, Issuer);
+        SsfStreamRequest request = SsfStreamRequest.CreateBuilder()
+            .Delivery(SsfStreamDelivery.Push(new Uri("https://receiver.example/ssf/push")).WithAuthorizationHeader("Bearer push-secret"))
+            .EventsRequested("CaepSessionRevoked")
+            .Description("from before")
+            .Build();
+        SsfEventStream stream = new("stream-1", "receiver", request, [SsfEventTypes.CaepSessionRevoked], SsfStreamState.Enabled, null, 0,
+            DateTimeOffset.FromUnixTimeSeconds(1_800_000_000), DateTimeOffset.FromUnixTimeSeconds(1_800_000_000), null);
+        await streams.SaveAsync(stream);
+        await streams.SaveAsync(stream with { StreamId = "stream-2", Receiver = "other" });
+        // as a release before this one stored it
+        await database.ExecuteAsync("UPDATE EASYSSF_STREAM SET REQUEST = REPLACE(REQUEST, 'https://receiver.example', 'https://user:pw0rd@receiver.example')"
+            + " WHERE RECEIVER = 'receiver'");
+
+        IReadOnlyList<SsfEventStream> all = await streams.ListAsync();
+        Assert.Equal(["stream-1", "stream-2"], all.Select(one => one.StreamId).Order());
+        SsfEventStream kept = (await streams.FindAsync("stream-1"))!;
+        Assert.True(kept.Delivery.IsPush);
+        Assert.Null(kept.Delivery.EndpointUrl);
+        Assert.Equal("Bearer push-secret", kept.Delivery.AuthorizationHeader);
+        Assert.Equal("from before", kept.Request.Description);
+        Assert.Equal(new Uri("https://receiver.example/ssf/push"), (await streams.FindAsync("stream-2"))!.Delivery.EndpointUrl);
+    }
+
     [Theory]
     [MemberData(nameof(Databases))]
     public async Task StreamIsReadBackAsItWasStored(string kind)

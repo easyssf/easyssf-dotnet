@@ -116,7 +116,8 @@ public sealed record SsfStreamRequest
 
     /// <summary>
     /// Reads the members a receiver supplies out of what a peer sent, leniently: a member that
-    /// cannot be read counts as not named.
+    /// cannot be read counts as not named. So does the endpoint of a delivery that has user
+    /// information, which no request is made with.
     /// </summary>
     /// <param name="claims">a stream configuration or a request, may be <see langword="null"/></param>
     public static SsfStreamRequest From(JsonElement? claims)
@@ -126,7 +127,15 @@ public sealed record SsfStreamRequest
         {
             return builder.Build();
         }
-        builder.Delivery(SsfStreamDelivery.From(members.Member("delivery")));
+        SsfStreamDelivery? delivery = SsfStreamDelivery.From(members.Member("delivery"));
+        if (delivery is not null && SsfStreamDelivery.HasUserInformation(delivery.EndpointUrl))
+        {
+            // no request is made with such an endpoint, see SsfStreamDelivery.Push: it counts as
+            // not named. A transmitter may have kept such a stream from before that was so, and
+            // reads its streams with this
+            delivery = new SsfStreamDelivery(delivery.Method, null, delivery.AuthorizationHeader, delivery.AdditionalProperties);
+        }
+        builder.Delivery(delivery);
         if (members.Member("events_requested") is { ValueKind: JsonValueKind.Array })
         {
             builder.Requested = AsSent(members.StringArrayMember("events_requested"));
@@ -298,8 +307,12 @@ public sealed record SsfStreamRequest
         /// <summary>
         /// How the SETs are delivered, <see langword="null"/> to leave it open.
         /// </summary>
+        /// <exception cref="ArgumentException">if the endpoint of the delivery has user information, see <see cref="SsfStreamDelivery.Push"/></exception>
         public Builder Delivery(SsfStreamDelivery? delivery)
         {
+            // also for a delivery that was made with its constructor: what a receiver asks a
+            // transmitter to push to has no user information
+            SsfStreamDelivery.RequireNoUserInformation(delivery?.EndpointUrl);
             _delivery = delivery;
             return this;
         }

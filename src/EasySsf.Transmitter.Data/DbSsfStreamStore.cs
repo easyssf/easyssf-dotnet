@@ -168,7 +168,18 @@ public sealed class DbSsfStreamStore : ISsfStreamStore
     /// </summary>
     private static SsfStreamRequest Request(JsonElement stored)
     {
-        SsfStreamRequest request = SsfStreamRequest.Parse(stored);
+        SsfStreamRequest request;
+        try
+        {
+            request = SsfStreamRequest.Parse(stored);
+        }
+        catch (SsfStreamRequestException)
+        {
+            // what a release before this one took and this one refuses, a push endpoint with user
+            // information for instance: read leniently, where such a member counts as not named,
+            // so that one stream does not keep the store from reading the others
+            request = SsfStreamRequest.From(stored);
+        }
         if (request.Delivery is { } delivery && stored.Member("delivery") is { ValueKind: JsonValueKind.Object } storedDelivery)
         {
             foreach (JsonProperty member in storedDelivery.EnumerateObject())

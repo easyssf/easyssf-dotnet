@@ -348,4 +348,49 @@ public class SsfStreamRequestTests
         Assert.Equal("{\"stream_id\":\"stream-1\",\"status\":\"paused\",\"reason\":\"maintenance\"}", paused.ToJsonObject().ToJsonString());
         Assert.Equal("{\"stream_id\":\"stream-1\",\"status\":\"enabled\"}", new SsfStreamStatus("stream-1", "enabled", null).ToJsonObject().ToJsonString());
     }
+
+    /// <summary>
+    /// A push is authorized with the authorization_header of the stream (SSF 1.0, section 6.1.1).
+    /// A password in the URL of the push endpoint is refused, from a receiver and where an
+    /// application builds the request.
+    /// </summary>
+    [Fact]
+    public void PushEndpointWithUserInformationIsRefused()
+    {
+        Uri withPassword = new("https://user:pw0rd@receiver.example/push");
+        SsfStreamRequestException refused = Assert.Throws<SsfStreamRequestException>(() => SsfStreamDelivery.Parse(SsfJson.Parse(
+            "{\"method\":\"" + SsfDeliveryMethods.PushUri + "\",\"endpoint_url\":\"" + withPassword.OriginalString + "\"}")));
+        Assert.Contains("user information", refused.Message);
+        Assert.DoesNotContain("pw0rd", refused.Message);
+        foreach (Action build in new Action[]
+        {
+            () => SsfStreamDelivery.Push(withPassword),
+            () => SsfStreamDelivery.Push(new Uri("https://receiver.example/push")).WithEndpointUrl(withPassword),
+            // also for a delivery that was made with its constructor
+            () => SsfStreamRequest.CreateBuilder().Delivery(new SsfStreamDelivery(SsfDeliveryMethods.PushUri, withPassword, null)),
+        })
+        {
+            ArgumentException ex = Assert.Throws<ArgumentException>(build);
+            Assert.Contains("user information", ex.Message);
+            Assert.DoesNotContain("pw0rd", ex.Message);
+        }
+    }
+
+    /// <summary>
+    /// A transmitter reads the streams it keeps leniently. One of before user information was
+    /// refused must not keep it from reading the others: its endpoint counts as not named, and
+    /// the rest of the request is read.
+    /// </summary>
+    [Fact]
+    public void EndpointWithUserInformationCountsAsNotNamedWhenReadLeniently()
+    {
+        SsfStreamRequest read = SsfStreamRequest.From(SsfJson.Parse("{\"delivery\":{\"method\":\"" + SsfDeliveryMethods.PushUri
+            + "\",\"endpoint_url\":\"https://user:pw0rd@receiver.example/push\",\"authorization_header\":\"Bearer kept\"},\"description\":\"from before\"}"));
+        SsfStreamDelivery delivery = read.Delivery!;
+        Assert.True(delivery.IsPush);
+        Assert.Null(delivery.EndpointUrl);
+        Assert.Equal("Bearer kept", delivery.AuthorizationHeader);
+        Assert.Equal("from before", read.Description);
+        Assert.DoesNotContain("pw0rd", read.ToJsonObject().ToJsonString());
+    }
 }

@@ -40,6 +40,14 @@ prereleases follow the Java development line (`0.7.0-alpha.N` alongside `0.7.0-S
 
 ### Breaking changes
 
+- **A push endpoint with user information is refused.** A push is authorized with the
+  `authorization_header` of the stream (SSF 1.0, section 6.1.1), not with a password in the URL,
+  which RFC 9110, section 4.2.4 deprecates and which ends up wherever the URL of a stream does.
+  `SsfStreamDelivery.Push`, `WithEndpointUrl`, `SsfStreamRequest.Builder.Delivery` and
+  `SsfStreamDelivery.Parse`, which a transmitter reads the request of a receiver with, refuse
+  one. `SsfStreamRequest.From`, which reads leniently, takes such an endpoint for one that is not
+  named, so that a stream a transmitter kept from before does not keep it from reading the
+  others.
 - **A name that is no event type is refused where event types are listed.**
   `SsfEventTypes.ResolveAll` took a name that is no alias, no family and no URI for an event type,
   as `Resolve` does, so a misspelled alias in `Stream:EventsRequested`, `EventsSupported` or the

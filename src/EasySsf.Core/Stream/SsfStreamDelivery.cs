@@ -83,12 +83,45 @@ public sealed record SsfStreamDelivery
     }
 
     /// <summary>
+    /// Whether a URL has user information, a name and perhaps a password before its host.
+    /// </summary>
+    internal static bool HasUserInformation(Uri? url)
+    {
+        return url is { IsAbsoluteUri: true, UserInfo.Length: > 0 }
+            // not what .NET made of the URL only: an empty name before the @ is user information as well
+            || (url is not null && Authority(url.OriginalString).Contains('@'));
+    }
+
+    private static string Authority(string url)
+    {
+        int start = url.IndexOf("://", StringComparison.Ordinal);
+        if (start < 0)
+        {
+            return "";
+        }
+        int end = url.AsSpan(start + 3).IndexOfAny('/', '?', '#');
+        return (end < 0) ? url[(start + 3)..] : url.Substring(start + 3, end);
+    }
+
+    internal static void RequireNoUserInformation(Uri? endpointUrl)
+    {
+        if (HasUserInformation(endpointUrl))
+        {
+            throw new ArgumentException("The endpoint of a delivery must not have user information", nameof(endpointUrl));
+        }
+    }
+
+    /// <summary>
     /// A delivery the transmitter pushes to (RFC 8935).
     /// </summary>
     /// <param name="endpointUrl">the push endpoint of the receiver, as the transmitter reaches it</param>
     public static SsfStreamDelivery Push(Uri endpointUrl)
     {
         ArgumentNullException.ThrowIfNull(endpointUrl);
+        // a push is authorized with the authorization_header of the stream (SSF 1.0, section
+        // 6.1.1), not with a password in the URL, which RFC 9110, section 4.2.4 deprecates and
+        // which ends up wherever the URL of a stream does
+        RequireNoUserInformation(endpointUrl);
         return new SsfStreamDelivery(SsfDeliveryMethods.PushUri, endpointUrl, null);
     }
 
@@ -118,7 +151,8 @@ public sealed record SsfStreamDelivery
     /// </summary>
     /// <exception cref="SsfStreamRequestException">
     /// if the delivery is no object, names no method, has an <c>endpoint_url</c> that is no
-    /// absolute URL or none for a push, or an <c>authorization_header</c> that is no string
+    /// absolute URL or has user information, none for a push, or an <c>authorization_header</c>
+    /// that is no string
     /// </exception>
     public static SsfStreamDelivery Parse(JsonElement delivery)
     {
@@ -138,6 +172,11 @@ public sealed record SsfStreamDelivery
                     || string.IsNullOrEmpty(endpointUrl.Host) || endpointUrl.IsFile)
             {
                 throw new SsfStreamRequestException("delivery.endpoint_url", "must be an absolute URL");
+            }
+            if (HasUserInformation(endpointUrl))
+            {
+                // the authorization_header is what a push is authorized with
+                throw new SsfStreamRequestException("delivery.endpoint_url", "must not have user information");
             }
         }
         // by either name of the method: the one of SSF 1.0 and the one the drafts had
@@ -160,8 +199,10 @@ public sealed record SsfStreamDelivery
     /// <summary>
     /// This delivery with another endpoint, the poll endpoint of the transmitter for instance.
     /// </summary>
+    /// <param name="endpointUrl">the endpoint, <see langword="null"/> for none; without user information, as with <see cref="Push"/></param>
     public SsfStreamDelivery WithEndpointUrl(Uri? endpointUrl)
     {
+        RequireNoUserInformation(endpointUrl);
         return new SsfStreamDelivery(Method, endpointUrl, AuthorizationHeader, AdditionalProperties);
     }
 
