@@ -92,6 +92,7 @@ only the issuer.
 | Endpoint | |
 |---|---|
 | `/.well-known/ssf-configuration` | transmitter metadata, public |
+| `/.well-known/sse-configuration` | the metadata of the legacy profile, public, if the transmitter speaks it |
 | `/jwks` | JWK Set, public |
 | `/streams` | stream configuration |
 | `/status` | stream status |
@@ -120,7 +121,10 @@ everything). See
 [What a receiver may do](../src/EasySsf.Transmitter/README.md#what-a-receiver-may-do).
 
 What the transmitter knows about a receiver beyond its credentials is its registration: which
-events it may get, its audience, and where it may be pushed to. See
+events it may get, its audience, where it may be pushed to, and whether it speaks SSF 1.0 or the
+drafts before it. A receiver of the drafts, Apple Business Manager for instance, gets the
+metadata, the stream and the SETs in their shape, see
+[Receivers of the drafts](../src/EasySsf.Transmitter/README.md#receivers-of-the-drafts). See
 [What a receiver may have](../src/EasySsf.Transmitter/README.md#what-a-receiver-may-have).
 
 ## Publishing events

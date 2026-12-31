@@ -39,6 +39,14 @@ public sealed class SsfTransmitterOptions
     public List<SsfDeliveryMethod> DeliveryMethods { get; } = [];
 
     /// <summary>
+    /// The versions of the protocol the transmitter speaks. Empty, the default, means SSF 1.0
+    /// alone. With <c>SseCaep</c> next to <c>Ssf10</c> it publishes the metadata of the legacy
+    /// profile as well, and the receivers with that <c>Profile</c> get streams and SETs in the
+    /// shape of the drafts.
+    /// </summary>
+    public List<SsfProfile> Profiles { get; } = [];
+
+    /// <summary>
     /// Whether a new stream has all subjects, <c>ALL</c>, or none, <c>NONE</c>.
     /// </summary>
     public string DefaultSubjects { get; set; } = SsfTransmitterSettings.DefaultSubjectsAll;
@@ -121,6 +129,8 @@ public sealed class SsfTransmitterOptions
     internal IReadOnlyList<SsfDeliveryMethod> EffectiveDeliveryMethods
         => (DeliveryMethods.Count > 0) ? DeliveryMethods : [SsfDeliveryMethod.Push, SsfDeliveryMethod.Poll];
 
+    internal IReadOnlyList<SsfProfile> EffectiveProfiles => (Profiles.Count > 0) ? Profiles : [SsfProfile.Ssf10];
+
     /// <summary>
     /// The metrics of the transmitter.
     /// </summary>
@@ -142,6 +152,7 @@ public sealed class SsfTransmitterOptions
         {
             EventsSupported = (EventsSupported.Count > 0) ? [.. EventsSupported] : defaults.EventsSupported,
             DeliveryMethods = EffectiveDeliveryMethods,
+            Profiles = EffectiveProfiles,
             DefaultSubjects = DefaultSubjects,
             SubjectManagementEnabled = SubjectManagementEnabled,
             MaxStreamsPerReceiver = MaxStreamsPerReceiver,
@@ -359,6 +370,13 @@ public sealed class SsfTransmitterReceiverOptions
     public bool? TracePropagation { get; set; }
 
     /// <summary>
+    /// The version of the protocol the receiver speaks: <c>Ssf10</c>, the default, or
+    /// <c>SseCaep</c> for a receiver of the drafts, which the transmitter has to speak as well
+    /// (<c>Profiles</c>).
+    /// </summary>
+    public SsfProfile Profile { get; set; } = SsfProfile.Ssf10;
+
+    /// <summary>
     /// What the transmitter knows of the receiver, as it is registered when the application
     /// starts.
     /// </summary>
@@ -381,6 +399,7 @@ public sealed class SsfTransmitterReceiverOptions
             VerifyStreamAfterCreation = VerifyStreamAfterCreation,
             VerificationRegardlessOfStatus = VerificationRegardlessOfStatus,
             TracePropagation = TracePropagation,
+            Profile = Profile,
         };
     }
 }

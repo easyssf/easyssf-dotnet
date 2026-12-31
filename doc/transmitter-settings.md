@@ -38,6 +38,7 @@ What it is and what it offers; this is what its metadata is made of.
 | `Issuer` | | The issuer: `https`, with a host, without query, fragment or user information; `http` on a loopback address only. Its path is where the endpoints are. Required. |
 | `EventsSupported` | CAEP, RISC, SCIM | The event types the transmitter can send: aliases, URIs, or the name of an event family for all its event types. |
 | `DeliveryMethods` | `Push`, `Poll` | The delivery methods it offers. |
+| `Profiles` | `Ssf10` | The versions of the protocol it speaks. With `SseCaep` next to `Ssf10` it publishes the metadata of the legacy profile as well, and the receivers with that `Profile` get streams and SETs in the shape of the drafts, see [Receivers of the drafts](../src/EasySsf.Transmitter/README.md#receivers-of-the-drafts). |
 | `DefaultSubjects` | `ALL` | Whether a new stream has all subjects or none (`NONE`). |
 | `SubjectManagementEnabled` | `true` | Whether receivers add subjects to their streams and remove them. `false`: the transmitter has no Add Subject and no Remove Subject Endpoint (404) and its metadata names none, which SSF 1.0, section 7.1 allows. With `DefaultSubjects` `NONE` a stream then gets the events of the subjects the application registers for it itself only, which is warned of at the start. |
 
@@ -60,6 +61,7 @@ What the transmitter knows of each receiver: its fixed token or its client, and 
 | `Receivers:<name>:InactivityTimeout` | | In place of `InactivityTimeout` for this receiver; zero for a stream that does not expire. |
 | `Receivers:<name>:VerifyStreamAfterCreation` | | In place of `VerifyStreamAfterCreation` for this receiver. |
 | `Receivers:<name>:TracePropagation` | `false` | Whether the pushes to the receiver carry the trace context of the transmitter (`traceparent`), see [Tracing](../src/EasySsf.Transmitter/README.md#tracing). |
+| `Receivers:<name>:Profile` | `Ssf10` | The version of the protocol the receiver speaks: `Ssf10`, or `SseCaep` for a receiver of the drafts, which the transmitter has to speak as well (`Profiles`). |
 | `Receivers:<name>:VerificationRegardlessOfStatus` | `false` | Whether a stream of the receiver gets a verification event while it is paused or disabled as well, see [Stream status](../src/EasySsf.Transmitter/README.md#stream-status). |
 
 ## Access tokens of receivers

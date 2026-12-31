@@ -71,6 +71,25 @@ public sealed class SsfTransmitterSettings
     public IReadOnlyList<SsfDeliveryMethod> DeliveryMethods { get; init; } = [SsfDeliveryMethod.Push, SsfDeliveryMethod.Poll];
 
     /// <summary>
+    /// The versions of the protocol the transmitter speaks, SSF 1.0 by default. With
+    /// <see cref="SsfProfile.SseCaep"/> it publishes the legacy metadata as well, at
+    /// <c>/.well-known/sse-configuration</c>, and the receivers that are registered with that
+    /// profile (<c>SsfReceiverRegistration.Profile</c>) get streams and SETs in the shape of the
+    /// drafts. A receiver that is registered with a profile the transmitter does not speak is one
+    /// of SSF 1.0.
+    /// </summary>
+    /// <exception cref="ArgumentException">if there is none</exception>
+    public IReadOnlyCollection<SsfProfile> Profiles
+    {
+        get;
+        init
+        {
+            ArgumentNullException.ThrowIfNull(value);
+            field = (value.Count > 0) ? [.. value.Distinct()] : throw new ArgumentException("A transmitter speaks one profile at least", nameof(value));
+        }
+    } = [SsfProfile.Ssf10];
+
+    /// <summary>
     /// Whether a new stream has all subjects or none: <see cref="DefaultSubjectsAll"/>, the
     /// default, or <see cref="DefaultSubjectsNone"/>.
     /// </summary>

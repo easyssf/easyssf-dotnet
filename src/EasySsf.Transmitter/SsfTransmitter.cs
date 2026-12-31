@@ -224,6 +224,42 @@ public sealed class SsfTransmitter : IAsyncDisposable
             metadata.AddSubjectEndpoint(Endpoint(AddSubjectPath)).RemoveSubjectEndpoint(Endpoint(RemoveSubjectPath));
         }
         Metadata = metadata.Build();
+        if (settings.Profiles.Contains(SsfProfile.SseCaep))
+        {
+            // the metadata of SSF 1.0 without what the drafts did not have, and with the
+            // delivery methods as the drafts named them
+            JsonObject legacy = JsonObject.Create(Metadata.Claims)!;
+            foreach (string ofSsf in MembersOfSsf10)
+            {
+                legacy.Remove(ofSsf);
+            }
+            legacy["delivery_methods_supported"] = new JsonArray([.. settings.DeliveryMethods.Select(method => (JsonNode)method.LegacyUri())]);
+            _sseMetadata = legacy;
+        }
+    }
+
+    private static readonly string[] MembersOfSsf10 = ["spec_version", "status_endpoint", "authorization_schemes", "default_subjects"];
+
+    private readonly JsonObject? _sseMetadata;
+
+    /// <summary>
+    /// The transmitter metadata of the legacy profile, which is published at
+    /// <c>/.well-known/sse-configuration</c> followed by the path of the issuer, next to the
+    /// metadata of SSF 1.0; <see langword="null"/> for a transmitter that does not speak
+    /// <see cref="SsfProfile.SseCaep"/>.
+    /// </summary>
+    public JsonObject? SseMetadata => (JsonObject?)_sseMetadata?.DeepClone();
+
+    /// <summary>
+    /// Whether a receiver gets its streams and SETs in the shape of the drafts: it is registered
+    /// with the legacy profile, and the transmitter speaks it. A registration may say the drafts
+    /// where the transmitter does not, one that is kept in a store and outlives a change of the
+    /// settings for instance: such a receiver is one of SSF 1.0, as a SET without sub_id is
+    /// nothing a transmitter of SSF 1.0 sends.
+    /// </summary>
+    private bool SpeaksLegacyProfile(SsfReceiverRegistration? registration)
+    {
+        return registration?.Profile == SsfProfile.SseCaep && Settings.Profiles.Contains(SsfProfile.SseCaep);
     }
 
     /// <summary>
@@ -1062,9 +1098,10 @@ public sealed class SsfTransmitter : IAsyncDisposable
     {
         SsfStreamDelivery delivery = request.Delivery ?? SsfStreamDelivery.Poll();
         IReadOnlyCollection<SsfDeliveryMethod> offered = registration?.DeliveryMethodsOutOf(Settings.DeliveryMethods) ?? Settings.DeliveryMethods;
-        if (delivery.DeliveryMethod is not { } method || !offered.Contains(method))
+        // by the names of SSF 1.0; the names of the drafts are for receivers of the drafts
+        if (delivery.DeliveryMethod is not { } method || !offered.Contains(method) || (delivery.HasLegacyMethod && !SpeaksLegacyProfile(registration)))
         {
-            throw new SsfTransmitterException(400, "delivery.method is not one the transmitter offers");
+            throw new SsfTransmitterException(400, "delivery.method must be one of " + string.Join(", ", offered.Order().Select(one => one.Uri())));
         }
         if (method == SsfDeliveryMethod.Push && !Settings.MayPushTo(delivery.EndpointUrl))
         {
@@ -1306,6 +1343,28 @@ public sealed class SsfTransmitter : IAsyncDisposable
         }
     }
 
+    /// <summary>
+    /// The subject of an event of the legacy profile: the members of a complex subject side by
+    /// side, and a simple subject as the <c>user</c>.
+    /// </summary>
+    private static JsonObject SseSubject(JsonObject subjectId)
+    {
+        JsonObject subject = [];
+        if (subjectId["format"] is JsonValue format && format.TryGetValue(out string? name) && name == "complex")
+        {
+            foreach ((string member, JsonNode? value) in subjectId)
+            {
+                if (member != "format")
+                {
+                    subject[member] = value?.DeepClone();
+                }
+            }
+            return subject;
+        }
+        subject["user"] = subjectId;
+        return subject;
+    }
+
     private const string Queued = "queued";
 
     private const string Duplicate = "duplicate";
@@ -1335,7 +1394,10 @@ public sealed class SsfTransmitter : IAsyncDisposable
             audience.Add((JsonNode)one);
         }
         claims["aud"] = audience;
-        if (txn is not null)
+        // a receiver of the drafts gets a SET of the shape it knows: no sub_id and no txn, which
+        // the drafts did not have, and the subject in the event
+        bool sse = SpeaksLegacyProfile(registration);
+        if (txn is not null && !sse)
         {
             claims["txn"] = txn;
         }
@@ -1361,8 +1423,17 @@ public sealed class SsfTransmitter : IAsyncDisposable
             }
         }
         subjectId ??= [];
-        claims["sub_id"] = (subjectId.Parent is null) ? subjectId : subjectId.DeepClone();
-        claims["events"] = new JsonObject { [ssfEvent.EventType] = (payload.Parent is null) ? payload : payload.DeepClone() };
+        subjectId = (JsonObject)((subjectId.Parent is null) ? subjectId : subjectId.DeepClone());
+        payload = (JsonObject)((payload.Parent is null) ? payload : payload.DeepClone());
+        if (sse)
+        {
+            payload["subject"] = SseSubject(subjectId);
+        }
+        else
+        {
+            claims["sub_id"] = subjectId;
+        }
+        claims["events"] = new JsonObject { [ssfEvent.EventType] = payload };
         // what is built is read back the way a receiver reads it
         SsfEventToken.Parse(SsfJson.ToElement(claims));
         SsfOutboxStatus status = (!aboutStream && stream.Status == SsfStreamState.Paused) ? SsfOutboxStatus.Held : SsfOutboxStatus.Pending;
@@ -1855,7 +1926,11 @@ public sealed class SsfTransmitter : IAsyncDisposable
     /// <exception cref="SsfTransmitterException">400 for a request that cannot be read, of which nothing is acknowledged then; 404 if the receiver has no such stream</exception>
     public async Task<JsonObject> PollAsync(string receiver, string streamId, JsonElement body, CancellationToken cancellationToken = default)
     {
-        await StreamOfAsync(receiver, streamId, cancellationToken).ConfigureAwait(false);
+        if ((await StreamOfAsync(receiver, streamId, cancellationToken).ConfigureAwait(false)).Delivery.IsPush)
+        {
+            // a stream that is pushed has no poll endpoint: its configuration names none
+            throw new SsfTransmitterException(404, "The stream is not polled");
+        }
         // the request is read to its end before anything is acknowledged
         if (body.ValueKind != JsonValueKind.Object)
         {

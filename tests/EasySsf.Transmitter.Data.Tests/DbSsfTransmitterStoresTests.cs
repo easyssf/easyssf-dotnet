@@ -779,9 +779,12 @@ public sealed class DbSsfTransmitterStoresTests
             Assert.False(await receivers.DeleteAsync("receiver"));
 
             await receivers.SaveAsync(new SsfReceiverRegistration("receiver") { ClientId = "client-1", Description = "Tëst \U0001F600", Events = ["CaepSessionRevoked"] });
-            await receivers.SaveAsync(new SsfReceiverRegistration("Receiver") { Audience = ["https://other.example"] });
+            await receivers.SaveAsync(new SsfReceiverRegistration("Receiver") { Audience = ["https://other.example"], Profile = EasySsf.Core.SsfProfile.SseCaep });
             await receivers.SaveAsync(new SsfReceiverRegistration("another"));
             SsfReceiverRegistration found = (await receivers.FindByNameAsync("receiver"))!;
+            // the version of the protocol a receiver speaks is kept with it
+            Assert.Equal(EasySsf.Core.SsfProfile.Ssf10, found.Profile);
+            Assert.Equal(EasySsf.Core.SsfProfile.SseCaep, (await receivers.FindByNameAsync("Receiver"))!.Profile);
             Assert.Equal("Tëst \U0001F600", found.Description);
             Assert.Equal([SsfEventTypes.CaepSessionRevoked], found.Events);
             Assert.Equal("receiver", (await receivers.FindByClientIdAsync("client-1"))!.Name);

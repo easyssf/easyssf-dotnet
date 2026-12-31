@@ -337,6 +337,28 @@ public sealed class SsfTransmitterAspNetCoreTests : IAsyncLifetime
         Assert.Equal(System.Buffers.Text.Base64Url.EncodeToString(rsa.ExportParameters(false).Modulus), jwk.GetProperty("n").GetString());
     }
 
+    /// <summary>
+    /// A transmitter that speaks the legacy profile publishes its metadata for the receivers of
+    /// the drafts as well, a public document like the other one; one that does not has no such
+    /// document.
+    /// </summary>
+    [Fact]
+    public async Task MetadataOfTheLegacyProfileIsServedByATransmitterThatSpeaksIt()
+    {
+        (WebApplication speaking, string issuer) = await StartAsync(("EasySsf:Transmitter:Profiles:0", "Ssf10"), ("EasySsf:Transmitter:Profiles:1", "SseCaep"));
+        string legacy = new Uri(issuer).GetLeftPart(UriPartial.Authority) + "/.well-known/sse-configuration/tenants/acme";
+        (HttpStatusCode status, JsonElement? metadata, _) = await CallAsync(HttpMethod.Get, legacy, null);
+        Assert.Equal(HttpStatusCode.OK, status);
+        Assert.Equal(issuer, metadata!.Value.GetProperty("issuer").GetString());
+        Assert.False(metadata.Value.TryGetProperty("spec_version", out _));
+        Assert.Equal("https://schemas.openid.net/secevent/risc/delivery-method/push", metadata.Value.GetProperty("delivery_methods_supported")[0].GetString());
+        await speaking.DisposeAsync();
+
+        (_, string other) = await StartAsync();
+        Assert.Equal(HttpStatusCode.NotFound,
+            (await _http.GetAsync(new Uri(other).GetLeftPart(UriPartial.Authority) + "/.well-known/sse-configuration/tenants/acme")).StatusCode);
+    }
+
     // ---- health and metrics
 
     [Fact]

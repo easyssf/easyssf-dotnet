@@ -197,6 +197,23 @@ public sealed class SsfTransmitterHostingTests
         await host.StopAsync();
     }
 
+    [Fact]
+    public async Task TransmitterSpeaksTheProfilesAndKnowsTheReceiversOfTheDraftsAsTheConfigurationSays()
+    {
+        using IHost defaults = Host();
+        Assert.Equal([EasySsf.Core.SsfProfile.Ssf10], defaults.Services.GetRequiredService<SsfTransmitter>().Settings.Profiles);
+
+        // an environment variable loses the case of a value
+        using IHost host = Host(null, ("EasySsf:Transmitter:Profiles:0", "Ssf10"), ("EasySsf:Transmitter:Profiles:1", "ssecaep"),
+            ("EasySsf:Transmitter:Receivers:receiver:Profile", "SseCaep"));
+        SsfTransmitter transmitter = host.Services.GetRequiredService<SsfTransmitter>();
+        Assert.Equal([EasySsf.Core.SsfProfile.Ssf10, EasySsf.Core.SsfProfile.SseCaep], transmitter.Settings.Profiles);
+        Assert.NotNull(transmitter.SseMetadata);
+        await host.StartAsync();
+        Assert.Equal(EasySsf.Core.SsfProfile.SseCaep, (await transmitter.Registrations.FindByNameAsync("receiver"))!.Profile);
+        await host.StopAsync();
+    }
+
     // ---- a worker
 
     [Fact]

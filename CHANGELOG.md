@@ -117,6 +117,16 @@ prereleases follow the Java development line (`0.7.0-alpha.N` alongside `0.7.0-S
 
 ### Added
 
+- Experimental transmitter: the legacy profile of the drafts that were published as the Shared
+  Signals and Events Framework (`SsfProfile.SseCaep`), for receivers that never moved on, Apple
+  Business Manager and Apple School Manager for instance. A transmitter that speaks it
+  (`SsfTransmitterSettings.Profiles`, `EasySsf:Transmitter:Profiles`) publishes the metadata of
+  the drafts at `/.well-known/sse-configuration`, and a receiver that is registered with it
+  (`SsfReceiverRegistration.Profile`, `Receivers:<name>:Profile`) names the delivery methods as
+  the drafts did and gets SETs without `sub_id` and `txn`, with the subject in the event.
+  **Changed with it:** a delivery method named as the drafts did is refused with 400 from every
+  other receiver, where it was taken before, and a poll of a stream that is pushed is answered
+  with 404, as the Java library answers it, where it was answered with no SETs.
 - `SsfDeliveryProtocol.KnownErrorCode` tells an error code of RFC 8935, RFC 6749, RFC 6750 or of
   easyssf from whatever else the other side put where a code belongs, for a message that is
   stored or shown. `SsfDeliveryProtocol.ErrorInvalidState` is the code the receiver refuses a

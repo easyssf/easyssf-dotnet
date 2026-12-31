@@ -188,6 +188,14 @@ public sealed class SsfReceiverRegistration
     public bool? TracePropagation { get; init; }
 
     /// <summary>
+    /// The version of the protocol the receiver speaks, SSF 1.0 by default. A receiver of
+    /// <see cref="SsfProfile.SseCaep"/> names the delivery methods as the drafts did and gets
+    /// its SETs in their shape, from a transmitter that speaks that profile
+    /// (<c>SsfTransmitterSettings.Profiles</c>); from any other it is a receiver of SSF 1.0.
+    /// </summary>
+    public SsfProfile Profile { get; init; } = SsfProfile.Ssf10;
+
+    /// <summary>
     /// The status a stream of this receiver has when it was created. A stream is enabled then, so
     /// that it delivers from the start, unless this says otherwise: paused for a receiver whose
     /// stream is looked at before it is delivered to, which keeps what is published meanwhile, or
@@ -287,6 +295,8 @@ public sealed class SsfReceiverRegistration
         {
             json["trace_propagation"] = propagated;
         }
+        // always, in the words of the Java library, which reads the registrations of a table both share
+        json["profile"] = Profile.Value();
         json["attributes"] = JsonObject.Create(Attributes);
         return json;
     }
@@ -302,8 +312,8 @@ public sealed class SsfReceiverRegistration
     }
 
     /// <summary>
-    /// A registration from the JSON of <see cref="ToJsonObject"/>. What this library does not have,
-    /// the profile of the Java library for instance, is passed over.
+    /// A registration from the JSON of <see cref="ToJsonObject"/>. What this library does not have
+    /// is passed over.
     /// </summary>
     /// <exception cref="ArgumentException">if it is no registration: no object, or without a name</exception>
     public static SsfReceiverRegistration Parse(JsonElement json)
@@ -335,6 +345,8 @@ public sealed class SsfReceiverRegistration
             DefaultStreamStatus = SsfStreamStates.From(json.StringMember("default_stream_status")),
             VerificationRegardlessOfStatus = Flag(json, "verification_regardless_of_status"),
             TracePropagation = Flag(json, "trace_propagation"),
+            // one that was stored before there were profiles, or with one this library does not know
+            Profile = SsfProfiles.From(json.StringMember("profile")) ?? SsfProfile.Ssf10,
             Attributes = (json.Member("attributes") is { ValueKind: JsonValueKind.Object } attributes) ? attributes : SsfJson.EmptyObject,
         };
     }

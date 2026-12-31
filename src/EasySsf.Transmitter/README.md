@@ -215,6 +215,7 @@ change it, and sees it only in what its stream configuration says the stream can
 | `VerifyStreamAfterCreation` | gets a verification event for a stream it just created, or gets none, in place of what the transmitter says |
 | `VerificationRegardlessOfStatus` | gets a verification event for a paused and a disabled stream too, see [Stream status](#stream-status) |
 | `TracePropagation` | gets the trace context of the transmitter with its pushes and can continue the trace of an event; not by default, as it tells the receiver the trace identifiers of the transmitter, see [Tracing](#tracing) |
+| `Profile` | speaks SSF 1.0 (`Ssf10`), or the drafts before it (`SseCaep`), see [Receivers of the drafts](#receivers-of-the-drafts) |
 | `ClientId` | is known by the access tokens of this client, see `SsfAccessTokenOptions.Registrations` |
 | `Description`, `Attributes` | for whoever operates the transmitter; the transmitter does not look at them |
 
@@ -232,6 +233,33 @@ configuration says of them when the application starts, and others can be regist
 runs; with `DbSsfReceiverRegistrationStore` all nodes know them, and so does the application after
 a restart. Removing a registration leaves the streams of the receiver, which is a receiver as
 every one that is not registered from then on.
+
+## Receivers of the drafts
+
+Some receivers were built against the drafts that were published as the Shared Signals and Events
+Framework (SSE) and never moved on; Apple Business Manager and Apple School Manager are such
+receivers. A transmitter speaks to them next to its receivers of SSF 1.0 if it is told to, and
+if the receiver is registered as one of them:
+
+```csharp
+SsfTransmitterSettings settings = new("https://idp.example")
+{
+    Profiles = [SsfProfile.Ssf10, SsfProfile.SseCaep],
+};
+await transmitter.Registrations.SaveAsync(new SsfReceiverRegistration("apple") { Profile = SsfProfile.SseCaep });
+```
+
+| | For a receiver of the legacy profile (`SsfProfile.SseCaep`) |
+|---|---|
+| Metadata | at `/.well-known/sse-configuration`, before the path of the issuer: the metadata of SSF 1.0 without `spec_version`, `status_endpoint`, `authorization_schemes` and `default_subjects`, and with the delivery methods as the drafts named them. A public document like the other one. |
+| Stream | the delivery method may be named as the drafts did (`https://schemas.openid.net/secevent/risc/delivery-method/push`, `.../poll`), and the stream configuration answers with the name the receiver used. |
+| SET | no `sub_id` and no `txn`, which the drafts did not have; the subject is in the event, as its `subject`: the members of a complex subject side by side, a simple subject as the `user`. |
+
+A receiver of SSF 1.0 notices nothing of it: its SETs are the ones of SSF 1.0, and a request that
+names a delivery method as the drafts did is refused with 400. So is one of a receiver that is
+registered with the legacy profile at a transmitter that does not speak it, and its SETs are the
+ones of SSF 1.0 there: a registration is kept in a store and may outlive a change of the settings,
+and a SET without `sub_id` is nothing a transmitter of SSF 1.0 sends.
 
 ## Which streams an event is for
 
@@ -722,7 +750,6 @@ Compared with the transmitter of easyssf for Java, this version leaves out:
 
 - several transmitters behind one set of endpoints, added and removed while the application runs
   (`SsfTransmitters` there): an application has one transmitter;
-- of a registration: the profile of a receiver, and with it the legacy SSE profile;
 - an authorizer of its own for what whoever operates a transmitter does: who may operate the
   outbox is the authorization of ASP.NET Core here, and who may operate the streams is for what
   calls `StreamAdministration` to decide;

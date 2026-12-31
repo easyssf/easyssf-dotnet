@@ -3,6 +3,7 @@ using System.Text;
 using System.Text.Json;
 using System.Text.Json.Nodes;
 
+using EasySsf.Core;
 using EasySsf.Core.Stream;
 using EasySsf.Core.Support;
 using EasySsf.Transmitter.Auth;
@@ -97,6 +98,17 @@ public sealed class SsfTransmitterEndpoints
 
     private const string WellKnown = "/.well-known/ssf-configuration";
 
+    /// <summary>
+    /// Where the metadata of the legacy profile is published, before the path of the issuer, by a
+    /// transmitter that speaks it.
+    /// </summary>
+    public const string SseWellKnownPath = "/.well-known/sse-configuration";
+
+    private bool IsSseMetadata(Uri url)
+    {
+        return url.AbsolutePath == SseWellKnownPath + _path && _transmitter.Settings.Profiles.Contains(SsfProfile.SseCaep);
+    }
+
     private readonly SsfTransmitter _transmitter;
 
     private readonly ISsfReceiverAuthenticator _authenticator;
@@ -134,7 +146,7 @@ public sealed class SsfTransmitterEndpoints
     public bool PermitsCrossOrigin(Uri url)
     {
         ArgumentNullException.ThrowIfNull(url);
-        return CorsEnabled && Handles(url) && (url.AbsolutePath == WellKnown + _path || url.AbsolutePath == _path + "/jwks");
+        return CorsEnabled && Handles(url) && (url.AbsolutePath == WellKnown + _path || url.AbsolutePath == _path + "/jwks" || IsSseMetadata(url));
     }
 
     /// <summary>
@@ -184,7 +196,7 @@ public sealed class SsfTransmitterEndpoints
         {
             return false;
         }
-        return url.AbsolutePath == WellKnown + _path || url.AbsolutePath.StartsWith(_path + "/", StringComparison.Ordinal);
+        return url.AbsolutePath == WellKnown + _path || IsSseMetadata(url) || url.AbsolutePath.StartsWith(_path + "/", StringComparison.Ordinal);
     }
 
     /// <summary>
@@ -199,6 +211,11 @@ public sealed class SsfTransmitterEndpoints
         }
         string method = request.Method.ToUpperInvariant();
         string path = request.Url.AbsolutePath;
+        if (IsSseMetadata(request.Url))
+        {
+            // the metadata of the legacy profile, public like the one of SSF 1.0
+            return PublicDocument(request, method, () => _transmitter.SseMetadata!);
+        }
         if (!_transmitter.Settings.SubjectManagementEnabled && path != WellKnown + _path
                 && path[_path.Length..] is SsfTransmitter.AddSubjectPath or SsfTransmitter.RemoveSubjectPath)
         {

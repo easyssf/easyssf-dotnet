@@ -1,5 +1,6 @@
 using System.Security.Cryptography.X509Certificates;
 
+using EasySsf.Core;
 using EasySsf.Transmitter.Hosting;
 using EasySsf.Transmitter.Http;
 
@@ -40,13 +41,20 @@ public static class SsfTransmitterEndpointRouteBuilderExtensions
         {
             return group;
         }
-        Uri issuer = endpoints.ServiceProvider.GetRequiredService<SsfTransmitter>().Settings.IssuerUri;
+        SsfTransmitterSettings settings = endpoints.ServiceProvider.GetRequiredService<SsfTransmitter>().Settings;
+        Uri issuer = settings.IssuerUri;
         string path = issuer.AbsolutePath.TrimEnd('/');
         // the two public documents have routes of their own, so that they can be told from the
         // endpoints that need a token, see IsolateFromApplicationCors
         group.Map("/.well-known/ssf-configuration" + path, HandleAsync).AllowAnonymous().WithDisplayName("SSF transmitter metadata")
             .WithMetadata(SsfPublicDocument.Instance);
         group.Map(path + "/jwks", HandleAsync).AllowAnonymous().WithDisplayName("SSF transmitter keys").WithMetadata(SsfPublicDocument.Instance);
+        if (settings.Profiles.Contains(SsfProfile.SseCaep))
+        {
+            // the metadata of the legacy profile, for the receivers of the drafts
+            group.Map(SsfTransmitterEndpoints.SseWellKnownPath + path, HandleAsync).AllowAnonymous().WithDisplayName("SSF transmitter metadata of the legacy profile")
+                .WithMetadata(SsfPublicDocument.Instance);
+        }
         group.Map(path + "/{**endpoint}", HandleAsync).AllowAnonymous().WithDisplayName("SSF transmitter");
         return group;
     }
