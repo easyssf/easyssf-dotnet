@@ -226,7 +226,6 @@ public sealed class SsfPushHandler
         catch (SsfTransmitterUnavailableException ex)
         {
             _logger.LogWarning("Could not verify SET, asking the transmitter to deliver it again: {Reason}", ex.Message);
-            _logger.LogDebug(ex, "Cause of the failed SET verification");
             return new SsfPushResponse(503, null);
         }
         catch (SsfEventHandlingException)

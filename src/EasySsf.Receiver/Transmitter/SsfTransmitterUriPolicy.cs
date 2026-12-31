@@ -43,7 +43,12 @@ public sealed partial record SsfTransmitterUriPolicy(bool AllowInsecureHttp)
         Uri uri = Parse(issuer, "Transmitter issuer");
         if (issuer.Contains('?') || issuer.Contains('#'))
         {
-            throw new ArgumentException("Transmitter issuer must not have a query or fragment: " + SsfUris.ForMessage(issuer), nameof(issuer));
+            throw Refused("Transmitter issuer must not have a query or fragment");
+        }
+        if (SsfUris.HasUserInformation(uri))
+        {
+            // an issuer names a transmitter, it is the iss of its SETs: nothing to log in with
+            throw Refused("Transmitter issuer must not have user information");
         }
         CheckScheme(uri, "Transmitter issuer");
         return uri;
@@ -56,13 +61,19 @@ public sealed partial record SsfTransmitterUriPolicy(bool AllowInsecureHttp)
     {
         if (uri is null)
         {
-            throw new ArgumentException(description + " must not be null", nameof(uri));
+            throw Refused(description + " must not be null");
         }
         string value = uri.OriginalString;
         Parse(value, description);
         if (value.Contains('#'))
         {
-            throw new ArgumentException(description + " must not have a fragment: " + SsfUris.ForMessage(value), nameof(uri));
+            throw Refused(description + " must not have a fragment");
+        }
+        if (SsfUris.HasUserInformation(uri))
+        {
+            // nothing of SSF needs it, RFC 9110, section 4.2.4 deprecates it, and a password in a
+            // URL ends up where URLs do
+            throw Refused(description + " must not have user information");
         }
         CheckScheme(uri, description);
     }
@@ -71,11 +82,11 @@ public sealed partial record SsfTransmitterUriPolicy(bool AllowInsecureHttp)
     {
         if (value is null || !Uri.TryCreate(value, UriKind.Absolute, out Uri? uri))
         {
-            throw new ArgumentException(description + " is not a valid URI: " + SsfUris.ForMessage(value));
+            throw Refused(description + " is not a valid URI");
         }
         if (!AbsoluteWithAuthority().IsMatch(value) || string.IsNullOrEmpty(uri.Host))
         {
-            throw new ArgumentException(description + " must be an absolute URI with a host: " + SsfUris.ForMessage(value));
+            throw Refused(description + " must be an absolute URI with a host");
         }
         return uri;
     }
@@ -90,7 +101,17 @@ public sealed partial record SsfTransmitterUriPolicy(bool AllowInsecureHttp)
         {
             return;
         }
-        throw new ArgumentException(description + " must use https: " + SsfUris.ForMessage(uri));
+        throw Refused(description + " must use https");
+    }
+
+    /// <summary>
+    /// A URL the policy refuses, said by the policy: what it says is shown where a message is
+    /// stored, see <see cref="SsfUris.ReasonOf"/>. It never names the URL, which is one of the
+    /// transmitter and may hold a token.
+    /// </summary>
+    private static ArgumentException Refused(string message)
+    {
+        return SsfUris.InOwnWords(new ArgumentException(message));
     }
 
     /// <summary>

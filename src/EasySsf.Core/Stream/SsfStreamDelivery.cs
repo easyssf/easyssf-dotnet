@@ -82,30 +82,9 @@ public sealed record SsfStreamDelivery
         return new SsfStreamDelivery(SsfDeliveryMethods.PollUri, null, null);
     }
 
-    /// <summary>
-    /// Whether a URL has user information, a name and perhaps a password before its host.
-    /// </summary>
-    internal static bool HasUserInformation(Uri? url)
-    {
-        return url is { IsAbsoluteUri: true, UserInfo.Length: > 0 }
-            // not what .NET made of the URL only: an empty name before the @ is user information as well
-            || (url is not null && Authority(url.OriginalString).Contains('@'));
-    }
-
-    private static string Authority(string url)
-    {
-        int start = url.IndexOf("://", StringComparison.Ordinal);
-        if (start < 0)
-        {
-            return "";
-        }
-        int end = url.AsSpan(start + 3).IndexOfAny('/', '?', '#');
-        return (end < 0) ? url[(start + 3)..] : url.Substring(start + 3, end);
-    }
-
     internal static void RequireNoUserInformation(Uri? endpointUrl)
     {
-        if (HasUserInformation(endpointUrl))
+        if (SsfUris.HasUserInformation(endpointUrl))
         {
             throw new ArgumentException("The endpoint of a delivery must not have user information", nameof(endpointUrl));
         }
@@ -173,7 +152,7 @@ public sealed record SsfStreamDelivery
             {
                 throw new SsfStreamRequestException("delivery.endpoint_url", "must be an absolute URL");
             }
-            if (HasUserInformation(endpointUrl))
+            if (SsfUris.HasUserInformation(endpointUrl))
             {
                 // the authorization_header is what a push is authorized with
                 throw new SsfStreamRequestException("delivery.endpoint_url", "must not have user information");

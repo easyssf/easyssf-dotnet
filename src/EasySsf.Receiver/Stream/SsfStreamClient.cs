@@ -4,6 +4,7 @@ using System.Text;
 using System.Text.Json;
 using System.Text.Json.Nodes;
 
+using EasySsf.Core;
 using EasySsf.Core.Metadata;
 using EasySsf.Core.Stream;
 using EasySsf.Core.Support;
@@ -19,9 +20,7 @@ namespace EasySsf.Receiver.Stream;
 /// </summary>
 public sealed class SsfStreamClient
 {
-    private static readonly string[] ErrorMembers = ["err", "error", "description", "error_description"];
-
-    private const int MaxErrorLength = 300;
+    private static readonly string[] ErrorCodeMembers = [SsfDeliveryProtocol.Err, "error"];
 
     private static readonly MediaTypeWithQualityHeaderValue JsonMediaType = new("application/json");
 
@@ -306,13 +305,16 @@ public sealed class SsfStreamClient
 
     /// <summary>
     /// What the transmitter says about a failed call, for the message of the exception, which is
-    /// logged and shown by health checks. Only the error code and description of an error document
-    /// are taken (SSF 1.0 leaves the body of an error response open, transmitters answer with
-    /// <c>err</c> and <c>description</c> or with the <c>error</c> and <c>error_description</c> of
-    /// OAuth 2.0), not the body as it is: a transmitter that echoes the rejected stream
-    /// configuration would put the <c>authorization_header</c> of the push endpoint into the logs.
+    /// logged and shown by health checks: its error code and nothing else (SSF 1.0 leaves the body
+    /// of an error response open, transmitters answer with <c>err</c> or with the <c>error</c> of
+    /// OAuth 2.0), if it is one easyssf knows, see <see cref="SsfDeliveryProtocol.KnownErrorCode"/>:
+    /// a transmitter may put anything where a code belongs, the <c>authorization_header</c> it was
+    /// sent for instance. The description is text of the transmitter, which may quote the request
+    /// with the <c>authorization_header</c> of the push endpoint, or a URL with a token in its
+    /// query, and what such a text holds cannot be told for certain: it is not part of the
+    /// message, and is logged nowhere.
     /// </summary>
-    private static string ErrorOf(string? responseBody, JsonObject? requestBody)
+    private static string ErrorOf(string? responseBody)
     {
         if (string.IsNullOrWhiteSpace(responseBody))
         {
@@ -331,25 +333,38 @@ public sealed class SsfStreamClient
         {
             return "";
         }
-        StringBuilder text = new();
-        foreach (string member in ErrorMembers)
+        foreach (string member in ErrorCodeMembers)
         {
-            if (error.StringMember(member) is { } value && !string.IsNullOrWhiteSpace(value))
+            if (SsfDeliveryProtocol.KnownErrorCode(error.StringMember(member)) is { } code)
             {
-                text.Append((text.Length == 0) ? ": " : ", ").Append(value.Trim());
+                return ": " + code;
             }
         }
-        // a transmitter may quote the URL it was called with, or another one: before the text is
-        // cut, so that no URL is cut in two and left as it is
-        string said = SsfUris.WithoutUrlSecrets(text.ToString())!;
-        string result = (said.Length > MaxErrorLength) ? said[..MaxErrorLength] + "..." : said;
-        // a description may quote the request all the same
-        if (requestBody?["delivery"] is JsonObject delivery && delivery["authorization_header"] is JsonValue header
-                && header.TryGetValue(out string? secret) && !string.IsNullOrEmpty(secret))
+        return "";
+    }
+
+    /// <summary>
+    /// The access token of the provider, which may be one of the application: what it throws is
+    /// said here, see <see cref="SsfTransmitterTokenProviders.ReasonOf"/>.
+    /// </summary>
+    private async Task<string?> AccessTokenAsync(HttpMethod method, bool invalidatePrevious, CancellationToken cancellationToken)
+    {
+        try
         {
-            result = result.Replace(secret, "***", StringComparison.Ordinal);
+            if (invalidatePrevious)
+            {
+                _tokenProvider.Invalidate();
+            }
+            return await _tokenProvider.GetAccessTokenAsync(cancellationToken).ConfigureAwait(false);
         }
-        return result;
+        catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+        {
+            throw;
+        }
+        catch (Exception ex)
+        {
+            throw new SsfStreamException($"Stream management request ({method}) failed: {SsfTransmitterTokenProviders.ReasonOf(_tokenProvider, ex)}", 0, ex);
+        }
     }
 
     /// <returns>the parsed response body, <see langword="null"/> if the response had none</returns>
@@ -359,15 +374,14 @@ public sealed class SsfStreamClient
         HttpResponseMessage response;
         try
         {
-            string? accessToken = await _tokenProvider.GetAccessTokenAsync(cancellationToken).ConfigureAwait(false);
+            string? accessToken = await AccessTokenAsync(method, false, cancellationToken).ConfigureAwait(false);
             response = await SendAsync(method, uri, json, accessToken, cancellationToken).ConfigureAwait(false);
             if (response.StatusCode == HttpStatusCode.Unauthorized)
             {
                 // the access token expired or was revoked: try once more with a new one. A provider
                 // that has no other token, a configured one for example, is not asked the same
                 // question twice
-                _tokenProvider.Invalidate();
-                string? newAccessToken = await _tokenProvider.GetAccessTokenAsync(cancellationToken).ConfigureAwait(false);
+                string? newAccessToken = await AccessTokenAsync(method, true, cancellationToken).ConfigureAwait(false);
                 if (newAccessToken != accessToken)
                 {
                     response.Dispose();
@@ -379,17 +393,24 @@ public sealed class SsfStreamClient
         {
             throw;
         }
-        catch (Exception ex) when (ex is HttpRequestException or SsfTransmitterUnavailableException or OperationCanceledException)
+        catch (SsfStreamException)
         {
-            // without the query of the endpoint, which may hold a token of the transmitter
-            throw new SsfStreamException($"{method} {SsfUris.ForMessage(uri)} failed: {SsfUris.WithoutSecretsOf(ex.Message, uri)}", 0, ex);
+            // the token provider, already in the words of the client
+            throw;
+        }
+        catch (Exception ex)
+        {
+            // without the endpoint, which is a URL of the transmitter and may hold a token, and
+            // whatever the type: an HTTP handler of the application that fails with another
+            // exception than HttpRequestException is a call that failed as well
+            throw new SsfStreamException($"Stream management request ({method}) failed: {SsfUris.ReasonOf(ex)}", 0, ex);
         }
         using (response)
         {
             string text = await response.Content.ReadAsStringAsync(cancellationToken).ConfigureAwait(false);
             if (!response.IsSuccessStatusCode)
             {
-                throw new SsfStreamException($"{method} {SsfUris.ForMessage(uri)} failed with status {(int)response.StatusCode}{ErrorOf(text, body)}",
+                throw new SsfStreamException($"Stream management request ({method}) failed with status {(int)response.StatusCode}{ErrorOf(text)}",
                     (int)response.StatusCode, null);
             }
             if (string.IsNullOrWhiteSpace(text))

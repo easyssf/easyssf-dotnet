@@ -375,9 +375,7 @@ public sealed class SsfPoller : IDisposable
                     {
                         return;
                     }
-                    _logger.LogWarning("Could not poll the SSF transmitter: {Reason}", SsfUris.WithoutUrlSecrets(ex.Message));
-                    // not the exception itself: a cause may name a URL with its query
-                    _logger.LogDebug("Cause of the failed poll: {Cause}", SsfUris.Describe(ex));
+                    _logger.LogWarning("Could not poll the SSF transmitter: {Reason}", Said(ex));
                 }
                 if (_running && pause > TimeSpan.Zero)
                 {
@@ -523,7 +521,7 @@ public sealed class SsfPoller : IDisposable
             Volatile.Write(ref _lastSuccessfulPollAtTicks, Now.UtcTicks);
             // the poll itself succeeded; a SET that could not be processed for a reason nobody
             // expected still shows, in the health details for instance
-            _lastPollError = (failures.Count > 0) ? SsfUris.WithoutUrlSecrets(failures[0]) : null;
+            _lastPollError = (failures.Count > 0) ? failures[0] : null;
             return new PollResult(fetched, settled, false, false);
         }
         catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
@@ -532,9 +530,11 @@ public sealed class SsfPoller : IDisposable
         }
         catch (Exception ex)
         {
-            // shown by health checks: without what a URL in it may hold of a secret, the token
-            // endpoint for instance, which is another URL than the poll endpoint
-            _lastPollError = SsfUris.WithoutUrlSecrets(ex.Message);
+            // shown by health checks: what the poller says itself, and the type of anything else,
+            // whatever the type. A store of the application is asked under a key that may be the
+            // poll endpoint, and may name that key in what it throws, also in an exception of
+            // easyssf it made itself
+            _lastPollError = Said(ex);
             throw;
         }
     }
@@ -570,9 +570,12 @@ public sealed class SsfPoller : IDisposable
             {
                 // a store that fails on this SET, for instance: not acknowledged, and the SETs that
                 // came with it are processed all the same
-                _logger.LogWarning("Could not process polled SET {Jti}: {Reason}", Abbreviate(jti), ex.Message);
-                _logger.LogDebug(ex, "Cause of the failed SET");
-                failures.Add($"Could not process SET {Abbreviate(jti)}: {ex.Message}");
+                // by its type: a store of the application is asked under a key that may be the
+                // poll endpoint, and may name it in what it throws
+                string type = ex.GetType().FullName ?? ex.GetType().Name;
+                _logger.LogWarning("Could not process polled SET {Jti}: {Reason}", Abbreviate(jti), type);
+                // kept for the health: a handler of the application is named by its type
+                failures.Add($"Could not process SET {Abbreviate(jti)}: {type}");
             }
         }
         return (count, settled);
@@ -597,7 +600,6 @@ public sealed class SsfPoller : IDisposable
         try
         {
             await _processor.ProcessAsync(encodedSet, SsfDeliveryMethod.Poll, cancellationToken).ConfigureAwait(false);
-            return await RecordAsync(key, SsfPendingAck.Ack(jti), cancellationToken).ConfigureAwait(false);
         }
         catch (SsfSetVerificationException ex)
         {
@@ -608,13 +610,17 @@ public sealed class SsfPoller : IDisposable
         {
             // another instance is on it, the transmitter delivers the SET again
             _logger.LogDebug("Not acknowledging polled SET {Jti}: {Reason}", Abbreviate(jti), ex.Message);
+            return false;
         }
         catch (Exception ex) when (ex is SsfTransmitterUnavailableException or SsfEventHandlingException)
         {
             // not acknowledged, the transmitter delivers the SET again
-            _logger.LogWarning("Could not process polled SET {Jti}: {Reason}", Abbreviate(jti), ex.Message);
+            _logger.LogWarning("Could not process polled SET {Jti}: {Reason}", Abbreviate(jti), SsfUris.ReasonOf(ex));
+            return false;
         }
-        return false;
+        // not in the try above: what the store of acknowledgements throws is no word of the
+        // processor, whatever its type
+        return await RecordAsync(key, SsfPendingAck.Ack(jti), cancellationToken).ConfigureAwait(false);
     }
 
     /// <summary>
@@ -679,9 +685,9 @@ public sealed class SsfPoller : IDisposable
                     }
                     UnstoredReport dropped = _unstoredReports[other];
                     _unstoredReports.RemoveAt(other);
-                    _logger.LogWarning("Not reporting polled SET {Jti} to {Other}, which will deliver it again: {Max} SETs with a jti the"
-                        + " store does not keep wait to be reported, and {Key} is the one polled now", Abbreviate(dropped.Ack.Jti),
-                        ForLog(dropped.Key), MaxUnstoredReports, ForLog(key));
+                    _logger.LogWarning("Not reporting polled SET {Jti} to the transmitter it came from, which will deliver it again: {Max} SETs"
+                        + " with a jti the store does not keep wait to be reported, and another transmitter is the one polled now",
+                        Abbreviate(dropped.Ack.Jti), MaxUnstoredReports);
                 }
                 _unstoredReports.Add(new UnstoredReport(key, ack));
             }
@@ -691,12 +697,57 @@ public sealed class SsfPoller : IDisposable
     }
 
     /// <summary>
-    /// What acknowledgements are kept under, for a log line: the issuer of the transmitter, or the
-    /// poll endpoint of a poller that knows none, which may hold a secret in its query.
+    /// What ended a poll, for the log and for the last error the health shows: what the poller
+    /// says itself, and the type of anything else, whatever the type. A store of the application
+    /// is asked under a key that may be the poll endpoint and may name that key in what it
+    /// throws, also in an exception of easyssf it made itself; so the poller goes by its own
+    /// exceptions, and not by where an exception is from.
     /// </summary>
-    private static string ForLog(string key)
+    private static string Said(Exception ex)
     {
-        return SsfUris.ForMessage(key);
+        return Own.TryGetValue(ex, out _) ? ex.Message : ex.GetType().FullName ?? ex.GetType().Name;
+    }
+
+    /// <summary>
+    /// The exceptions the poller made itself, see <see cref="Said"/>.
+    /// </summary>
+    private static readonly System.Runtime.CompilerServices.ConditionalWeakTable<Exception, object> Own = [];
+
+    /// <summary>
+    /// A poll that failed, said by the poller itself: what it says is what is kept as the last
+    /// error of the poller. It names no URL of the transmitter, which may hold a token.
+    /// </summary>
+    private static SsfPollException Failed(string message, int statusCode, Exception? innerException)
+    {
+        SsfPollException failed = new(message, statusCode, innerException);
+        Own.AddOrUpdate(failed, failed);
+        return failed;
+    }
+
+    /// <summary>
+    /// The access token of the provider, which may be one of the application: what it throws is
+    /// said here, see <see cref="SsfTransmitterTokenProviders.ReasonOf"/>.
+    /// </summary>
+    /// <param name="invalidatePrevious">whether the token the provider gave last is invalidated first, as the transmitter refused it (HTTP 401)</param>
+    /// <param name="cancellationToken">cancels the call</param>
+    private async Task<string?> AccessTokenAsync(bool invalidatePrevious, CancellationToken cancellationToken)
+    {
+        try
+        {
+            if (invalidatePrevious)
+            {
+                _tokenProvider.Invalidate();
+            }
+            return await _tokenProvider.GetAccessTokenAsync(cancellationToken).ConfigureAwait(false);
+        }
+        catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+        {
+            throw;
+        }
+        catch (Exception ex)
+        {
+            throw Failed("Poll request failed: " + SsfTransmitterTokenProviders.ReasonOf(_tokenProvider, ex), 0, ex);
+        }
     }
 
     /// <summary>
@@ -784,17 +835,17 @@ public sealed class SsfPoller : IDisposable
         long started = _options.TimeProvider.GetTimestamp();
         HttpResponseMessage httpResponse;
         PollResponse response;
+        bool completed = false;
         try
         {
-            string? accessToken = await _tokenProvider.GetAccessTokenAsync(cancellationToken).ConfigureAwait(false);
+            string? accessToken = await AccessTokenAsync(false, cancellationToken).ConfigureAwait(false);
             httpResponse = await SendAsync(endpoint, json, returnImmediately, accessToken, timeout, cancellationToken).ConfigureAwait(false);
             if (httpResponse.StatusCode == HttpStatusCode.Unauthorized)
             {
                 // the access token expired or was revoked: try once more with a new one. A provider
                 // that has no other token, a configured one for example, is not asked the same
                 // question twice
-                _tokenProvider.Invalidate();
-                string? newAccessToken = await _tokenProvider.GetAccessTokenAsync(cancellationToken).ConfigureAwait(false);
+                string? newAccessToken = await AccessTokenAsync(true, cancellationToken).ConfigureAwait(false);
                 if (newAccessToken != accessToken)
                 {
                     httpResponse.Dispose();
@@ -807,15 +858,21 @@ public sealed class SsfPoller : IDisposable
                 if (!httpResponse.IsSuccessStatusCode)
                 {
                     _options.Metrics.PollCompleted(_options.Transmitter, _options.TimeProvider.GetElapsedTime(started), false);
+                    completed = true;
                     PauseIfAsked(httpResponse);
-                    throw new SsfPollException($"Poll request to {SsfUris.ForMessage(endpoint)} failed with status {(int)httpResponse.StatusCode}",
-                        (int)httpResponse.StatusCode, null);
+                    // without the endpoint, which is a URL of the transmitter and may hold a token
+                    throw Failed($"Poll request failed with status {(int)httpResponse.StatusCode}", (int)httpResponse.StatusCode, null);
                 }
                 response = ReadPollResponse(body);
             }
         }
-        catch (SsfPollException)
+        catch (SsfPollException ex) when (Own.TryGetValue(ex, out _))
         {
+            // the token provider or the answer, already in the words of the poller
+            if (!completed)
+            {
+                _options.Metrics.PollCompleted(_options.Transmitter, _options.TimeProvider.GetElapsedTime(started), false);
+            }
             throw;
         }
         catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
@@ -825,7 +882,7 @@ public sealed class SsfPoller : IDisposable
         catch (Exception ex)
         {
             _options.Metrics.PollCompleted(_options.Transmitter, _options.TimeProvider.GetElapsedTime(started), false);
-            throw new SsfPollException($"Poll request to {SsfUris.ForMessage(endpoint)} failed: {SsfUris.WithoutSecretsOf(ex.Message, endpoint)}", 0, ex);
+            throw Failed("Poll request failed: " + SsfUris.ReasonOf(ex), 0, ex);
         }
         // only a poll response tells that the transmitter took the acknowledgements: after any other
         // answer they stay pending and are sent again, which does no harm
@@ -856,7 +913,7 @@ public sealed class SsfPoller : IDisposable
     /// like one that has nothing to deliver. An empty body and a JSON object without <c>sets</c> are
     /// taken for that only where <see cref="SsfPollerOptions.AllowEmptyResponse"/> says so.
     /// </summary>
-    /// <exception cref="InvalidOperationException">if the body is not a poll response</exception>
+    /// <exception cref="SsfPollException">if the body is not a poll response</exception>
     private PollResponse ReadPollResponse(string? body)
     {
         bool empty = string.IsNullOrWhiteSpace(body);
@@ -873,7 +930,7 @@ public sealed class SsfPoller : IDisposable
                 Utf8JsonReader reader = new(utf8);
                 if (!reader.Read() || reader.TokenType != JsonTokenType.StartObject)
                 {
-                    throw new InvalidOperationException("the response is not a JSON object (RFC 8936, section 2.3)");
+                    throw NoPollResponse("the response is not a JSON object (RFC 8936, section 2.3)");
                 }
                 while (reader.Read() && reader.TokenType == JsonTokenType.PropertyName)
                 {
@@ -883,7 +940,7 @@ public sealed class SsfPoller : IDisposable
                     {
                         if (reader.TokenType != JsonTokenType.StartObject)
                         {
-                            throw new InvalidOperationException("the 'sets' member of the response is not a JSON object (RFC 8936, section 2.3)");
+                            throw NoPollResponse("the 'sets' member of the response is not a JSON object (RFC 8936, section 2.3)");
                         }
                         sets = [];
                         while (reader.Read() && reader.TokenType == JsonTokenType.PropertyName)
@@ -916,20 +973,19 @@ public sealed class SsfPoller : IDisposable
                 // what follows the object is no JSON document either
                 if (reader.Read())
                 {
-                    throw new InvalidOperationException("the response is not a JSON object (RFC 8936, section 2.3)");
+                    throw NoPollResponse("the response is not a JSON object (RFC 8936, section 2.3)");
                 }
             }
             catch (JsonException)
             {
-                throw new InvalidOperationException("the response is not a JSON object (RFC 8936, section 2.3)");
+                throw NoPollResponse("the response is not a JSON object (RFC 8936, section 2.3)");
             }
         }
         if (sets is null)
         {
             if (!_options.AllowEmptyResponse)
             {
-                throw new InvalidOperationException(empty ? "the response has no body (RFC 8936, section 2.3)"
-                    : "the response has no 'sets' member (RFC 8936, section 2.3)");
+                throw NoPollResponse(empty ? "the response has no body (RFC 8936, section 2.3)" : "the response has no 'sets' member (RFC 8936, section 2.3)");
             }
             if (Interlocked.Exchange(ref _emptyResponseSeen, 1) == 0)
             {
@@ -940,6 +996,15 @@ public sealed class SsfPoller : IDisposable
             return new PollResponse([], false);
         }
         return new PollResponse(sets, moreAvailable);
+    }
+
+    /// <summary>
+    /// An answer that is no poll response, in the words of the poller: what the answer was is
+    /// not quoted.
+    /// </summary>
+    private static SsfPollException NoPollResponse(string why)
+    {
+        return Failed("Poll request failed: " + why, 0, null);
     }
 
     private async Task<HttpResponseMessage> SendAsync(Uri endpoint, string json, bool returnImmediately, string? accessToken,
@@ -1001,7 +1066,18 @@ public sealed class SsfPoller : IDisposable
         {
             return;
         }
-        candidate.Policy.CheckEndpoint(endpoint, "The poll endpoint");
+        try
+        {
+            candidate.Policy.CheckEndpoint(endpoint, "The poll endpoint");
+        }
+        catch (ArgumentException ex)
+        {
+            // what the policy of easyssf says, which never names the URL: said by the poller, so
+            // that it is what the log and the health show
+            ArgumentException refused = new(ex.Message);
+            Own.AddOrUpdate(refused, refused);
+            throw refused;
+        }
         _checkedEndpoint = candidate;
     }
 
@@ -1071,7 +1147,8 @@ public sealed class SsfPoller : IDisposable
         {
             // best effort: neither the transmitter nor a store that fails, a database that is
             // shutting down for instance, keeps the poller from stopping
-            _logger.LogDebug("Could not acknowledge the pending SETs before stopping, they are sent with the next poll: {Reason}", ex.Message);
+            _logger.LogDebug("Could not acknowledge the pending SETs before stopping, they are sent with the next poll: {Reason}",
+                ex.GetType().FullName);
         }
         finally
         {

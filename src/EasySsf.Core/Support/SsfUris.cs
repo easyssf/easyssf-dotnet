@@ -3,7 +3,7 @@ namespace EasySsf.Core.Support;
 /// <summary>
 /// What both sides ask of a URI.
 /// </summary>
-public static partial class SsfUris
+public static class SsfUris
 {
     /// <summary>
     /// Whether the host of the URI is a loopback address: <c>localhost</c> or a name under it,
@@ -85,81 +85,113 @@ public static partial class SsfUris
     }
 
     /// <summary>
-    /// A message of something else, an exception of an HTTP client for instance, without the URL
-    /// it may quote: every occurrence of the URL is replaced by <see cref="ForMessage(Uri)"/>, and
-    /// so are its query, its fragment and its user information where they stand alone.
-    /// </summary>
-    /// <param name="message">the message, may be <see langword="null"/></param>
-    /// <param name="url">the URL that was called</param>
-    /// <returns>the message without what the URL may hold of a secret</returns>
-    public static string? WithoutSecretsOf(string? message, Uri? url)
-    {
-        if (message is null || url is null)
-        {
-            return message;
-        }
-        string shown = ForMessage(url);
-        string scrubbed = message.Replace(url.OriginalString, shown, StringComparison.Ordinal);
-        if (url.IsAbsoluteUri)
-        {
-            scrubbed = scrubbed.Replace(url.AbsoluteUri, shown, StringComparison.Ordinal).Replace(url.ToString(), shown, StringComparison.Ordinal);
-            foreach (string part in new[] { url.Query.TrimStart('?'), url.Fragment.TrimStart('#'), url.UserInfo, Uri.UnescapeDataString(url.Query.TrimStart('?')),
-                Uri.UnescapeDataString(url.Fragment.TrimStart('#')), Uri.UnescapeDataString(url.UserInfo) })
-            {
-                if (part.Length > 0)
-                {
-                    scrubbed = scrubbed.Replace(part, LeftOut, StringComparison.Ordinal);
-                }
-            }
-        }
-        return scrubbed;
-    }
-
-    /// <summary>
-    /// A text of somebody else, the message of an exception or what a transmitter says about an
-    /// error, without what the URLs in it may hold of a secret: every URL it quotes is replaced by
-    /// <see cref="ForMessage(string)"/>. For a text that is stored, shown by a health check or
-    /// logged, where it is not known which URL it quotes.
-    /// </summary>
-    /// <param name="text">the text, may be <see langword="null"/></param>
-    /// <returns>the text with its URLs cut to scheme, host, port and path</returns>
-    public static string? WithoutUrlSecrets(string? text)
-    {
-        if (text is null || !text.Contains("://", StringComparison.Ordinal))
-        {
-            return text;
-        }
-        return UrlInText().Replace(text, url => ForMessage(url.Value));
-    }
-
-    /// <summary>
-    /// An exception and its causes in a line, each by its type and its message without the secrets
-    /// of URLs: for a log that would otherwise print the exception with its causes as they are. An
-    /// HTTP client, or a handler of the application, may name the URL it called in the message of
-    /// a cause.
+    /// What an exception has to say in a message that is stored or shown, the last error of a poll
+    /// in the health of an application for instance. An exception of easyssf says it with its
+    /// message, which is written here and names a URL without what may be a secret. Any other one
+    /// is named by its type and no more: the message of an HTTP client, a parser or a handler of
+    /// the application is text of somebody else, which may quote a URL as it is, and what such a
+    /// text holds cannot be told for certain.
+    /// <para>
+    /// An exception is one of easyssf if its type is and easyssf threw it: where it was thrown is
+    /// the first frame of its stack trace. An application can make an exception of easyssf as
+    /// well, a store or a token provider of its own for instance, and what it says there are its
+    /// words; so is what an exception says that was never thrown, or whose stack trace the runtime
+    /// does not have. The exceptions of the database stores are named by their type too, as they
+    /// quote what the database said.
+    /// </para>
+    /// <para>
+    /// What an integration has to say itself, an HTTP handler or a token provider of its own, it
+    /// says with an exception it marks with <see cref="InOwnWords"/>, which is shown whatever its
+    /// type and wherever it was thrown.
+    /// </para>
+    /// <para>
+    /// An <see cref="HttpRequestException"/> is named with what kind of failure it was
+    /// (<see cref="HttpRequestException.HttpRequestError"/>), which is a value of .NET and no
+    /// text.
+    /// </para>
     /// </summary>
     /// <param name="exception">the exception, may be <see langword="null"/></param>
-    /// <returns>the types and messages of the chain, the outermost first</returns>
-    public static string Describe(Exception? exception)
+    /// <returns>its message if it is one of easyssf, otherwise the name of its type</returns>
+    public static string ReasonOf(Exception? exception)
     {
-        System.Text.StringBuilder chain = new();
-        int depth = 0;
-        for (Exception? cause = exception; cause is not null && depth < 8; cause = cause.InnerException, depth++)
+        if (exception is null)
         {
-            if (depth > 0)
-            {
-                chain.Append("; caused by ");
-            }
-            chain.Append(cause.GetType().FullName).Append(": ").Append(WithoutUrlSecrets(cause.Message));
+            return "unknown";
         }
-        return chain.ToString();
+        if (OwnWords.TryGetValue(exception, out _))
+        {
+            return exception.Message;
+        }
+        string type = exception.GetType().FullName ?? exception.GetType().Name;
+        if (exception is HttpRequestException { HttpRequestError: not HttpRequestError.Unknown } http)
+        {
+            return type + " (" + http.HttpRequestError + ")";
+        }
+        bool ownWords = type.StartsWith(Easyssf, StringComparison.Ordinal) && !type.StartsWith("EasySsf.Core.Data.", StringComparison.Ordinal)
+            && ThrownByEasyssf(exception);
+        return ownWords ? exception.Message : type;
+    }
+
+    private const string Easyssf = "EasySsf.";
+
+    private static readonly System.Runtime.CompilerServices.ConditionalWeakTable<Exception, object> OwnWords = [];
+
+    /// <summary>
+    /// Marks an exception whose message its maker wrote for a message that is stored or shown,
+    /// without anything of a URL that may be a secret and without text of somebody else:
+    /// <see cref="ReasonOf"/> shows its message then, whatever its type. For what easyssf says
+    /// with an exception of .NET, an <see cref="ArgumentException"/> for a URL it refuses, and
+    /// for what an integration has to say about a call that failed.
+    /// </summary>
+    /// <param name="exception">the exception</param>
+    /// <returns>the exception, to throw</returns>
+    public static T InOwnWords<T>(T exception)
+        where T : Exception
+    {
+        ArgumentNullException.ThrowIfNull(exception);
+        OwnWords.AddOrUpdate(exception, exception);
+        return exception;
+    }
+
+    private static bool ThrownByEasyssf(Exception exception)
+    {
+        // the text of the stack trace and not its frames, which need what trimming takes away
+        string? trace = exception.StackTrace;
+        if (string.IsNullOrEmpty(trace))
+        {
+            return false;
+        }
+        int end = trace.AsSpan().IndexOfAny('\r', '\n');
+        ReadOnlySpan<char> first = ((end < 0) ? trace.AsSpan() : trace.AsSpan(0, end)).Trim();
+        // "at EasySsf.Receiver...", with whatever the runtime writes for "at"
+        int method = first.IndexOf(' ');
+        return method >= 0 && first[(method + 1)..].TrimStart().StartsWith(Easyssf, StringComparison.Ordinal);
     }
 
     /// <summary>
-    /// Something that looks like a URL in a text, up to what ends it there.
+    /// Whether a URL has user information, a name and perhaps a password before its host. Nothing
+    /// of SSF logs in with it: an issuer names a transmitter or an authorization server, a push
+    /// is authorized with the <c>authorization_header</c> of the stream (SSF 1.0, section 6.1.1),
+    /// a poll and the stream management with an access token. RFC 9110, section 4.2.4 deprecates
+    /// it, and a password in a URL ends up wherever the URL does.
     /// </summary>
-    [System.Text.RegularExpressions.GeneratedRegex("[A-Za-z][A-Za-z0-9+.-]*://[^\\s\"'<>\\]\\[,;]+")]
-    private static partial System.Text.RegularExpressions.Regex UrlInText();
+    public static bool HasUserInformation(Uri? url)
+    {
+        return url is { IsAbsoluteUri: true, UserInfo.Length: > 0 }
+            // not what .NET made of the URL only: an empty name before the @ is user information as well
+            || (url is not null && Authority(url.OriginalString).Contains('@'));
+    }
+
+    private static string Authority(string url)
+    {
+        int start = url.IndexOf("://", StringComparison.Ordinal);
+        if (start < 0)
+        {
+            return "";
+        }
+        int end = url.AsSpan(start + 3).IndexOfAny('/', '?', '#');
+        return (end < 0) ? url[(start + 3)..] : url.Substring(start + 3, end);
+    }
 
     private const string LeftOut = "(left out)";
 

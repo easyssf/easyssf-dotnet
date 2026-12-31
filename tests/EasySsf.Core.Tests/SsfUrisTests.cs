@@ -45,53 +45,53 @@ public class SsfUrisTests
     }
 
     /// <summary>
-    /// What another exception says is quoted in a message of the library, and an HTTP client may
-    /// name the URL it called there.
+    /// In a message that is stored or shown, an exception of easyssf says what its message says,
+    /// and any other one is named by its type: its message is text of somebody else, which may
+    /// quote a URL as it is.
     /// </summary>
     [Fact]
-    public void MessageOfAnotherExceptionIsQuotedWithoutWhatTheUrlHolds()
+    public void ExceptionThatIsNoneOfEasyssfIsNamedByItsType()
     {
-        Uri called = new("https://user:pw0rd@tx.example/poll?token=s3cr3t#part");
-        string quoted = SsfUris.WithoutSecretsOf("GET " + called + " failed, see " + called.AbsoluteUri + " (token=s3cr3t, user:pw0rd)", called)!;
-        Assert.DoesNotContain("s3cr3t", quoted);
-        Assert.DoesNotContain("pw0rd", quoted);
-        Assert.Contains("https://tx.example/poll (the rest of the URL is left out)", quoted);
-        // nothing to take out
-        Assert.Equal("Connection refused", SsfUris.WithoutSecretsOf("Connection refused", called));
-        Assert.Equal("Connection refused", SsfUris.WithoutSecretsOf("Connection refused", null));
-        Assert.Null(SsfUris.WithoutSecretsOf(null, called));
+        Assert.Equal("System.IO.IOException", SsfUris.ReasonOf(Thrown(new IOException("GET https://idp.example/poll?token=s3cr3t failed"))));
+        Assert.Equal("System.TimeoutException", SsfUris.ReasonOf(new TimeoutException()));
+        Assert.Equal("unknown", SsfUris.ReasonOf(null));
+        // what kind of failure it was is a value of .NET, and no text
+        Assert.Equal("System.Net.Http.HttpRequestException (ConnectionError)",
+            SsfUris.ReasonOf(new HttpRequestException(HttpRequestError.ConnectionError, "POST https://idp.example/poll?token=s3cr3t")));
+        Assert.Equal("System.Net.Http.HttpRequestException", SsfUris.ReasonOf(new HttpRequestException("POST https://idp.example/poll?token=s3cr3t")));
     }
 
     /// <summary>
-    /// What somebody else says may quote a URL: the message of an HTTP client, what a transmitter
-    /// answers. Every URL in it loses what may be a secret, whichever it is.
+    /// An application can make an exception of easyssf, in a store or a token provider of its
+    /// own. What it says there are not the words of easyssf.
     /// </summary>
     [Fact]
-    public void TextOfSomebodyElseHasNoSecretsOfTheUrlsItQuotes()
+    public void ExceptionOfEasyssfIsShownOnlyIfEasyssfThrewIt()
     {
-        string said = SsfUris.WithoutUrlSecrets("I/O error on POST request for \"https://user:pw0rd@idp.example/poll?token=s3cr3t\": timeout, see"
-            + " https://auth.example/token?key=s3cr3t.")!;
-        Assert.DoesNotContain("s3cr3t", said);
-        Assert.DoesNotContain("pw0rd", said);
-        Assert.Contains("https://idp.example/poll", said);
-        Assert.Contains("https://auth.example/token", said);
-        Assert.Contains("timeout", said);
-        Assert.Equal("no URL in here", SsfUris.WithoutUrlSecrets("no URL in here"));
-        Assert.Equal("at https://idp.example/poll, twice", SsfUris.WithoutUrlSecrets("at https://idp.example/poll, twice"));
-        Assert.Null(SsfUris.WithoutUrlSecrets(null));
+        const string words = "GET https://vault.example/v1?token=s3cr3t failed";
+        // thrown here, in a namespace of easyssf: shown
+        Assert.Contains("s3cr3t", SsfUris.ReasonOf(Thrown(new EasySsf.Core.Stream.SsfStreamRequestException("delivery", words))));
+        // never thrown, so that nobody can say who made it
+        Assert.Equal("EasySsf.Core.Stream.SsfStreamRequestException", SsfUris.ReasonOf(new EasySsf.Core.Stream.SsfStreamRequestException("delivery", words)));
+        // thrown by somebody else, into a call of easyssf
+        Exception ofAnApplication = System.Runtime.ExceptionServices.ExceptionDispatchInfo.SetRemoteStackTrace(
+            new EasySsf.Core.Stream.SsfStreamRequestException("delivery", words),
+            "   at Acme.Vault.Read()" + Environment.NewLine + "   at EasySsf.Receiver.Poll.SsfPoller.PollAsync()" + Environment.NewLine);
+        Assert.Equal("EasySsf.Core.Stream.SsfStreamRequestException", SsfUris.ReasonOf(ofAnApplication));
+        // the exceptions of the database stores quote what the database said
+        Assert.Equal("EasySsf.Core.Data.SsfDbException", SsfUris.ReasonOf(Thrown(new EasySsf.Core.Data.SsfDbException("duplicate key " + words, null, null))));
     }
 
-    [Fact]
-    public void ExceptionIsDescribedWithItsCausesAndWithoutTheSecretsOfUrls()
+    private static Exception Thrown(Exception exception)
     {
-        Exception ex = new InvalidOperationException("Poll request to https://idp.example/poll failed",
-            new IOException("I/O error on GET request for \"https://idp.example/poll?token=s3cr3t\"", new TimeoutException("Connection refused")));
-        string described = SsfUris.Describe(ex);
-        Assert.DoesNotContain("s3cr3t", described);
-        Assert.Contains("System.InvalidOperationException: Poll request to https://idp.example/poll failed", described);
-        Assert.Contains("caused by System.IO.IOException", described);
-        Assert.Contains("caused by System.TimeoutException: Connection refused", described);
-        Assert.Equal("", SsfUris.Describe(null));
+        try
+        {
+            throw exception;
+        }
+        catch (Exception thrown)
+        {
+            return thrown;
+        }
     }
 
     [Fact]

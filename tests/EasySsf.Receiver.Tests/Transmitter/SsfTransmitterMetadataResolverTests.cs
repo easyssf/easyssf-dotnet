@@ -113,11 +113,11 @@ public class SsfTransmitterMetadataResolverTests
     }
 
     /// <summary>
-    /// The warning about endpoints without TLS names them without what their URLs may hold of a
-    /// secret.
+    /// The warning about endpoints without TLS names them by what they are, not by their URLs,
+    /// which are the transmitter's.
     /// </summary>
     [Fact]
-    public async Task WarningAboutInsecureEndpointsDoesNotTellWhatTheyHaveInTheirQuery()
+    public async Task WarningAboutInsecureEndpointsNamesThemAndNotTheirUrls()
     {
         using TestTransmitter transmitter = TestTransmitter.WithMetadata(TestTransmitter.MetadataLocation.None);
         transmitter.PublishDocument("/.well-known/ssf-configuration/realms/test",
@@ -127,7 +127,8 @@ public class SsfTransmitterMetadataResolverTests
         using SsfTransmitterMetadataResolver insecure = new(transmitter.Issuer, null, http, SsfTransmitterUriPolicy.Insecure, logger);
         await insecure.ResolveAsync();
         string warning = Assert.Single(logger.Warnings);
-        Assert.Contains("jwks_uri http://keys.example/jwks (the rest of the URL is left out)", warning);
+        Assert.Contains("jwks_uri", warning);
+        Assert.DoesNotContain("keys.example", warning);
         Assert.DoesNotContain("s3cr3t", warning);
     }
 }

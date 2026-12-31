@@ -54,12 +54,12 @@ public sealed class SsfStreamManagementTests : IClassFixture<TestTransmitter>, I
     }
 
     /// <summary>
-    /// A transmitter may put a token into the URL of its stream endpoints. What says that a
-    /// request for a stream failed is logged by the registrar and shown as a detail of the health
-    /// of the application, and has the URL without its query.
+    /// The endpoints of a stream are URLs of the transmitter, which may put a token into them.
+    /// What says that a request for a stream failed is logged by the registrar and shown as a
+    /// detail of the health of the application, and does not name the URL at all.
     /// </summary>
     [Fact]
-    public async Task FailedStreamRequestDoesNotTellWhatTheEndpointHasInItsQuery()
+    public async Task FailedStreamRequestDoesNotNameTheEndpoint()
     {
         using TestTransmitter transmitter = TestTransmitter.WithMetadata(TestTransmitter.MetadataLocation.None);
         string streams = transmitter.Issuer + "/streams";
@@ -77,17 +77,18 @@ public sealed class SsfStreamManagementTests : IClassFixture<TestTransmitter>, I
             SsfStreamClient client = new(http, SsfTransmitterTokenProviders.Fixed("token"), metadataResolver);
             SsfStreamException ex = await Assert.ThrowsAsync<SsfStreamException>(() => client.GetStreamsAsync());
             Assert.DoesNotContain("s3cr3t", ex.Message);
-            // where it went is still said
-            Assert.Contains(streams + " (the rest of the URL is left out)", ex.Message);
+            Assert.DoesNotContain(new Uri(streams).Host, ex.Message);
+            Assert.StartsWith("Stream management request (GET) failed", ex.Message);
         }
     }
 
     /// <summary>
-    /// A transmitter may quote the URL it was called with in what it says about an error, or
-    /// another URL of its own.
+    /// What a transmitter says about an error is its text, which may quote the URL it was called
+    /// with, or another one. Its error code is taken, if it is one that is known, and nothing
+    /// else.
     /// </summary>
     [Fact]
-    public async Task ErrorOfTheTransmitterIsQuotedWithoutTheQueryOfAUrl()
+    public async Task ErrorOfTheTransmitterIsSaidByItsCodeAndNotByItsDescription()
     {
         string quoting = "{\"error\":\"invalid_request\",\"error_description\":\"no stream at "
             + "https://idp.example/streams?stream_id=1&access_token=s3cr3t, see https://user:pw0rd@idp.example/docs\"}";
@@ -97,9 +98,84 @@ public sealed class SsfStreamManagementTests : IClassFixture<TestTransmitter>, I
         SsfStreamException ex = await Assert.ThrowsAsync<SsfStreamException>(() => client.CreateStreamAsync(SsfStreamRequest.Poll(["CaepSessionRevoked"], null)));
         Assert.DoesNotContain("s3cr3t", ex.Message);
         Assert.DoesNotContain("pw0rd", ex.Message);
-        Assert.Contains("invalid_request", ex.Message);
-        Assert.Contains("https://idp.example/streams", ex.Message);
-        Assert.Contains("https://idp.example/docs", ex.Message);
+        Assert.DoesNotContain("no stream at", ex.Message);
+        Assert.EndsWith("failed with status 400: invalid_request", ex.Message);
+    }
+
+    /// <summary>
+    /// What a transmitter puts where an error code belongs is taken if it is a code that is known.
+    /// A header of one word that it echoes there is none.
+    /// </summary>
+    [Fact]
+    public async Task EchoedCredentialWhereACodeBelongsIsNotQuoted()
+    {
+        using HttpClient scriptedHttp = new(new ScriptedHttpMessageHandler().Respond(HttpStatusCode.BadRequest, "{\"err\":\"push-credential-123\"}")
+            .Respond(HttpStatusCode.BadRequest, "{\"error\":\"invalid_request\",\"err\":\"push-credential-123\"}"));
+        using SsfTransmitterMetadataResolver metadataResolver = new(_transmitter.Issuer, null, _http);
+        SsfStreamClient client = new(scriptedHttp, SsfTransmitterTokenProviders.Fixed("token"), metadataResolver);
+        SsfStreamRequest stream = SsfStreamRequest.Push(PushEndpoint, "push-credential-123", ["CaepSessionRevoked"], null);
+        SsfStreamException ex = await Assert.ThrowsAsync<SsfStreamException>(() => client.CreateStreamAsync(stream));
+        Assert.DoesNotContain("push-credential", ex.Message);
+        Assert.EndsWith("status 400", ex.Message);
+        ex = await Assert.ThrowsAsync<SsfStreamException>(() => client.CreateStreamAsync(stream));
+        Assert.DoesNotContain("push-credential", ex.Message);
+        Assert.EndsWith("status 400: invalid_request", ex.Message);
+    }
+
+    /// <summary>
+    /// A transmitter of easyssf keeps the error code a receiver refuses a SET with if it is one
+    /// it knows. The codes of this receiver are among them.
+    /// </summary>
+    [Fact]
+    public void ErrorCodesOfTheReceiverAreKnownToATransmitterOfEasyssf()
+    {
+        foreach (string code in new[]
+        {
+            EasySsf.Receiver.Set.SsfSetVerificationException.InvalidRequest, EasySsf.Receiver.Set.SsfSetVerificationException.InvalidKey,
+            EasySsf.Receiver.Set.SsfSetVerificationException.InvalidIssuer, EasySsf.Receiver.Set.SsfSetVerificationException.InvalidAudience,
+            EasySsf.Receiver.Set.SsfSetVerificationException.InvalidState,
+        })
+        {
+            Assert.Equal(code, SsfDeliveryProtocol.KnownErrorCode(code));
+        }
+    }
+
+    /// <summary>
+    /// A token provider of an application or an integration may throw an exception of easyssf with
+    /// words of its own. They are not the words of easyssf, wherever the provider is from, and
+    /// are not put into what the registration logs and shows.
+    /// </summary>
+    [Fact]
+    public async Task FailureOfATokenProviderThatIsNotTheOneOfEasyssfIsNamedByItsType()
+    {
+        using HttpClient unused = new(new ScriptedHttpMessageHandler());
+        using SsfTransmitterMetadataResolver metadataResolver = new(_transmitter.Issuer, null, _http);
+        SsfStreamClient client = new(unused, new ThrowingTokens(), metadataResolver);
+        SsfStreamException ex = await Assert.ThrowsAsync<SsfStreamException>(() => client.GetStreamsAsync());
+        Assert.Equal("Stream management request (GET) failed: EasySsf.Receiver.Transmitter.SsfTransmitterUnavailableException", ex.Message);
+        Assert.Equal(0, ex.StatusCode);
+    }
+
+    /// <summary>
+    /// The provider of easyssf says what went wrong at the token endpoint, without what may be a
+    /// secret.
+    /// </summary>
+    [Fact]
+    public void FailureOfTheTokenProviderOfEasyssfIsSaidInItsWords()
+    {
+        SsfTransmitterUnavailableException failure = new("the words");
+        using ClientCredentialsSsfTransmitterTokenProvider builtIn = new(_http, new Uri("https://auth.example/token"), "client", "secret");
+        Assert.Equal("the words", SsfTransmitterTokenProviders.ReasonOf(builtIn, failure));
+        Assert.Equal("EasySsf.Receiver.Transmitter.SsfTransmitterUnavailableException", SsfTransmitterTokenProviders.ReasonOf(new ThrowingTokens(), failure));
+        Assert.Equal("EasySsf.Receiver.Transmitter.SsfTransmitterUnavailableException", SsfTransmitterTokenProviders.ReasonOf(null, failure));
+    }
+
+    private sealed class ThrowingTokens : ISsfTransmitterTokenProvider
+    {
+        public ValueTask<string?> GetAccessTokenAsync(CancellationToken cancellationToken = default)
+        {
+            throw new SsfTransmitterUnavailableException("POST https://auth.example/token?key=provider-secret");
+        }
     }
 
     private SsfStreamClient StreamClient(string accessToken)
@@ -199,14 +275,15 @@ public sealed class SsfStreamManagementTests : IClassFixture<TestTransmitter>, I
         SsfStreamException ex = await Assert.ThrowsAsync<SsfStreamException>(() => client.CreateStreamAsync(stream));
         Assert.Equal(400, ex.StatusCode);
         Assert.DoesNotContain("top-secret", ex.Message);
-        Assert.Contains("failed with status 400: invalid_delivery, cannot push with '***'", ex.Message);
+        // no description, which is text of the transmitter, and no code that is none easyssf
+        // knows: the transmitter may put anything there
+        Assert.EndsWith("failed with status 400", ex.Message);
         ex = await Assert.ThrowsAsync<SsfStreamException>(() => client.CreateStreamAsync(stream));
         Assert.DoesNotContain("top-secret", ex.Message);
         Assert.EndsWith("status 500", ex.Message);
-        // a long description is cut, a document that is no object says nothing
+        // a description is not quoted, however long, and a document that is no object says nothing
         ex = await Assert.ThrowsAsync<SsfStreamException>(() => client.CreateStreamAsync(stream));
-        Assert.EndsWith("xxx...", ex.Message);
-        Assert.True(ex.Message.Length < 500);
+        Assert.EndsWith("status 400: invalid_request", ex.Message);
         ex = await Assert.ThrowsAsync<SsfStreamException>(() => client.CreateStreamAsync(stream));
         Assert.EndsWith("status 400", ex.Message);
     }
@@ -286,7 +363,9 @@ public sealed class SsfStreamManagementTests : IClassFixture<TestTransmitter>, I
         SsfStreamIssuerMismatchException ex = await Assert.ThrowsAsync<SsfStreamIssuerMismatchException>(
             () => _streamClient.CreateStreamAsync(SsfStreamRequest.Poll(["CaepSessionRevoked"], null)));
         Assert.Equal(_transmitter.Streams[0]["stream_id"]!.GetValue<string>(), ex.Stream.StreamId);
-        Assert.Contains("https://other.example", ex.Message);
+        // the issuer it returned is text of the transmitter and is not quoted
+        Assert.Contains("with another issuer than", ex.Message);
+        Assert.DoesNotContain("other.example", ex.Message);
     }
 
     [Fact]
@@ -306,7 +385,8 @@ public sealed class SsfStreamManagementTests : IClassFixture<TestTransmitter>, I
             await registrar.StopAsync();
         }
         Assert.Null(_receiverStream.StreamId);
-        Assert.Contains("https://other.example", registrar.LastError);
+        Assert.Contains("with another issuer than", registrar.LastError);
+        Assert.DoesNotContain("other.example", registrar.LastError);
     }
 
     [Fact]
@@ -340,7 +420,8 @@ public sealed class SsfStreamManagementTests : IClassFixture<TestTransmitter>, I
         {
             await registrar.StopAsync();
         }
-        Assert.Contains("https://other.example", registrar.LastError);
+        Assert.Contains("with another issuer than", registrar.LastError);
+        Assert.DoesNotContain("other.example", registrar.LastError);
         Assert.Null(_receiverStream.StreamId);
         // the stream is not this registrar's to delete
         Assert.Single(_transmitter.Streams);

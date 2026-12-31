@@ -128,7 +128,7 @@ public sealed record SsfStreamRequest
             return builder.Build();
         }
         SsfStreamDelivery? delivery = SsfStreamDelivery.From(members.Member("delivery"));
-        if (delivery is not null && SsfStreamDelivery.HasUserInformation(delivery.EndpointUrl))
+        if (delivery is not null && SsfUris.HasUserInformation(delivery.EndpointUrl))
         {
             // no request is made with such an endpoint, see SsfStreamDelivery.Push: it counts as
             // not named. A transmitter may have kept such a stream from before that was so, and

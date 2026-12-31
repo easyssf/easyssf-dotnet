@@ -480,27 +480,41 @@ prereleases follow the Java development line (`0.7.0-alpha.N` alongside `0.7.0-S
   `SsfGenericEvent`. Such a type is refused where the handler is made, and by
   `SsfEventContext.EventsOf<T>`; an event type of the application is handled as an
   `SsfGenericEvent`, by its `EventType`.
-- A poll that failed named its poll endpoint as it is, with its query, in the exception, the log,
-  `SsfPoller.LastPollError` and the `pollError` detail of the health check: a poll endpoint is a
-  URL its transmitter chose and may hold a token there. A message has the scheme, the host, the
-  port and the path now (`SsfUris.ForMessage`), and so has what `SsfTransmitterUriPolicy` says of
-  an endpoint it refuses, what `SsfStreamClient` says of a stream management request that failed,
-  which the registrar logs and the health check shows, and the warning about endpoints a
-  transmitter publishes without TLS. The same holds now for the lines and messages that
-  name where the metadata was or could not be resolved from, the JWK Set location, the token
-  endpoint, the stream a registrar uses, an issuer that is refused and a configured URL that is
-  refused (`TransmitterIssuer`, `TransmitterJwksUrl`, `Poll:EndpointUrl`, `OAuth2:TokenUri`).
-  Text that is refused for being no URL is cut before its query and not shown if it has user
-  information, and what another exception says is quoted without what the URL that was called
-  holds (`SsfUris.WithoutSecretsOf`). And where a message of somebody else is kept for the
-  health of the application or logged, every URL it quotes is cut the same way, whichever URL it
-  is (`SsfUris.WithoutUrlSecrets`): `SsfPoller.LastPollError` and
-  `SsfStreamRegistrar.LastError`, which quoted the failure of a token request with the token
-  endpoint as it is, the warnings of the poller and the registrar, and what a transmitter says
-  about an error of a stream request. The lines at debug level about a failed poll, a failed
-  stream setup and metadata that could not be resolved have the types and messages of the causes
-  and no longer the exception with its stack trace (`SsfUris.Describe`). The health check shows
-  the issuer and the JWK Set URL without what such a URL may hold.
+- **The receiver names no URL of its transmitter, and quotes no text of somebody else, in what
+  is logged, stored or shown.** A URL the transmitter provides, the poll endpoint, a stream
+  endpoint or the JWK Set location, may hold a token in its query or as user information, and a
+  failed poll named its endpoint in the exception, the log, `SsfPoller.LastPollError` and the
+  `pollError` detail of the health check. Such a URL is not named any more: a failed poll
+  ("Poll request failed ..."), a failed stream management request ("Stream management request
+  (GET) failed ..."), an endpoint the policy refuses and keys that cannot be retrieved are said by
+  what failed, the health check has no `jwksUri`, and the line about the stream a registrar uses
+  has no endpoint. A URL of the configuration of the application is still named, cut to scheme,
+  host, port and path (`SsfUris.ForMessage`): the issuer, the metadata location derived from it,
+  the token endpoint.
+  - Where a message is made of an exception, `SsfUris.ReasonOf` takes its message if easyssf
+    threw it, and the name of its type otherwise: the message of an HTTP handler, a store, a
+    token provider or an event handler of the application is its text, which may quote a URL as it
+    is. An `HttpRequestException` is named with its `HttpRequestError`. What an integration has
+    to say itself it marks with `SsfUris.InOwnWords`.
+  - `SsfPoller.LastPollError` and the registrar's `LastError` are what the poller and the stream
+    client say themselves, or the name of a type. A token provider other than
+    `ClientCredentialsSsfTransmitterTokenProvider` is named by the type of what it threw
+    (`SsfTransmitterTokenProviders.ReasonOf`).
+  - Of an error response of the transmitter the error code is taken, if it is one that is known
+    (`SsfDeliveryProtocol.KnownErrorCode`), and not the description, which the message of an
+    `SsfStreamException` quoted up to 300 characters of.
+  - An event handler, a listener of a stream registration and a SET of a poll that failed are
+    logged by the type of what was thrown and without a stack trace; the exception of a handler
+    is still the cause of the `SsfEventHandlingException`.
+  - `SsfStreamIssuerMismatchException` no longer quotes the issuer the transmitter returned, which
+    is at its `Stream`.
+- **An issuer and an endpoint of a transmitter with user information are refused**
+  (`SsfTransmitterUriPolicy`), with any policy: nothing of SSF logs in with a password in a URL,
+  and it would end up where URLs do.
+- An HTTP handler of the application that fails with another exception than
+  `HttpRequestException` while the keys of a transmitter are read no longer gets past the
+  verifier as an error nobody expected: it is a call that failed, the SET is left for a redelivery
+  (503), and so it is for a stream management request.
 - `MapSsfPush()` mapped the push endpoints of a receiver that was switched off
   (`EasySsf:Receiver:Enabled=false`), which then verified SETs, ran the handlers and recorded
   revocations. A receiver that is switched off has no push endpoint now.

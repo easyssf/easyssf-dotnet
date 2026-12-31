@@ -84,7 +84,6 @@ public sealed class SsfReceiverHealthCheck(IServiceProvider services, IOptions<S
         details["metadata"] = (metadata is not null) ? "resolved" : "not retrieved yet";
         if (metadata is not null)
         {
-            Put(details, "jwksUri", (metadata.JwksUri is { } jwksUri) ? SsfUris.ForMessage(jwksUri) : null);
             status = HealthStatus.Healthy;
         }
 

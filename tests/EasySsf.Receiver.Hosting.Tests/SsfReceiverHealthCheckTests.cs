@@ -47,7 +47,8 @@ public sealed class SsfReceiverHealthCheckTests : IDisposable
         HealthCheckResult after = health.Check();
         Assert.Equal(HealthStatus.Healthy, after.Status);
         Assert.Equal("resolved", after.Data["metadata"]);
-        Assert.Equal(_keycloak.JwksUri, after.Data["jwksUri"]);
+        // not where the keys are: that is a URL of the transmitter, which may hold a token
+        Assert.False(after.Data.ContainsKey("jwksUri"));
 
         // registered with the health checks of the application under its name
         HealthReport report = await provider.GetRequiredService<HealthCheckService>().CheckHealthAsync();

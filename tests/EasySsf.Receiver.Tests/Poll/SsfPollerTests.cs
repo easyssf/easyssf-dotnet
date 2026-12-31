@@ -201,9 +201,9 @@ public sealed class SsfPollerTests : IClassFixture<TestTransmitter>, IDisposable
             {
                 Assert.DoesNotContain("s3cret", said);
                 Assert.DoesNotContain("tenant=acme", said);
-                // where it went is still said
-                Assert.Contains(new Uri(_transmitter.PollUri).Host, said);
-                Assert.Contains(new Uri(_transmitter.PollUri).AbsolutePath, said);
+                // nor the endpoint at all, which is a URL of the transmitter
+                Assert.DoesNotContain(new Uri(_transmitter.PollUri).Host, said);
+                Assert.StartsWith("Poll request failed", said);
             }
         }
         // nor what the policy refuses of an endpoint
@@ -214,22 +214,43 @@ public sealed class SsfPollerTests : IClassFixture<TestTransmitter>, IDisposable
             Exception ex = await Assert.ThrowsAnyAsync<Exception>(() => poller.PollNowAsync());
             Assert.DoesNotContain("s3cret", ex.Message);
             Assert.DoesNotContain("s3cret", poller.LastPollError);
+            Assert.DoesNotContain("tx.example", poller.LastPollError);
+            // what the policy says is what the health shows, not the name of a type
+            Assert.StartsWith("The poll endpoint must ", poller.LastPollError);
         }
+        // an endpoint with user information is refused, with any policy
+        SsfPoller withPassword = Poller(() => new Uri("https://user:pw0rd@tx.example/poll"), TestTransmitter.DefaultAccessToken,
+            options => options.UriPolicy = SsfTransmitterUriPolicy.Insecure);
+        ArgumentException refusal = await Assert.ThrowsAsync<ArgumentException>(() => withPassword.PollNowAsync());
+        Assert.Contains("must not have user information", refusal.Message);
+        Assert.DoesNotContain("pw0rd", refusal.Message);
     }
 
     /// <summary>
-    /// What a poll fails with is kept for the health of the application, and may quote another
-    /// URL than the poll endpoint: the token endpoint, or what a handler of the application says.
+    /// The acknowledgement store is asked under a key, which is the poll endpoint where the poller
+    /// has no name of its transmitter. A store of the application may name that key in what it
+    /// throws: what is kept as the last error is its type.
     /// </summary>
     [Fact]
-    public async Task ErrorOfTheLastPollHasNoSecretsOfTheUrlsItQuotes()
+    public async Task FailureOfAStoreIsKeptByItsTypeAndNotByItsMessage()
+    {
+        SsfPoller poller = Poller(() => new Uri(_transmitter.PollUri), TestTransmitter.DefaultAccessToken, options =>
+            options.AckStore = new FailingAckStore { Pending = () => throw new InvalidOperationException("no acknowledgements for " + _transmitter.PollUri + "?token=s3cr3t") });
+        await Assert.ThrowsAsync<InvalidOperationException>(() => poller.PollNowAsync());
+        Assert.Equal("System.InvalidOperationException", poller.LastPollError);
+    }
+
+    /// <summary>
+    /// What a poll fails with is kept for the health of the application. A token provider of the
+    /// application may name the URL it called in what it throws: it is named by its type.
+    /// </summary>
+    [Fact]
+    public async Task ErrorOfTheLastPollNamesWhatATokenProviderOfTheApplicationThrewByItsType()
     {
         SsfPoller poller = Poller(() => new Uri(_transmitter.PollUri),
             new FailingTokens("Could not obtain an access token from https://user:pw0rd@auth.example/token?key=s3cr3t"));
         await Assert.ThrowsAnyAsync<Exception>(() => poller.PollNowAsync());
-        Assert.Contains("https://auth.example/token", poller.LastPollError);
-        Assert.DoesNotContain("s3cr3t", poller.LastPollError);
-        Assert.DoesNotContain("pw0rd", poller.LastPollError);
+        Assert.Equal("Poll request failed: EasySsf.Receiver.Transmitter.SsfTransmitterUnavailableException", poller.LastPollError);
     }
 
     private sealed class FailingTokens(string message) : ISsfTransmitterTokenProvider
@@ -405,9 +426,11 @@ public sealed class SsfPollerTests : IClassFixture<TestTransmitter>, IDisposable
         {
             SsfPoller poller = Poller(new ScriptedHttpMessageHandler().Respond(HttpStatusCode.OK, body));
             SsfPollException ex = await Assert.ThrowsAsync<SsfPollException>(() => poller.PollNowAsync());
+            // said as a poll request that failed, like any other failure of one
+            Assert.StartsWith("Poll request failed: ", ex.Message);
             Assert.Contains("RFC 8936", ex.Message);
             Assert.Null(poller.LastSuccessfulPollAt);
-            Assert.Contains("RFC 8936", poller.LastPollError);
+            Assert.Equal(ex.Message, poller.LastPollError);
         }
         Assert.Equal(bodies.Length, _metrics.Polls.Count(poll => !poll.Success));
         Assert.DoesNotContain(_metrics.Polls, poll => poll.Success);
@@ -611,7 +634,8 @@ public sealed class SsfPollerTests : IClassFixture<TestTransmitter>, IDisposable
         // the poll succeeded, the SET that could not be processed shows all the same
         Assert.NotNull(poller.LastSuccessfulPollAt);
         Assert.Contains(poison, poller.LastPollError);
-        Assert.Contains("value too long", poller.LastPollError);
+        // by its type: what a store throws are the words of the store
+        Assert.EndsWith(": System.InvalidOperationException", poller.LastPollError);
     }
 
     /// <summary>

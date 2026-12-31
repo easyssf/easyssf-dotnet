@@ -174,8 +174,9 @@ specifications forbid and tolerates deviations only when you ask for it.
 - **Who is responsible for a subject.** The built-in reactions only act on sessions and tokens of
   the issuers the transmitter is responsible for, see
   [Issuers a transmitter is responsible for](../README.md#issuers-a-transmitter-is-responsible-for).
-- **What a message tells.** A URL in a log line, an exception or a detail of the health check has
-  no query, no fragment and no user information: a transmitter may have put a token there.
+- **What a message tells.** A log line, an exception or a detail of the health check names no URL
+  of the transmitter, which may hold a token, and quotes no text of somebody else: what an HTTP
+  handler, a store or a handler of your application throws is named by its type.
 
 ## State, and running several instances
 

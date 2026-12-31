@@ -1,5 +1,6 @@
 using EasySsf.Core;
 using EasySsf.Core.Event;
+using EasySsf.Core.Support;
 using EasySsf.Receiver.Event;
 using EasySsf.Receiver.Metrics;
 using EasySsf.Receiver.Stream;
@@ -152,7 +153,11 @@ public sealed class SsfSetProcessor
                 catch (Exception ex)
                 {
                     // a failing handler must not keep the others from reacting to the event
-                    _logger.LogError(ex, "ISsfEventHandler {Handler} failed for SET {Jti}", handler.GetType().FullName, eventToken.Jti);
+                    // by its type, whatever the type, and without the stack trace: what a handler
+                    // throws may quote what it called, also in an exception of easyssf it made
+                    // itself. The exception itself is the cause of the SsfEventHandlingException
+                    _logger.LogError("ISsfEventHandler {Handler} failed for SET {Jti}: {Reason}", handler.GetType().FullName, eventToken.Jti,
+                        ex.GetType().FullName);
                     failure ??= ex;
                 }
             }
@@ -249,7 +254,7 @@ public sealed class SsfSetProcessor
                     catch (Exception ex)
                     {
                         // tried again at the next interval
-                        _processor._logger.LogWarning("Could not renew the claim of SET {Jti}: {Reason}", _eventToken.Jti, ex.Message);
+                        _processor._logger.LogWarning("Could not renew the claim of SET {Jti}: {Reason}", _eventToken.Jti, SsfUris.ReasonOf(ex));
                     }
                 }
             }

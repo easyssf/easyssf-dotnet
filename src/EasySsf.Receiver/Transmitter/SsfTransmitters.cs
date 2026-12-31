@@ -1,5 +1,6 @@
 using System.Collections.ObjectModel;
 
+using EasySsf.Core.Support;
 using EasySsf.Receiver.Set;
 using EasySsf.Receiver.Stream;
 
@@ -157,7 +158,7 @@ public sealed class SsfTransmitters
             }
             catch (Exception ex) when (ex is not OperationCanceledException || !cancellationToken.IsCancellationRequested)
             {
-                _logger.LogWarning("Could not stop the SSF transmitter {Transmitter}: {Reason}", transmitter, ex.Message);
+                _logger.LogWarning("Could not stop the SSF transmitter {Transmitter}: {Reason}", transmitter, SsfUris.ReasonOf(ex));
             }
         }
     }

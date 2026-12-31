@@ -570,19 +570,26 @@ public sealed class JwtSsfSetVerifier : ISsfSetVerifier, IDisposable
                 .ConfigureAwait(false);
             if (!response.IsSuccessStatusCode)
             {
-                throw new SsfTransmitterUnavailableException(
-                    $"The JWK Set endpoint {SsfUris.ForMessage(uri)} answered with status {(int)response.StatusCode}");
+                // without the location, which is a URL of the transmitter and may hold a token
+                throw new SsfTransmitterUnavailableException($"The JWK Set endpoint answered with status {(int)response.StatusCode}");
             }
             body = await response.Content.ReadAsStringAsync(cancellationToken).ConfigureAwait(false);
         }
-        catch (HttpRequestException ex)
+        catch (SsfTransmitterUnavailableException)
         {
-            throw new SsfTransmitterUnavailableException("Could not retrieve the keys to verify the SET from " + SsfUris.ForMessage(uri), ex);
+            throw;
         }
-        catch (OperationCanceledException ex) when (!cancellationToken.IsCancellationRequested)
+        catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
         {
-            // the request timed out
-            throw new SsfTransmitterUnavailableException("Could not retrieve the keys to verify the SET from " + SsfUris.ForMessage(uri), ex);
+            throw;
+        }
+        catch (Exception ex)
+        {
+            // the request failed or timed out, whatever it failed with: an HTTP handler of the
+            // application that throws another exception than HttpRequestException would
+            // otherwise pass for neither a call that failed nor an answer that is wrong. Named by
+            // its type, as its message may quote the URL that was called
+            throw new SsfTransmitterUnavailableException("Could not retrieve the keys to verify the SET: " + SsfUris.ReasonOf(ex), ex);
         }
         try
         {
@@ -590,7 +597,7 @@ public sealed class JwtSsfSetVerifier : ISsfSetVerifier, IDisposable
         }
         catch (ArgumentException ex)
         {
-            throw new SsfTransmitterUnavailableException("The JWK Set endpoint " + SsfUris.ForMessage(uri) + " did not answer with a JWK Set", ex);
+            throw new SsfTransmitterUnavailableException("The JWK Set endpoint did not answer with a JWK Set", ex);
         }
     }
 

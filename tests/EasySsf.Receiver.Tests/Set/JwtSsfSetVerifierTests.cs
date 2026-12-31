@@ -3,6 +3,7 @@ using System.Text.Json;
 using System.Text.Json.Nodes;
 
 using EasySsf.Core.Event;
+using EasySsf.Receiver.Push;
 using EasySsf.Receiver.Set;
 using EasySsf.Receiver.Transmitter;
 using EasySsf.Testing;
@@ -271,11 +272,11 @@ public sealed class JwtSsfSetVerifierTests : IClassFixture<TestTransmitter>, IDi
     }
 
     /// <summary>
-    /// A JWK Set location is a URL the transmitter chose, or its operator, and may hold a token
-    /// in its query. A push that cannot be verified for want of the keys is logged.
+    /// A JWK Set location is a URL of the transmitter and may hold a token in its query. A push
+    /// that cannot be verified for want of the keys is logged, and does not name it at all.
     /// </summary>
     [Fact]
-    public async Task UnreachableJwkSetIsReportedWithoutTheQueryOfItsLocation()
+    public async Task UnreachableJwkSetIsReportedWithoutItsLocation()
     {
         string set = _transmitter.SignSet(SessionRevoked());
         using JwtSsfSetVerifier missing = Verifier(_transmitter.Issuer + "/missing-jwks?token=example-secret");
@@ -287,7 +288,7 @@ public sealed class JwtSsfSetVerifierTests : IClassFixture<TestTransmitter>, IDi
         {
             SsfTransmitterUnavailableException ex = await Assert.ThrowsAsync<SsfTransmitterUnavailableException>(() => verifier.VerifyAsync(set));
             Assert.DoesNotContain("example-secret", ex.Message);
-            Assert.Contains(new Uri(_transmitter.Issuer).Host, ex.Message);
+            Assert.DoesNotContain(new Uri(_transmitter.Issuer).Host, ex.Message);
         }
     }
 
@@ -550,6 +551,101 @@ public sealed class JwtSsfSetVerifierTests : IClassFixture<TestTransmitter>, IDi
     {
         SsfSetVerificationException ex = await Assert.ThrowsAsync<SsfSetVerificationException>(() => _verifier.VerifyAsync(set));
         Assert.Equal(errorCode, ex.ErrorCode);
+    }
+
+    /// <summary>
+    /// An HTTP handler of the application may fail with another exception than
+    /// HttpRequestException. That is a call that failed all the same: the SET is left for a
+    /// redelivery (503), as long as the keys cannot be had, and is never refused for it.
+    /// </summary>
+    [Fact]
+    public async Task UnexpectedFailureOfTheJwksTransportIsReportedAsUnavailable()
+    {
+        using HttpClient failing = new(new ThrowingHandler(request => new InvalidOperationException("GET failed for " + request.RequestUri)));
+        SsfSetVerifierOptions options = new();
+        options.ExpectedAudiences.Add(TestTransmitter.Audience);
+        using JwtSsfSetVerifier verifier = new(_transmitter.Issuer, new Uri(_transmitter.JwksUri + "?key=receiver-secret"), failing, options);
+        string set = _transmitter.SignSet(SessionRevoked());
+        SsfSetProcessor processor = new(verifier, null, []);
+        SsfPushHandler handler = new(processor, (string?)null);
+        List<int> statuses = [];
+        for (int attempt = 0; attempt < 5; attempt++)
+        {
+            statuses.Add((await handler.HandleAsync(null, System.Text.Encoding.UTF8.GetBytes(set))).Status);
+        }
+        Assert.Equal([503, 503, 503, 503, 503], statuses);
+        SsfTransmitterUnavailableException ex = await Assert.ThrowsAsync<SsfTransmitterUnavailableException>(() => verifier.VerifyAsync(set));
+        Assert.DoesNotContain("receiver-secret", ex.Message);
+        Assert.DoesNotContain(new Uri(_transmitter.JwksUri).Host, ex.Message);
+    }
+
+    /// <summary>
+    /// A transmitter changes its key while its JWK Set cannot be read. A SET of the new key
+    /// cannot be verified for now, which says nothing about the SET (503). A SET of the key that
+    /// is still kept is verified meanwhile, and that says nothing about the JWK Set either: the
+    /// SET of the new key is not to be refused for good (400) when it comes again.
+    /// </summary>
+    [Fact]
+    public async Task SetOfAKeptKeyDoesNotEndAnOutageOfTheJwkSet()
+    {
+        bool away = false;
+        using HttpClient http = new(new ThrowingHandler(_ => away ? new HttpRequestException("away") : null, _transmitter.Handler));
+        TestClock clock = new(DateTimeOffset.UtcNow);
+        SsfSetVerifierOptions options = new() { TimeProvider = clock };
+        options.ExpectedAudiences.Add(TestTransmitter.Audience);
+        using JwtSsfSetVerifier verifier = new(_transmitter.Issuer, new Uri(_transmitter.JwksUri), http, options);
+        TestSigningKey rotated = TestSigningKey.Generate(2048, "rotated");
+        string ofKeptKey = _transmitter.SignSet(SessionRevoked());
+        string ofNewKey = TestTransmitter.Sign(rotated, TestTransmitter.SecEventJwtType, SessionRevoked());
+        SsfSetProcessor processor = new(verifier, null, []);
+        SsfPushHandler handler = new(processor, (string?)null);
+        List<int> statuses = [];
+        async Task PushAsync(string set) => statuses.Add((await handler.HandleAsync(null, System.Text.Encoding.UTF8.GetBytes(set))).Status);
+        await PushAsync(ofKeptKey);
+        away = true;
+        // past the time in which a key that is not in a JWK Set that was just read is refused
+        clock.Advance(options.JwkSetRefreshRateLimit + TimeSpan.FromSeconds(1));
+        await PushAsync(ofNewKey);
+        await PushAsync(ofKeptKey);
+        await PushAsync(ofNewKey);
+        await PushAsync(ofNewKey);
+        Assert.Equal([202, 503, 202, 503, 503], statuses);
+    }
+
+    /// <summary>
+    /// The other way round: the JWK Set was read and does not have the key. That is the SET's
+    /// fault, also when the keys are not read again that soon.
+    /// </summary>
+    [Fact]
+    public async Task SetOfAKeyThatIsNotInAJwkSetThatWasReadIsRefused()
+    {
+        TestSigningKey unknown = TestSigningKey.Generate(2048, "unknown");
+        string set = TestTransmitter.Sign(unknown, TestTransmitter.SecEventJwtType, SessionRevoked());
+        SsfSetProcessor processor = new(_verifier, null, []);
+        SsfPushHandler handler = new(processor, (string?)null);
+        List<int> statuses = [];
+        for (int attempt = 0; attempt < 3; attempt++)
+        {
+            statuses.Add((await handler.HandleAsync(null, System.Text.Encoding.UTF8.GetBytes(set))).Status);
+        }
+        Assert.Equal([400, 400, 400], statuses);
+    }
+
+    /// <summary>
+    /// Fails a request with what the test says, or hands it on.
+    /// </summary>
+    private sealed class ThrowingHandler(Func<HttpRequestMessage, Exception?> failure, HttpMessageHandler? next = null) : HttpMessageHandler
+    {
+        private readonly HttpMessageInvoker? _next = (next is null) ? null : new HttpMessageInvoker(next, disposeHandler: false);
+
+        protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken)
+        {
+            if (failure(request) is { } thrown)
+            {
+                throw thrown;
+            }
+            return _next!.SendAsync(request, cancellationToken);
+        }
     }
 
     private JsonObject SessionRevoked()

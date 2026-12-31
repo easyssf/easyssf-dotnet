@@ -202,7 +202,8 @@ public sealed class DbSharedReceiversTests
         // the failure does not end the poll, the SETs that came with this one are processed all the
         // same; it is not acknowledged
         Assert.Equal(1, await a.Poller.PollNowAsync());
-        Assert.Contains("died", a.Poller.LastPollError);
+        // by its type: what a store throws are the words of the store
+        Assert.EndsWith(": System.InvalidOperationException", a.Poller.LastPollError);
         Assert.Equal([jti], a.Handled);
         Assert.Empty(setup.Transmitter.AcknowledgedSets);
         Assert.Equal("IN_PROGRESS", await setup.StateAsync(jti));

@@ -117,7 +117,7 @@ public sealed class SsfTransmitterMetadataResolver : IDisposable
             {
                 // not the exception itself: a cause may name the URL with its query
                 _logger.LogDebug("Could not resolve SSF transmitter metadata from {MetadataUri}: {Cause}", SsfUris.ForMessage(metadataUri),
-                    SsfUris.Describe(ex));
+                    SsfUris.ReasonOf(ex));
                 failures.Add(ex);
             }
         }
@@ -182,7 +182,8 @@ public sealed class SsfTransmitterMetadataResolver : IDisposable
         UriPolicy.CheckEndpoint(endpoint, "SSF transmitter metadata " + name);
         if (SsfTransmitterUriPolicy.IsInsecure(endpoint) && !SsfTransmitterUriPolicy.IsLoopback(endpoint))
         {
-            insecure.Add(name + " " + SsfUris.ForMessage(endpoint));
+            // by its name: the endpoint is a URL of the transmitter
+            insecure.Add(name);
         }
     }
 

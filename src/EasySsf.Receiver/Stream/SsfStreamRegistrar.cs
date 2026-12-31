@@ -298,7 +298,7 @@ public sealed class SsfStreamRegistrar : IDisposable
                 }
                 catch (SsfStreamException ex)
                 {
-                    _logger.LogWarning("Could not delete SSF stream {StreamId}: {Reason}", registeredStreamId, SsfUris.WithoutUrlSecrets(ex.Message));
+                    _logger.LogWarning("Could not delete SSF stream {StreamId}: {Reason}", registeredStreamId, SsfUris.ReasonOf(ex));
                 }
             }
             await DeleteOrphansAsync(unadopted).ConfigureAwait(false);
@@ -367,8 +367,8 @@ public sealed class SsfStreamRegistrar : IDisposable
                 {
                     if (_current == run)
                     {
-                        _logger.LogError("Not using the SSF stream: {Reason}", SsfUris.WithoutUrlSecrets(ex.Message));
-                        _lastError = SsfUris.WithoutUrlSecrets(ex.Message);
+                        _logger.LogError("Not using the SSF stream: {Reason}", ex.Message);
+                        _lastError = ex.Message;
                         _state = SsfStreamRegistrarState.Failed;
                     }
                 }
@@ -389,12 +389,11 @@ public sealed class SsfStreamRegistrar : IDisposable
                     {
                         return;
                     }
-                    _lastError = SsfUris.WithoutUrlSecrets(ex.Message);
+                    // shown by health checks: an exception that is none of easyssf, one of a
+                    // listener for instance, is named by its type
+                    _lastError = SsfUris.ReasonOf(ex);
                 }
-                _logger.LogWarning("Could not set up the SSF stream, trying again in {Delay}s: {Reason}", (int)delay.TotalSeconds,
-                    SsfUris.WithoutUrlSecrets(ex.Message));
-                // not the exception itself: a cause may name a URL with its query
-                _logger.LogDebug("Cause of the failed SSF stream setup: {Cause}", SsfUris.Describe(ex));
+                _logger.LogWarning("Could not set up the SSF stream, trying again in {Delay}s: {Reason}", (int)delay.TotalSeconds, SsfUris.ReasonOf(ex));
             }
             try
             {
@@ -492,8 +491,9 @@ public sealed class SsfStreamRegistrar : IDisposable
         List<string> orphans = [.. _unadoptedStreams.Where(unadopted => unadopted != stream.StreamId)];
         _unadoptedStreams.Clear();
         _deletingStreams.UnionWith(orphans);
-        _logger.LogInformation("{Action} SSF stream {StreamId} (delivery {Method} {Endpoint}, events {Events}, audience {Audience})",
-            registration.Action, stream.StreamId, stream.DeliveryMethod, (stream.DeliveryEndpointUrl is { } endpoint) ? SsfUris.ForMessage(endpoint) : "",
+        // without the endpoint of the delivery: the poll endpoint is a URL of the transmitter
+        _logger.LogInformation("{Action} SSF stream {StreamId} (delivery {Method}, events {Events}, audience {Audience})",
+            registration.Action, stream.StreamId, stream.DeliveryMethod,
             string.Join(", ", stream.EventsDelivered.Select(SsfEventTypes.AliasOf)), string.Join(", ", stream.Audience));
         _lastError = null;
         _state = SsfStreamRegistrarState.Registered;
@@ -510,8 +510,8 @@ public sealed class SsfStreamRegistrar : IDisposable
             }
             catch (Exception ex)
             {
-                _logger.LogWarning("A listener failed on the registration of SSF stream {StreamId}: {Reason}", stream.StreamId, ex.Message);
-                _logger.LogDebug(ex, "Cause of the failed listener");
+                // by its type, whatever the type: what a listener of the application throws are its words
+                _logger.LogWarning("A listener failed on the registration of SSF stream {StreamId}: {Reason}", stream.StreamId, ex.GetType().FullName);
             }
         }
         return orphans;
@@ -563,7 +563,7 @@ public sealed class SsfStreamRegistrar : IDisposable
         }
         catch (SsfStreamException ex)
         {
-            _logger.LogWarning("Could not delete SSF stream {StreamId}: {Reason}", streamId, SsfUris.WithoutUrlSecrets(ex.Message));
+            _logger.LogWarning("Could not delete SSF stream {StreamId}: {Reason}", streamId, SsfUris.ReasonOf(ex));
         }
     }
 

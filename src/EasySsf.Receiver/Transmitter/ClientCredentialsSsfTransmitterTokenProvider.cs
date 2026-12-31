@@ -487,7 +487,7 @@ public sealed class ClientCredentialsSsfTransmitterTokenProvider : ISsfTransmitt
             using HttpResponseMessage httpResponse = await _httpClient.SendAsync(request, cancellationToken).ConfigureAwait(false);
             if (!httpResponse.IsSuccessStatusCode)
             {
-                throw new InvalidOperationException("The token endpoint answered with status " + (int)httpResponse.StatusCode);
+                throw SsfUris.InOwnWords(new InvalidOperationException("the token endpoint answered with status " + (int)httpResponse.StatusCode));
             }
             response = SsfJson.Parse(await httpResponse.Content.ReadAsByteArrayAsync(cancellationToken).ConfigureAwait(false));
         }
@@ -497,8 +497,11 @@ public sealed class ClientCredentialsSsfTransmitterTokenProvider : ISsfTransmitt
         }
         catch (Exception ex)
         {
+            // what went wrong is said with the message if it is one of easyssf, and by the type of
+            // the exception otherwise: an HTTP handler may name the URL it called, and this
+            // message is what a poll that needed the token fails with
             throw new SsfTransmitterUnavailableException(
-                "Could not obtain an access token for the SSF transmitter from " + SsfUris.ForMessage(_tokenUri), ex);
+                "Could not obtain an access token for the SSF transmitter from " + SsfUris.ForMessage(_tokenUri) + ": " + SsfUris.ReasonOf(ex), ex);
         }
         string? token = response.StringMember("access_token");
         if (string.IsNullOrWhiteSpace(token))

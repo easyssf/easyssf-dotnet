@@ -1,3 +1,4 @@
+using EasySsf.Core.Support;
 using EasySsf.Receiver.Poll;
 using EasySsf.Receiver.Set;
 using EasySsf.Receiver.Stream;
@@ -131,7 +132,7 @@ public sealed class SsfTransmitter
             }
             catch (Exception ex) when (ex is not OperationCanceledException || !cancellationToken.IsCancellationRequested)
             {
-                _logger.LogWarning("Could not stop the poller of the SSF transmitter {Transmitter}: {Reason}", this, ex.Message);
+                _logger.LogWarning("Could not stop the poller of the SSF transmitter {Transmitter}: {Reason}", this, SsfUris.ReasonOf(ex));
             }
         }
         if (StreamRegistrar is not null)
@@ -142,7 +143,7 @@ public sealed class SsfTransmitter
             }
             catch (Exception ex) when (ex is not OperationCanceledException || !cancellationToken.IsCancellationRequested)
             {
-                _logger.LogWarning("Could not stop the stream registration of the SSF transmitter {Transmitter}: {Reason}", this, ex.Message);
+                _logger.LogWarning("Could not stop the stream registration of the SSF transmitter {Transmitter}: {Reason}", this, SsfUris.ReasonOf(ex));
             }
         }
     }

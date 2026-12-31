@@ -1,4 +1,5 @@
 using EasySsf.Core.Stream;
+using EasySsf.Core.Support;
 
 namespace EasySsf.Receiver.Stream;
 
@@ -10,7 +11,9 @@ namespace EasySsf.Receiver.Stream;
 public class SsfStreamIssuerMismatchException : SsfStreamException
 {
     public SsfStreamIssuerMismatchException(string expectedIssuer, SsfStreamConfiguration stream)
-        : base($"The transmitter returned stream {stream?.StreamId} with the issuer '{stream?.Issuer}' instead of '{expectedIssuer}'", 0, null)
+        // not the issuer it returned, which is text of the transmitter: it is at Stream.Issuer
+        // for whoever handles this
+        : base($"The transmitter returned stream {stream?.StreamId} with another issuer than {SsfUris.ForMessage(expectedIssuer)}", 0, null)
     {
         ArgumentNullException.ThrowIfNull(stream);
         Stream = stream;
