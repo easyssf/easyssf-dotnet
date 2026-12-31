@@ -398,6 +398,13 @@ prereleases follow the Java development line (`0.7.0-alpha.N` alongside `0.7.0-S
 
 ### Changed
 
+- Documentation: [`doc/`](doc) has what a reader who is new needs first, as the Java library has
+  it: the concepts of SSF with three figures (`overview.md`), a tour of the receiver and of the
+  transmitter (`receiver.md`, `transmitter.md`), and every setting of the two hosting packages with
+  its default, grouped by what it is for (`receiver-settings.md`, `transmitter-settings.md`). The
+  tables of settings moved there from the README and from the README of `EasySsf.Transmitter`,
+  which link to them, so that a setting is described in one place. The README introduces both
+  sides and lists the projects of each.
 - The client assertion of `private_key_jwt` has the `typ` header `JWT` and the claim `nbf`, the
   time it was issued at, also without a certificate. Both are optional in RFC 7523 and listed by
   Microsoft Entra ID. An authorization server that validates `nbf` and whose clock is behind the

@@ -7,12 +7,13 @@ project with rules of its own has an `AGENTS.md` of its own; the closest one app
 ## What this is
 
 .NET building blocks for the OpenID Shared Signals Framework (SSF 1.0) with CAEP, RISC and SCIM
-Events (RFC 9967): a framework independent **receiver** library, with hosting and ASP.NET Core
-integration to follow. A receiver verifies Security Event Tokens (SETs, RFC 8417) a transmitter
+Events (RFC 9967): a framework independent **receiver** library with its hosting, ASP.NET Core
+and database integrations, and an experimental **transmitter** that is not published. A receiver
+verifies Security Event Tokens (SETs, RFC 8417) a transmitter
 pushes (RFC 8935) or it polls (RFC 8936), de-duplicates them, manages its stream at the
 transmitter and hands the events to handlers. The code sits in the authentication path of its
-users, so correctness of verification beats convenience everywhere. Receiver only, no
-transmitter. Apache-2.0. Status: experimental, on NuGet.org since `0.6.0`; the version follows
+users, so correctness of verification beats convenience everywhere. Only the receiver is
+released. Apache-2.0. Status: experimental, on NuGet.org since `0.6.0`; the version follows
 the Java library (`0.7.0-alpha.N` while Java is at `0.7.0-SNAPSHOT`, see `Directory.Build.props`),
 and below 1.0 a minor version may break the API.
 
@@ -33,7 +34,7 @@ order:
 | `src/EasySsf.Receiver.Hosting` | Options bound from `EasySsf:Receiver`, `AddSsfReceiver()`, `SsfTransmitterFactory`, options validation, the hosted service and the health check | Receiver, `Microsoft.Extensions.Hosting.Abstractions`, `.Http`, `.Options.ConfigurationExtensions`, `.Diagnostics.HealthChecks` |
 | `src/EasySsf.Receiver.AspNetCore` | `MapSsfPush()`, the push endpoints, shared and per transmitter; `AddSsfTokenRevocation()` and `AddSsfSessionRevocation()`, the JwtBearer and cookie hooks | Hosting, `Microsoft.AspNetCore.App`, `Microsoft.AspNetCore.Authentication.JwtBearer` |
 | `src/EasySsf.Receiver.Data` | The database stores (processed SETs, revocations, poll acknowledgements) in plain SQL over `ISsfDbOperations`, `DbSsfSchema` with the SQL and the numbered migrations, `AddDatabaseStores()`, the cleanup hosted service | Hosting, `System.Data.Common` |
-| `src/EasySsf.Transmitter` | EXPERIMENTAL, a proof of concept as in the Java repository, `IsPackable=false`: a minimal transmitter in memory (metadata, stream management, fixed token and RFC 9068 access tokens, signing, outbox with push and poll, stream generations, subject registrations asked from the subject, receiver registrations, secret store, metrics, tracing, outbox and stream administration, inactivity timeouts), its own `README.md` says what it does and does not; neither the receiver nor the core may depend on it | Core, `Microsoft.Extensions.Logging.Abstractions` |
+| `src/EasySsf.Transmitter` | EXPERIMENTAL, a proof of concept as in the Java repository, `IsPackable=false`: a transmitter in memory (metadata, stream management, fixed token and RFC 9068 access tokens, signing, outbox with push and poll, stream generations, subject registrations asked from the subject, receiver registrations, secret store, metrics, tracing, outbox and stream administration, inactivity timeouts), its own `README.md` says what it does and does not; neither the receiver nor the core may depend on it | Core, `Microsoft.Extensions.Logging.Abstractions` |
 | `src/EasySsf.Transmitter.Hosting` | EXPERIMENTAL, `IsPackable=false`: options bound from `EasySsf:Transmitter`, `AddSsfTransmitter()`, options validation, the hosted service that delivers and registers the receivers of the configuration, metrics, the health check; no web stack, for a worker as well | Transmitter, `Microsoft.Extensions.Hosting.Abstractions`, `.Http`, `.Options.ConfigurationExtensions`, `.Diagnostics.HealthChecks` |
 | `src/EasySsf.Transmitter.AspNetCore` | EXPERIMENTAL, `IsPackable=false`: `MapSsfTransmitter()`, `MapSsfTransmitterOutbox()` for operators, the secret store on Data Protection | Transmitter.Hosting, `Microsoft.AspNetCore.App` |
 | `src/EasySsf.Transmitter.Data` | EXPERIMENTAL, `IsPackable=false`: the stores of the transmitter in plain SQL (`DbSsfStreamStore`, `DbSsfStreamSubjectStore`, `DbSsfReceiverRegistrationStore`, `DbSsfOutboxStore`, `DbSsfTransmitterLock`), every statement a member of `SsfTransmitterDbStatements` with what differs between databases in `SsfDbDialect`, `DbSsfTransmitterSchema` with the scripts of the Java `easyssf-transmitter-jdbc` and their migrations in `schema/` | Transmitter (Core has `ISsfDbOperations` and the migrator) |
@@ -313,10 +314,18 @@ dotnet format --verify-no-changes               # formatting per .editorconfig
 
 ## Documentation that changes with the code
 
-- `README.md` is the user document: its "Configuration" table lists every setting with its default,
-  and a new option, alias, subject format or handler is documented there in the same change. Keep
-  its examples compiling against the current API. Its `PackageReference` snippets and the status
-  row name the released version; a release updates them.
+- `README.md` is the user document of the receiver and the entry for both sides: a new alias,
+  subject format or handler is documented there in the same change. Keep its examples compiling
+  against the current API. Its `PackageReference` snippets, those of `doc/receiver.md`, and the
+  status row name the released version; a release updates them.
+- `doc/` has what a reader who is new needs first, as the Java repository has it: `overview.md`
+  with the concepts, `receiver.md` and `transmitter.md` as a tour of each side with links to where
+  the detail is, and `receiver-settings.md` and `transmitter-settings.md` with every setting and
+  its default, grouped by what it is for. A setting is described in one place, its settings page:
+  a new option gets its row there in the same change, and the READMEs link to it. The three
+  figures in `doc/img/` are those of the Java repository with the names of the .NET types; a type
+  that is renamed is renamed there too.
+- `src/EasySsf.Transmitter/README.md` is the reference of the transmitter.
 - `CHANGELOG.md` follows Keep a Changelog: a user-visible change gets a line under `Unreleased` in
   the same change, and a release turns that section into the section of its version. The release
   workflow publishes the section of the released version as the release notes and fails without
