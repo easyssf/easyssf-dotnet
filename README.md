@@ -1,12 +1,21 @@
 # easyssf-dotnet
 
-**The easiest way to make a .NET application an SSF receiver.** easyssf-dotnet receives the
-security events of the
+Building blocks for the
 [OpenID Shared Signals Framework (SSF)](https://openid.net/specs/openid-sharedsignals-framework-1_0.html)
-with CAEP, RISC and SCIM Events, and turns them into what an application needs: rejected access
-tokens, ended sessions, mirrored users, or a handler of your own. SET verification, metadata
-discovery, PUSH and POLL delivery, stream management, replay protection and the state that several
-instances of an application share are the library's job; reacting to an event is a handler:
+in .NET, with CAEP, RISC and SCIM Events, for both sides of it:
+
+- A **receiver** gets security events from a transmitter, such as an identity provider, and acts
+  on them. easyssf-dotnet has it as a library without framework dependencies, with a hosting
+  package for any .NET host, an ASP.NET Core integration and stores for a database. It is released
+  on [NuGet.org](https://www.nuget.org/profiles/easyssf).
+- A **transmitter** sends security events to its receivers. easyssf-dotnet has it as a library,
+  with a hosting package, an ASP.NET Core integration and stores for a database. It is in this
+  repository and **not released yet**: it is experimental, a proof of concept, and its API changes
+  without notice.
+
+As a receiver you do not write SET verification, metadata discovery, PUSH and POLL delivery, stream
+management, replay protection or the state several instances of an application share yourself.
+You react to a security event in a handler:
 
 ```csharp
 builder.AddSsfReceiver().AddEventHandler("CaepSessionRevoked", (context, cancellationToken) =>
@@ -19,41 +28,82 @@ app.MapSsfPush();
 ```
 
 The common reactions come ready-made: `AddSsfTokenRevocation()` rejects the access tokens of a
-revoked session or user in a JwtBearer scheme, `AddSsfSessionRevocation()` does the same for cookie
-sessions, see [Reacting to revocations](#reacting-to-revocations). With the hosting package the
-transmitter is configuration, see [Getting started](#getting-started); without a framework a few
-lines wire the parts together, see [Receiving pushed SETs](#receiving-pushed-sets).
+revoked session or user in a JwtBearer scheme, and `AddSsfSessionRevocation()` does the same for
+cookie sessions, see [Reacting to revocations](#reacting-to-revocations).
 
-**Tested against the OpenID Foundation's conformance suite**: the receiver passes the SSF 1.0 and
-CAEP Interoperability Profile receiver test plans with push and poll delivery, and the test harness
-that runs the suite ships with the repository, see [Conformance](#conformance). It is a port of
-[easyssf for Java](https://github.com/easyssf/easyssf), which is the reference for protocol
-behaviour; the two share their test suites, their database tables and their Keycloak setup.
+As a transmitter you publish an event where it happens, and easyssf-dotnet signs it, finds the
+streams it is for and delivers it:
+
+```csharp
+await transmitter.PublishAsync(
+    SsfCaepEvent.Of(SsfEventTypes.CaepSessionRevoked, null)!,
+    SsfSubject.ForIssSub("https://idp.example", userId));
+```
+
+**The receiver is tested against the OpenID Foundation's conformance suite**: it passes the SSF 1.0
+and CAEP Interoperability Profile receiver test plans with push and poll delivery, and the test
+harness that runs the suite ships with the repository, see [Conformance](#conformance). The
+transmitter has not been run against the transmitter plans.
+
+easyssf-dotnet is a port of [easyssf for Java](https://github.com/easyssf/easyssf), which is the
+reference for protocol behaviour; the two share their test suites, their database tables and their
+Keycloak setup.
+
+Where to read on:
+
+| | Receiver | Transmitter |
+|---|---|---|
+| The concepts, if SSF is new to you | [doc/overview.md](doc/overview.md) | [doc/overview.md](doc/overview.md) |
+| A tour: what it does and how to use it | [doc/receiver.md](doc/receiver.md) | [doc/transmitter.md](doc/transmitter.md) |
+| Every setting with its default | [doc/receiver-settings.md](doc/receiver-settings.md) | [doc/transmitter-settings.md](doc/transmitter-settings.md) |
+| First steps | [Getting started](#getting-started) | [A first transmitter](doc/transmitter.md#a-first-transmitter-with-aspnet-core) |
+| In this README | [Reacting to revocations](#reacting-to-revocations), [Sharing state between instances](#sharing-state-between-instances), [Verifying a SET](#verifying-a-set), [Receiving pushed SETs](#receiving-pushed-sets), [Polling and stream management](#polling-and-stream-management), [Typed handlers](#typed-handlers), [Testing your receiver](#testing-your-receiver) | |
+| Reference | this README | [`EasySsf.Transmitter`](src/EasySsf.Transmitter/README.md), [its examples](examples-transmitter/README.md) |
 
 | | |
 |---|---|
-| **Status** | Experimental, feature complete relative to the Java library; on [NuGet.org](https://www.nuget.org/profiles/easyssf) since `0.9.0`, and below 1.0 a minor version may break the API |
+| **Status** | The receiver is experimental and feature complete relative to the Java library; on [NuGet.org](https://www.nuget.org/profiles/easyssf) since `0.9.0`, and below 1.0 a minor version may break the API. The transmitter is not published |
 | **.NET** | 10, the current LTS; older runtimes leave support in November 2026 and are not targeted |
-| **Scope** | Receiver only; a transmitter is not planned, `EasySsf.Core` is written so that one could share it |
 | **Package prefix** | `EasySsf` |
 | **License** | Apache-2.0 |
 
 ## Projects
 
+Shared by both sides, and for tests:
+
 | Project | | Depends on |
 |---|---|---|
 | `EasySsf.Core` | The data structures of SSF: SETs, subjects, event types, the typed CAEP, RISC and SCIM events, stream configuration, transmitter metadata, as immutable records over `System.Text.Json` elements. Trim- and AOT-safe, no reflection-based serialization. | nothing |
+| `EasySsf.Testing` | Test support: a transmitter that signs SETs, serves its JWK Set and metadata, hands out access tokens and emulates the stream management and poll endpoints, all through an `HttpMessageHandler`, see [Testing your receiver](#testing-your-receiver). | `EasySsf.Core` |
+
+The receiver:
+
+| Project | | Depends on |
+|---|---|---|
 | `EasySsf.Receiver` | The receiver, independent of any framework: SET verification, de-duplication, event handlers, push handling, polling, stream management, CAEP, RISC and SCIM handlers, token revocation and session termination, metrics. | `EasySsf.Core`, `Microsoft.IdentityModel.JsonWebTokens`, `Microsoft.Extensions.Logging.Abstractions` |
 | `EasySsf.Receiver.Hosting` | The receiver for any `Microsoft.Extensions.Hosting` application: `SsfReceiverOptions` bound from `EasySsf:Receiver`, `AddSsfReceiver()`, the `SsfTransmitterFactory` that builds the parts from the options, validation on start, the hosted service that registers streams and polls, and a health check. | `EasySsf.Receiver`, `Microsoft.Extensions.Hosting.Abstractions`, `.Http`, `.Options.ConfigurationExtensions`, `.Diagnostics.HealthChecks` |
 | `EasySsf.Receiver.AspNetCore` | `MapSsfPush()`, the endpoint the transmitter pushes SETs to, and the revocation hooks for JwtBearer (`AddSsfTokenRevocation()`) and cookie authentication (`AddSsfSessionRevocation()`). | `EasySsf.Receiver.Hosting`, ASP.NET Core, `Microsoft.AspNetCore.Authentication.JwtBearer` |
 | `EasySsf.Receiver.Data` | The database stores of the receiver on ADO.NET, in plain SQL on the tables of the Java library: processed SETs, revocations and the acknowledgements a poller owes, shared by all instances of an application; `AddDatabaseStores()` for the host, `DbSsfSchema` with the SQL for a migration tool, a cleanup of expired rows. | `EasySsf.Receiver.Hosting`, `System.Data.Common` |
-| `EasySsf.Testing.Conformance` | Runs the OpenID conformance suite's SSF receiver test plans against a receiver under test, in any framework: the suite started with Testcontainers, the scenarios the receiver plays, the plans and the expected outcome of every module, see [Conformance](#conformance). Built with the solution, not published. | `EasySsf.Receiver`, Testcontainers |
-| [`EasySsf.Transmitter`](src/EasySsf.Transmitter) | Experimental and not published: a minimal transmitter in memory, a proof of concept that uses the core from the producing side and that the receiver is tested against. See its [README](src/EasySsf.Transmitter/README.md). |
 | [`examples-receiver/`](examples-receiver) | A resource server and an OIDC client that receive events from a Keycloak transmitter, with a Docker Compose setup for Keycloak, and a SCIM provisioning example with a demo transmitter of its own, see [Examples](#examples). Not published. | |
-| [`examples-transmitter/`](examples-transmitter) | An application that is a transmitter, and one that is a receiver and a transmitter at once, for the experimental transmitter | not published |
-| `EasySsf.Testing` | Test support: a transmitter that signs SETs, serves its JWK Set and metadata, hands out access tokens and emulates the stream management and poll endpoints, all through an `HttpMessageHandler`, see [Testing your receiver](#testing-your-receiver). | `EasySsf.Core` |
 
-## What it does today
+The transmitter. These projects are in no release and not on NuGet.org:
+
+| Project | | Depends on |
+|---|---|---|
+| [`EasySsf.Transmitter`](src/EasySsf.Transmitter) | The transmitter, independent of any framework: metadata, stream management, signing, and poll and push delivery through an outbox. It keeps everything in memory unless it is given other stores. A proof of concept that uses the core from the producing side, and that the receiver is tested against. See its [README](src/EasySsf.Transmitter/README.md). | `EasySsf.Core`, `Microsoft.Extensions.Logging.Abstractions` |
+| `EasySsf.Transmitter.Hosting` | The transmitter for any `Microsoft.Extensions.Hosting` application, a worker as well: options bound from `EasySsf:Transmitter`, `AddSsfTransmitter()`, the background service that delivers, metrics and a health check. No web stack. | `EasySsf.Transmitter` |
+| `EasySsf.Transmitter.AspNetCore` | `MapSsfTransmitter()`, the endpoints of the transmitter, and `MapSsfTransmitterOutbox()` for whoever operates it. | `EasySsf.Transmitter.Hosting`, ASP.NET Core |
+| `EasySsf.Transmitter.Data` | The stores of the transmitter on ADO.NET, in plain SQL on the tables of the Java library: the outbox, streams, their subjects and the receiver registrations. | `EasySsf.Transmitter` |
+| [`examples-transmitter/`](examples-transmitter) | An application that is a transmitter, one that is a receiver and a transmitter at once, and a transmitter for the events of the OpenID WISE profile. | |
+
+The OpenID conformance suite:
+
+| Project | | Depends on |
+|---|---|---|
+| `EasySsf.Testing.Conformance` | Runs the OpenID conformance suite's SSF receiver test plans against a receiver under test, in any framework: the suite started with Testcontainers, the scenarios the receiver plays, the plans and the expected outcome of every module, see [Conformance](#conformance). Built with the solution, not published. | `EasySsf.Receiver`, Testcontainers |
+| [`tests/EasySsf.Conformance.Receiver`](tests/EasySsf.Conformance.Receiver) | The receiver under test for the suite, an ASP.NET Core application, and the four plan tests for it. | |
+
+## What the receiver does today
 
 - **Verifies a SET** (RFC 8417): signature against the transmitter's JWK Set, `typ`, `iss`, `aud`,
   `jti`, `iat`, `events` and the top-level `sub_id` SSF 1.0 requires. Rejections carry the error
@@ -105,7 +155,26 @@ behaviour; the two share their test suites, their database tables and their Keyc
   `SsfScimSubject` (SCIM Events, RFC 9967), each read from a SET with `In(eventToken)`, and the
   handler base classes that dispatch them, see [Typed handlers](#typed-handlers).
 
+## What the transmitter does
+
+Not released, see [doc/transmitter.md](doc/transmitter.md) for the tour and the
+[README of `EasySsf.Transmitter`](src/EasySsf.Transmitter/README.md) for the reference.
+
+- Publishes the transmitter metadata (SSF 1.0, section 7) and its JWK Set.
+- Lets a receiver manage its stream (section 8.1): create, read, update, replace and delete it,
+  read and set its status, add and remove subjects, and ask for a verification event.
+- Knows its receivers by a fixed token or by the access tokens of an authorization server, as JWTs
+  or by token introspection, with read or manage access.
+- Takes events of any type from the application, signs one SET per event and stream, and delivers
+  it through an outbox, pushed (RFC 8935) or polled (RFC 8936), with retries.
+- Keeps streams, subjects, receivers and the outbox in a database, records metrics, traces an
+  event from its publication to its push, and shows whoever operates it its streams and its
+  outbox.
+
 ## Getting started
+
+This is the receiver; for the transmitter see
+[A first transmitter](doc/transmitter.md#a-first-transmitter-with-aspnet-core).
 
 Reference `EasySsf.Receiver.Hosting` and, for push delivery, `EasySsf.Receiver.AspNetCore`:
 
@@ -1013,9 +1082,10 @@ example that mirrors `Users` from SCIM Events (RFC 9967) delivered by an in-proc
 The [README of the examples](examples-receiver/README.md) walks through running them; the two Keycloak
 applications contain no SSF code apart from configuration.
 
-[`examples-transmitter/`](examples-transmitter) holds two applications for the experimental
+[`examples-transmitter/`](examples-transmitter) holds three applications for the experimental
 transmitter, which need neither Docker nor Keycloak: one that is a transmitter and nothing else,
-and one that is a receiver and a transmitter at once and passes on what it hears. Its
+one that is a receiver and a transmitter at once and passes on what it hears, and a transmitter
+for the events of the OpenID WISE profile, which is a draft. Its
 [README](examples-transmitter/README.md) walks through them with `curl`.
 
 ## Conformance

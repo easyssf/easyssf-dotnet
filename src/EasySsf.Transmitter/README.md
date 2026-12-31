@@ -1,11 +1,12 @@
 # EasySsf.Transmitter
 
-A minimal SSF transmitter. It is a **proof of concept and not published**: it is built and tested
-with this repository, has no NuGet package, and may change or go without notice. Its purpose is to
-use the types of `EasySsf.Core` from the producing side before 1.0 fixes them, and to be something
-the receiver can be tested against without Keycloak. It follows the transmitter of
-[easyssf for Java](https://github.com/easyssf/easyssf/tree/main/easyssf-transmitter), which is a
-proof of concept on the same terms. By default everything is in memory;
+An SSF transmitter. It is a **proof of concept and not published**: it is built and tested with
+this repository, has no NuGet package, and its API changes without notice. Its purpose is to use
+the types of `EasySsf.Core` from the producing side before 1.0 fixes them, and to be something the
+receiver can be tested against without Keycloak. It follows the transmitter of
+[easyssf for Java](https://github.com/easyssf/easyssf/tree/main/easyssf-transmitter), which is
+planned for release 0.11.0 of that library. [doc/transmitter.md](../../doc/transmitter.md) is the
+tour, and this README is the reference. By default everything is in memory;
 [`EasySsf.Transmitter.Data`](../EasySsf.Transmitter.Data) keeps it in a database,
 [`EasySsf.Transmitter.Hosting`](../EasySsf.Transmitter.Hosting) makes it part of any .NET host and
 [`EasySsf.Transmitter.AspNetCore`](../EasySsf.Transmitter.AspNetCore) serves it from an ASP.NET Core
