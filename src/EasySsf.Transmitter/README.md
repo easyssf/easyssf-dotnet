@@ -294,14 +294,16 @@ A SET is signed when its event is published and goes into the outbox. From there
   receiver that answers `Retry-After` is waited for, and after the last attempt the SET is given up
   and kept for `DeadLetterRetention`. A SET the receiver refuses with an error (400, RFC 8935,
   section 2.3) is not sent again.
-- **One look through the outbox** takes up to `BatchSize` SETs that are due, the oldest first, and
-  pushes the SETs of one stream one after another, in the order they were queued. After a push to
-  a stream failed, the rest of what the look holds for that stream is handed back: a receiver that
-  is down is tried once in a look, not once for every SET, and nothing goes out before what was
-  queued first. A SET that waits for its next attempt holds up nobody: what was queued after it
-  and is due goes out. With `DeliveryConcurrency` above one, several streams are pushed to at the
-  same time, so that a receiver that is slow does not hold up the others. A look that used up its
-  `TickBudget` hands back what it did not get to; the first SET is pushed whatever the budget.
+- **One look through the outbox** pushes up to `BatchSize` SETs that are due. It takes of every
+  stream its oldest SET that is due, the oldest of them first, and the next SET of a stream once
+  the one before it was pushed: the SETs of one stream go out one after another, in the order
+  they were queued. After a push to a stream failed, the look takes nothing more of that stream:
+  a receiver that is down is tried once in a look, not once for every SET, and nothing goes out
+  before what was queued first. A SET that waits for its next attempt holds up nobody: what was
+  queued after it and is due goes out. With `DeliveryConcurrency` above one, several streams are
+  pushed to at the same time, so that a receiver that is slow does not hold up the others. A look
+  that used up its `TickBudget` takes no more and hands back what it did not get to; the first SET
+  is pushed whatever the budget.
 - **A SET nobody takes** is given up after `PendingMaxAge`, three days, pushed or polled: without
   that the outbox of a stream whose receiver never comes back grows for good. It is kept as a
   dead letter like any other, and can be tried again, see
@@ -659,9 +661,14 @@ are compared exactly under every collation. Tested on SQLite, PostgreSQL, MySQL 
   of that one: give the stores `db.WithDatabase(SsfDbDatabase.PostgreSql)`.
 - **Several transmitters** share the tables: every row has its issuer, and a store is made for one.
 - **Several nodes.** `DbSsfOutboxStore.DueAsync` hands a SET to one node at a time: a node claims
-  the rows it was handed for `ClaimLease`, five minutes, and writes back what became of them. A
-  node that dies with a claim leaves the SET to the others once the lease is over, so a SET may be
-  pushed twice; a receiver knows it by its `jti`. A node whose push took longer than its lease
+  the rows it was handed for `ClaimLease`, five minutes, and writes back what became of them. It
+  hands out the oldest SET of a stream that is due, and none of a stream of which a SET is with a
+  node (`OutboxSelectHeads`), so a stream is with one node at a time and its SETs keep their
+  order whichever node pushes them. The nodes need no lock for that and look through the outbox at
+  the same time, each for streams of its own. The price is one claim for each SET of a stream
+  that has several waiting, where a batch would take them with one. A
+  node that dies with a claim leaves the SET, and with it the stream, to the others once the lease
+  is over, so a SET may be pushed twice; a receiver knows it by its `jti`. A node whose push took longer than its lease
   finds the SET another node's: an entry carries the claim it was handed out under
   (`SsfOutboxEntry.ClaimToken`), `UpdateAsync` writes it back only while that claim is the one the
   row has and answers `false` otherwise, so the late node does not turn a SET that was delivered
@@ -720,9 +727,9 @@ Compared with the transmitter of easyssf for Java, this version leaves out:
   outbox is the authorization of ASP.NET Core here, and who may operate the streams is for what
   calls `StreamAdministration` to decide;
 - of the machinery of the outbox: a drainer for each kind of entry with settings of its own, the
-  claim of the oldest SET of each stream only, by which a stream is with one node at a time (here
-  two nodes may push to one stream at once, each in the order of what it holds), handlers for
-  entries of the application, and a listener;
+  claim of a batch under a lock, by which the nodes take turns (here every claim is one of the
+  oldest SET of each stream, which is what `outbox.parallel` is there), handlers for entries of
+  the application, and a listener;
 - parts an application replaces there: the delivery of SETs as a whole, the poll service (long
   polling), how a push is authorized beyond the header the receiver names, a filter for the events
   of a stream, the paths of the endpoints, the threads;

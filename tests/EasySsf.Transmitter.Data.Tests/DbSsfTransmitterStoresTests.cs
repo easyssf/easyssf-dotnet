@@ -291,7 +291,8 @@ public sealed class DbSsfTransmitterStoresTests
         DbSsfOutboxStore node1 = new(database.Db, Issuer, timeProvider: clock) { ClaimLease = TimeSpan.FromMinutes(1) };
         DbSsfOutboxStore node2 = new(database.Db, Issuer, timeProvider: clock) { ClaimLease = TimeSpan.FromMinutes(1) };
         await node1.AddAsync(Entry("stream-1", "due"));
-        await node1.AddAsync(Entry("stream-1", "later", at: T0.AddMinutes(10)));
+        // of another stream: nothing of a stream is handed out while one of its SETs is with a node
+        await node1.AddAsync(Entry("stream-2", "later", at: T0.AddMinutes(10)));
         await node1.AddAsync(Entry("stream-1", "polled", pushed: false));
         await node1.AddAsync(Entry("stream-1", "held", status: SsfOutboxStatus.Held));
 
@@ -316,6 +317,52 @@ public sealed class DbSsfTransmitterStoresTests
         Assert.Equal(["later"], (await node2.DueAsync(T0.AddMinutes(20), 10)).Select(entry => entry.Jti));
     }
 
+    /// <summary>
+    /// The SETs of a stream go out in the order they were queued, also from several nodes: a
+    /// node is handed the oldest SET of a stream that is due, and none of a stream of which a SET
+    /// is with a node, so that a stream is with one node at a time.
+    /// </summary>
+    [Theory]
+    [MemberData(nameof(Databases))]
+    public async Task OldestSetOfEachStreamIsHandedOutAndNoneOfAStreamThatIsWithANode(string kind)
+    {
+        await using TestDatabase database = await OpenAsync(kind);
+        Clock clock = new();
+        DbSsfOutboxStore node1 = new(database.Db, Issuer, timeProvider: clock) { ClaimLease = TimeSpan.FromMinutes(1) };
+        DbSsfOutboxStore node2 = new(database.Db, Issuer, timeProvider: clock) { ClaimLease = TimeSpan.FromMinutes(1) };
+        await node1.AddAsync(Entry("stream-1", "a", at: T0));
+        await node1.AddAsync(Entry("stream-1", "b", at: T0.AddMilliseconds(1)));
+        await node1.AddAsync(Entry("stream-1", "c", at: T0.AddMilliseconds(2)));
+        await node1.AddAsync(Entry("stream-2", "x", at: T0.AddMilliseconds(3)));
+        await node1.AddAsync(Entry("stream-3", "later", at: T0.AddMinutes(30)));
+        DateTimeOffset now = T0.AddSeconds(1);
+
+        // of every stream its oldest SET, the oldest of them first
+        IReadOnlyList<SsfOutboxEntry> first = await node1.DueAsync(now, 10);
+        Assert.Equal(["a", "x"], first.Select(entry => entry.Jti));
+        // nothing of a stream of which a SET is with a node, for another node and for the same
+        Assert.Empty(await node2.DueAsync(now, 10));
+        Assert.Empty(await node1.DueAsync(now, 10));
+
+        // the next SET of a stream once the one before it is settled
+        Assert.True(await node1.UpdateAsync(first[0] with { Status = SsfOutboxStatus.Delivered, Attempts = 1, SettledAt = now }));
+        SsfOutboxEntry second = Assert.Single(await node2.DueAsync(now, 10));
+        Assert.Equal("b", second.Jti);
+        // a SET that failed waits for its next attempt and does not hold up what was queued after it
+        Assert.True(await node2.UpdateAsync(second with { Attempts = 1, NextAttemptAt = now.AddMinutes(10), LastError = "The receiver answered with status 503" }));
+        // but not in a look that has tried the stream in vain
+        Assert.Empty(await node1.DueAsync(now, 10, ["stream-1"]));
+        Assert.Equal("c", Assert.Single(await node1.DueAsync(now, 10)).Jti);
+
+        // a node that died leaves its SET, and with it the stream, to the others once its lease is over
+        Assert.Empty(await node2.DueAsync(now, 10));
+        clock.Now = T0.AddSeconds(62);
+        Assert.Equal(["c", "x"], (await node2.DueAsync(now, 10)).Select(entry => entry.Jti));
+        // as many as are asked for, the oldest first
+        clock.Now = T0.AddSeconds(124);
+        Assert.Equal(["c"], (await node1.DueAsync(now, 1)).Select(entry => entry.Jti));
+    }
+
     [Theory]
     [MemberData(nameof(Databases))]
     public async Task NodeWhoseClaimIsOverDoesNotUndoWhatTheNextNodeMadeOfTheSet(string kind)
@@ -324,8 +371,8 @@ public sealed class DbSsfTransmitterStoresTests
         Clock clock = new();
         DbSsfOutboxStore slow = new(database.Db, Issuer, timeProvider: clock) { ClaimLease = TimeSpan.FromMinutes(1) };
         DbSsfOutboxStore next = new(database.Db, Issuer, timeProvider: clock) { ClaimLease = TimeSpan.FromMinutes(1) };
-        await slow.AddAsync(Entry("stream-1", "taken-over"));
-        await slow.AddAsync(Entry("stream-1", "delivered"));
+        await slow.AddAsync(Entry("stream-1", "taken-over", at: T0.AddMilliseconds(-1)));
+        await slow.AddAsync(Entry("stream-2", "delivered"));
 
         // a node whose push takes longer than its claim holds, and the node that takes its SETs then
         IReadOnlyList<SsfOutboxEntry> late = await slow.DueAsync(T0, 10);
@@ -343,7 +390,7 @@ public sealed class DbSsfTransmitterStoresTests
         SsfOutboxEntry held = (await next.FindAsync("stream-1", "taken-over"))!;
         Assert.Equal(0, held.Attempts);
         Assert.Null(held.LastError);
-        SsfOutboxEntry delivered = (await next.FindAsync("stream-1", "delivered"))!;
+        SsfOutboxEntry delivered = (await next.FindAsync("stream-2", "delivered"))!;
         Assert.Equal(SsfOutboxStatus.Delivered, delivered.Status);
         Assert.Null(delivered.LastError);
 
@@ -1045,6 +1092,78 @@ public sealed class DbSsfTransmitterStoresTests
             scope.Complete();
         }
         Assert.Equal(4, (await transmitter.Outbox.ListAsync()).Count);
+    }
+
+    /// <summary>
+    /// Several nodes that look through the outbox at the same moment push the SETs of a stream in
+    /// the order they were queued: a stream is with one node at a time. A node that took a few
+    /// SETs of a stream while another took the next few would push them next to each other.
+    /// </summary>
+    [Theory]
+    [MemberData(nameof(Databases))]
+    public async Task NodesThatDeliverAtTheSameMomentPushTheSetsOfAStreamInTheOrderTheyWereQueued(string kind)
+    {
+        await using TestDatabase database = await OpenAsync(kind);
+        using SsfSetSigner signer = SsfSetSigner.Generate();
+        OrderNotingPusher pusher = new();
+        // a look takes few SETs, so that the nodes take turns at the stream
+        SsfTransmitter Node() => new(new SsfTransmitterSettings(Issuer) { EventsSupported = ["CaepSessionRevoked"], Outbox = new SsfOutboxSettings { BatchSize = 3 } },
+            signer, new SsfTransmitterParts
+            {
+                StreamStore = new DbSsfStreamStore(database.Db, Issuer),
+                SubjectStore = new DbSsfStreamSubjectStore(database.Db, Issuer),
+                Registrations = new DbSsfReceiverRegistrationStore(database.Db, Issuer),
+                OutboxStore = new DbSsfOutboxStore(database.Db, Issuer),
+                Lock = new DbSsfTransmitterLock(database.Db),
+                Pusher = pusher,
+            });
+        await using SsfTransmitter node1 = Node();
+        await using SsfTransmitter node2 = Node();
+        await using SsfTransmitter node3 = Node();
+        await node1.CreateStreamAsync("receiver", SsfJson.Parse("{\"delivery\":{\"method\":\"urn:ietf:rfc:8935\",\"endpoint_url\":\"https://receiver.example/push\"}}"));
+        for (int i = 0; i < 18; i++)
+        {
+            await node1.PublishAsync(SsfCaepEvent.Of("CaepSessionRevoked", null)!, Alice);
+        }
+        // as the store hands them out: by the time they were queued, and by their identifier within one moment
+        List<string> queued = [.. (await node1.Outbox.ListAsync()).Where(entry => !entry.AboutStream).Select(entry => entry.Set)];
+        Assert.Equal(18, queued.Count);
+
+        for (int round = 0; round < 12 && pusher.Sets.Count < queued.Count; round++)
+        {
+            await Task.WhenAll(Task.Run(() => node1.DeliverDueAsync()), Task.Run(() => node2.DeliverDueAsync()), Task.Run(() => node3.DeliverDueAsync()));
+        }
+
+        Assert.Equal(queued, pusher.Sets.Where(queued.Contains));
+        Assert.Equal(1, pusher.MostAtOnce);
+    }
+
+    /// <summary>
+    /// Notes the order of the pushes, and how many were under way at the same moment.
+    /// </summary>
+    private sealed class OrderNotingPusher : ISsfSetPusher
+    {
+        private int _underWay;
+
+        private int _mostAtOnce;
+
+        public System.Collections.Concurrent.ConcurrentQueue<string> Sets { get; } = new();
+
+        public int MostAtOnce => _mostAtOnce;
+
+        public async Task<SsfPushResult> PushAsync(Uri endpoint, string? authorizationHeader, string set, CancellationToken cancellationToken = default)
+        {
+            int underWay = Interlocked.Increment(ref _underWay);
+            int most;
+            while (underWay > (most = Volatile.Read(ref _mostAtOnce)) && Interlocked.CompareExchange(ref _mostAtOnce, underWay, most) != most)
+            {
+            }
+            Sets.Enqueue(set);
+            // long enough for another node to come by
+            await Task.Delay(15, cancellationToken);
+            Interlocked.Decrement(ref _underWay);
+            return new SsfPushResult(SsfPushOutcome.Delivered, null, null);
+        }
     }
 
     private sealed class CountingPusher : ISsfSetPusher

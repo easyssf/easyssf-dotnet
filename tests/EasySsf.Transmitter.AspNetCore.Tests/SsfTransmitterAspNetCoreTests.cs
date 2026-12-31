@@ -381,7 +381,7 @@ public sealed class SsfTransmitterAspNetCoreTests : IAsyncLifetime
 
         public ValueTask<bool> ContainsAsync(string streamId, string jti, CancellationToken cancellationToken = default) => throw Failure;
 
-        public ValueTask<IReadOnlyList<SsfOutboxEntry>> DueAsync(DateTimeOffset now, int limit, CancellationToken cancellationToken = default) => throw Failure;
+        public ValueTask<IReadOnlyList<SsfOutboxEntry>> DueAsync(DateTimeOffset now, int limit, IReadOnlyCollection<string>? exceptStreams = null, CancellationToken cancellationToken = default) => throw Failure;
 
         public ValueTask<IReadOnlyList<SsfOutboxEntry>> WaitingAsync(string streamId, int limit, CancellationToken cancellationToken = default) => throw Failure;
 

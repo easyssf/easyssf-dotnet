@@ -101,12 +101,24 @@ public interface ISsfOutboxStore
     ValueTask<bool> ContainsAsync(string streamId, string jti, CancellationToken cancellationToken = default);
 
     /// <summary>
-    /// The pending SETs that are pushed and whose push is due, oldest first. What waits for a poll
-    /// is not among them: it would take the places of a batch and never leave them. A store that
-    /// several nodes share hands a SET to one of them at a time, for a while, and says so on the
-    /// entry (<see cref="SsfOutboxEntry.ClaimToken"/>).
+    /// Of every stream the oldest pending SET that is pushed and whose push is due, the oldest of
+    /// them first: the SETs of a stream go out in the order they were queued, one after another.
+    /// What waits for a poll is not among them: it would take the places of a batch and never
+    /// leave them. A SET that waits for its next attempt holds up nobody, so what was queued after
+    /// it and is due is the oldest then.
+    /// <para>
+    /// A store that several nodes share hands a SET to one of them at a time, for a while, and
+    /// says so on the entry (<see cref="SsfOutboxEntry.ClaimToken"/>). It hands out nothing of a
+    /// stream of which a SET is with a node: a stream is with one node at a time, and its SETs
+    /// keep their order whichever node pushes them.
+    /// </para>
     /// </summary>
-    ValueTask<IReadOnlyList<SsfOutboxEntry>> DueAsync(DateTimeOffset now, int limit, CancellationToken cancellationToken = default);
+    /// <param name="now">the time a push is due by</param>
+    /// <param name="limit">how many SETs to hand out at most, each of another stream</param>
+    /// <param name="exceptStreams">streams to hand out nothing of: the ones a look through the outbox has tried in vain; none if <see langword="null"/></param>
+    /// <param name="cancellationToken">cancels the call</param>
+    ValueTask<IReadOnlyList<SsfOutboxEntry>> DueAsync(DateTimeOffset now, int limit, IReadOnlyCollection<string>? exceptStreams = null,
+        CancellationToken cancellationToken = default);
 
     /// <summary>
     /// The SETs of a stream that wait, pending and held, oldest first.

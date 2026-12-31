@@ -1536,38 +1536,102 @@ public sealed class SsfTransmitter : IAsyncDisposable
         }
         SsfOutboxSettings outbox = Settings.Outbox;
         long started = Settings.TimeProvider.GetTimestamp();
-        IReadOnlyList<SsfOutboxEntry> due = await _outbox.DueAsync(Now, outbox.BatchSize, cancellationToken).ConfigureAwait(false);
-        // the SETs of one stream one after another, in the order they were queued; those of
-        // different streams at the same time, as many as the settings say
-        List<List<SsfOutboxEntry>> byStream = [.. due.GroupBy(entry => entry.StreamId, StringComparer.Ordinal)
-            .Select(stream => stream.OrderBy(entry => entry.CreatedAt).ToList())];
+        // of every stream the oldest SET that is due, and the next one of a stream once the one
+        // before it was pushed: the SETs of one stream one after another, in the order they were
+        // queued, and with one node at a time; those of different streams at the same time, as
+        // many as the settings say, so that a receiver that is slow does not hold up the others
         int delivered = 0;
-        int first = 1;
-        await Parallel.ForEachAsync(byStream, new ParallelOptions { MaxDegreeOfParallelism = outbox.DeliveryConcurrency, CancellationToken = cancellationToken },
-            async (entries, stopping) =>
+        bool first = true;
+        int remaining = outbox.BatchSize;
+        int concurrency = Math.Max(1, outbox.DeliveryConcurrency);
+        bool OverBudget() => !first && outbox.TickBudget is { } budget && Settings.TimeProvider.GetElapsedTime(started) >= budget;
+        // the streams a push failed for: a receiver that is down is tried once in a look, not
+        // once for every SET, and what was queued after a SET does not go out before it
+        HashSet<string> tried = new(StringComparer.Ordinal);
+        // the streams this look holds a SET of, which the store is not asked for another of
+        HashSet<string> held = new(StringComparer.Ordinal);
+        Queue<SsfOutboxEntry> ready = new();
+        // each with its entry: a task alone does not tell, as the runtime hands out one and the
+        // same task for every call that ended at once with the same outcome
+        List<Task<(SsfOutboxEntry Entry, Delivery Outcome)>> running = [];
+        async Task<(SsfOutboxEntry Entry, Delivery Outcome)> PushAsync(SsfOutboxEntry entry)
+        {
+            return (entry, await DeliverAsync(entry, cancellationToken).ConfigureAwait(false));
+        }
+        bool lookAgain = true;
+        try
+        {
+            while (true)
             {
-                bool handBack = false;
-                foreach (SsfOutboxEntry entry in entries)
+                cancellationToken.ThrowIfCancellationRequested();
+                while (ready.Count > 0 && running.Count < concurrency)
                 {
-                    // the first SET is delivered whatever the budget, so that every look gets somewhere
-                    bool isFirst = Interlocked.Exchange(ref first, 0) == 1;
-                    bool overBudget = !isFirst && outbox.TickBudget is { } budget && Settings.TimeProvider.GetElapsedTime(started) >= budget;
-                    if (handBack || overBudget)
+                    SsfOutboxEntry next = ready.Dequeue();
+                    if (OverBudget())
                     {
                         // nobody's again, as it was: tried with the next look
-                        await _outbox.UpdateAsync(entry, stopping).ConfigureAwait(false);
+                        await _outbox.UpdateAsync(next, cancellationToken).ConfigureAwait(false);
+                        held.Remove(next.StreamId);
+                        tried.Add(next.StreamId);
                         continue;
                     }
-                    Delivery outcome = await DeliverAsync(entry, stopping).ConfigureAwait(false);
-                    if (outcome == Delivery.Delivered)
-                    {
-                        Interlocked.Increment(ref delivered);
-                    }
-                    // a receiver that is down is tried once in a look, not once for every SET, and
-                    // what was queued after a SET does not go out before it
-                    handBack = outcome == Delivery.Failed;
+                    // the first SET is delivered whatever the budget, so that every look gets somewhere
+                    first = false;
+                    running.Add(PushAsync(next));
                 }
-            }).ConfigureAwait(false);
+                if (ready.Count == 0 && lookAgain && remaining > 0 && tried.Count < MaxTriedStreams && !OverBudget())
+                {
+                    lookAgain = false;
+                    IReadOnlyList<SsfOutboxEntry> heads = await _outbox.DueAsync(Now, remaining, [.. tried, .. held], cancellationToken).ConfigureAwait(false);
+                    remaining -= heads.Count;
+                    foreach (SsfOutboxEntry head in heads)
+                    {
+                        held.Add(head.StreamId);
+                        ready.Enqueue(head);
+                    }
+                    if (heads.Count > 0)
+                    {
+                        continue;
+                    }
+                }
+                if (running.Count == 0)
+                {
+                    break;
+                }
+                Task<(SsfOutboxEntry Entry, Delivery Outcome)> done = await Task.WhenAny(running).ConfigureAwait(false);
+                running.Remove(done);
+                (SsfOutboxEntry entry, Delivery outcome) = await done.ConfigureAwait(false);
+                held.Remove(entry.StreamId);
+                if (outcome == Delivery.Delivered)
+                {
+                    delivered++;
+                }
+                else if (outcome is Delivery.Failed or Delivery.Left)
+                {
+                    tried.Add(entry.StreamId);
+                }
+                // the next SET of that stream may be due now
+                lookAgain = true;
+            }
+        }
+        finally
+        {
+            // a look that ends with an error leaves no push behind that still runs
+            if (running.Count > 0)
+            {
+                await Task.WhenAll(running.Select(async task =>
+                {
+                    try
+                    {
+                        await task.ConfigureAwait(false);
+                    }
+                    catch (Exception)
+                    {
+                        // the first error is the one that is thrown
+                    }
+                })).ConfigureAwait(false);
+            }
+        }
         DateTimeOffset now = Now;
         if (outbox.PendingMaxAge is { } maxAge)
         {
@@ -1582,6 +1646,12 @@ public sealed class SsfTransmitter : IAsyncDisposable
         return delivered;
     }
 
+    /// <summary>
+    /// How many streams one look through the outbox gives up on before it ends: each is named to
+    /// the store with the next round.
+    /// </summary>
+    private const int MaxTriedStreams = 500;
+
     private enum Delivery
     {
         /// <summary>pushed and taken</summary>
@@ -1592,6 +1662,9 @@ public sealed class SsfTransmitter : IAsyncDisposable
 
         /// <summary>the push failed and is tried again later</summary>
         Failed,
+
+        /// <summary>left as it was, pending and due: nothing more of its stream in this look</summary>
+        Left,
     }
 
     /// <summary>
@@ -1630,7 +1703,7 @@ public sealed class SsfTransmitter : IAsyncDisposable
         {
             // nobody pushes: nobody's again, as it was
             await _outbox.UpdateAsync(entry, cancellationToken).ConfigureAwait(false);
-            return Delivery.Settled;
+            return Delivery.Left;
         }
         // with the queueing of the SET as its parent, whichever node queued it and however long ago
         ActivityContext queuedIn = default;

@@ -197,8 +197,9 @@ By default everything is in memory: streams and undelivered SETs are gone with t
 tables in your database, the same tables as those of easyssf for Java.
 
 - **Restart and several nodes.** All nodes share the streams and deliver from one outbox. A node
-  claims the SETs it pushes for a while, and a node whose claim ended does not overwrite what the
-  next one made of a SET.
+  claims the oldest SET of a stream for a while, and no node is handed another SET of that stream
+  meanwhile, so the SETs of a stream keep their order whichever node pushes them. A node whose
+  claim ended does not overwrite what the next one made of a SET.
 - **Events tied to your transaction.** If you publish inside a `TransactionScope`, the event is
   queued if and only if your change is stored, and it is pushed right after the commit:
 

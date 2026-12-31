@@ -451,6 +451,14 @@ prereleases follow the Java development line (`0.7.0-alpha.N` alongside `0.7.0-S
 
 ### Fixed
 
+- Experimental transmitter: two nodes that looked through the outbox at the same moment each took
+  a batch of the SETs of a stream and pushed them next to each other, so a receiver could get the
+  SETs of its stream out of order. `ISsfOutboxStore.DueAsync` hands out the oldest SET of each
+  stream that is due, and none of a stream of which a SET is with a node
+  (`SsfTransmitterDbStatements.OutboxSelectHeads`, `OutboxClaimHeads`), and a look takes the next
+  SET of a stream once the one before it was pushed. A stream is with one node at a time. An
+  implementation of `ISsfOutboxStore` has one parameter more in `DueAsync`, the streams a look has
+  tried in vain; `OutboxSelectDue`, `OutboxSelectDueIds` and `OutboxClaimDue` are gone.
 - Experimental transmitter: text of somebody else is not kept or logged. With an entry of the
   outbox a refused push kept whatever word the receiver had put where an error code belongs, a
   header it echoed for instance: it keeps a code that is known, and `invalid_request` otherwise,

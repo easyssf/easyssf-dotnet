@@ -71,7 +71,7 @@ public sealed class SsfTransmitterDbStatementsTests
         Assert.Equal("T_OUTBOX" + hint, sqlServer.OutboxRead);
         foreach (string looking in new[]
         {
-            sqlServer.OutboxSelectDue, sqlServer.OutboxSelectWaiting, sqlServer.OutboxSelectPending, sqlServer.OutboxSelectAll, sqlServer.OutboxSelectHeldStreams,
+            sqlServer.OutboxSelectWaiting, sqlServer.OutboxSelectPending, sqlServer.OutboxSelectAll, sqlServer.OutboxSelectHeldStreams,
             sqlServer.OutboxSelectByStatus, sqlServer.OutboxCount,
         })
         {
@@ -94,7 +94,7 @@ public sealed class SsfTransmitterDbStatementsTests
         // the dialect without the hints, for a database that reads a snapshot and for whoever wants the statements to wait
         SsfDbDialect plain = SsfDbDialect.SqlServerWith(false);
         Assert.Equal("", plain.PassingOverLockedRows);
-        Assert.DoesNotContain("READPAST", plain.Statements("T_").OutboxSelectDue);
+        Assert.DoesNotContain("READPAST", plain.Statements("T_").OutboxSelectWaiting);
         Assert.Contains("READPAST", plain.ClaimSkippingLocked("T", "SELECT o.ID FROM T o WHERE o.KIND = ?", 5));
         Assert.Same(SsfDbDialect.SqlServer, SsfDbDialect.SqlServerWith(true));
         // and no other database
@@ -119,9 +119,11 @@ public sealed class SsfTransmitterDbStatementsTests
         Assert.EndsWith(" ON CONFLICT (NAME_KEY) DO NOTHING", postgres.LockInsert);
         // an entry that is settled has one parameter more
         Assert.Equal(standard.OutboxInsert(false).Count(c => c == '?') + 1, standard.OutboxInsert(true).Count(c => c == '?'));
-        Assert.Null(standard.OutboxClaimDue(10));
-        Assert.Contains("SKIP LOCKED", postgres.OutboxClaimDue(10));
-        Assert.StartsWith("UPDATE ACME_OUTBOX ", postgres.OutboxClaimDue(10));
+        Assert.Null(standard.OutboxClaimHeads(0, 10));
+        Assert.Contains("SKIP LOCKED", postgres.OutboxClaimHeads(0, 10));
+        Assert.StartsWith("UPDATE ACME_OUTBOX ", postgres.OutboxClaimHeads(0, 10));
+        // a stream that is left out is one parameter more
+        Assert.Equal(standard.OutboxSelectHeads(0).Count(c => c == '?') + 3, standard.OutboxSelectHeads(3).Count(c => c == '?'));
     }
 
     /// <summary>

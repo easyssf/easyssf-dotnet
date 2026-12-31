@@ -50,12 +50,16 @@ public sealed class InMemorySsfOutboxStore : ISsfOutboxStore
     }
 
     /// <inheritdoc/>
-    public ValueTask<IReadOnlyList<SsfOutboxEntry>> DueAsync(DateTimeOffset now, int limit, CancellationToken cancellationToken = default)
+    public ValueTask<IReadOnlyList<SsfOutboxEntry>> DueAsync(DateTimeOffset now, int limit, IReadOnlyCollection<string>? exceptStreams = null,
+            CancellationToken cancellationToken = default)
     {
         lock (_lock)
         {
+            // the oldest of each stream: the entries are in the order they were queued. This
+            // store is one process's and hands out no claims
+            HashSet<string> seen = new(exceptStreams ?? [], StringComparer.Ordinal);
             return ValueTask.FromResult<IReadOnlyList<SsfOutboxEntry>>(
-                _entries.Where(e => e.Pushed && e.Status == SsfOutboxStatus.Pending && e.NextAttemptAt <= now).Take(limit).ToArray());
+                _entries.Where(e => e.Pushed && e.Status == SsfOutboxStatus.Pending && e.NextAttemptAt <= now && seen.Add(e.StreamId)).Take(limit).ToArray());
         }
     }
 

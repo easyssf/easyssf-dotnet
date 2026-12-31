@@ -66,7 +66,8 @@ public sealed class OutboxQueryPlanTests
         string owner = Pad("owner-7");
         List<(string Name, string Sql, object?[] Args)> statements =
         [
-            ("due", sql.OutboxSelectDue, ["SET_PUSH", "PENDING", Now, issuer, Now]),
+            ("heads", sql.OutboxSelectHeads(0), ["SET_PUSH", "PENDING", Now, issuer, Now, Now, Now]),
+            ("headsButOfSomeStreams", sql.OutboxSelectHeads(2), ["SET_PUSH", "PENDING", Now, issuer, Now, owner, Pad("owner-8"), Now, Now]),
             ("heldStreams", sql.OutboxSelectHeldStreams, ["SET_POLL", "HELD", issuer]),
             ("waitingOfStream", sql.OutboxSelectWaiting, [issuer, owner, "PENDING", "HELD"]),
             ("pendingOfStream", sql.OutboxSelectPending, [issuer, owner, "PENDING"]),
@@ -79,9 +80,9 @@ public sealed class OutboxQueryPlanTests
             ("byDedupKey", sql.OutboxSelectByDedupKey, [Pad("dedup-4711")]),
             ("count", sql.OutboxCount, ["SET_PUSH", issuer]),
         ];
-        if (sql.OutboxClaimDue(100) is { } claimDue)
+        if (sql.OutboxClaimHeads(0, 100) is { } claimHeads)
         {
-            statements.Insert(1, ("claimDue", claimDue, ["another-look", Now + 30_000, "SET_PUSH", "PENDING", Now, issuer, Now]));
+            statements.Insert(1, ("claimHeads", claimHeads, ["another-look", Now + 30_000, "SET_PUSH", "PENDING", Now, issuer, Now, Now, Now]));
         }
         if (Entries >= Owners * 100)
         {

@@ -132,38 +132,53 @@ public sealed class DbSsfOutboxStore : ISsfOutboxStore
             cancellationToken).ConfigureAwait(false)).Count > 0;
     }
 
+    /// <summary>
+    /// The most streams a claim leaves out by name: each is a parameter of the statement.
+    /// </summary>
+    public const int MaxExceptStreams = 500;
+
     /// <inheritdoc/>
-    public async ValueTask<IReadOnlyList<SsfOutboxEntry>> DueAsync(DateTimeOffset now, int limit, CancellationToken cancellationToken = default)
+    public async ValueTask<IReadOnlyList<SsfOutboxEntry>> DueAsync(DateTimeOffset now, int limit, IReadOnlyCollection<string>? exceptStreams = null,
+            CancellationToken cancellationToken = default)
     {
+        if (limit <= 0)
+        {
+            return [];
+        }
         // claims are made by the clock of the store: the caller's may be one a test moves
         long due = now.ToUnixTimeMilliseconds();
         long clock = _timeProvider.GetUtcNow().ToUnixTimeMilliseconds();
         long until = clock + (long)ClaimLease.TotalMilliseconds;
         string pending = Status(SsfOutboxStatus.Pending);
         string token = Guid.NewGuid().ToString();
+        object?[] except = [.. (exceptStreams ?? []).Distinct(StringComparer.Ordinal).Take(MaxExceptStreams).Select(streamId => (object?)DbSsfKeys.OfText(streamId))];
+        object?[] heads = [PushKind, pending, due, _issuerKey, clock, .. except, clock, due];
         SsfTransmitterDbStatements statements = await StatementsAsync(cancellationToken).ConfigureAwait(false);
-        if (limit > 0 && limit < int.MaxValue && statements.OutboxClaimDue(limit) is { } claimDue)
+        if (limit < int.MaxValue && statements.OutboxClaimHeads(except.Length, limit) is { } claimHeads)
         {
             // in one statement, which passes over what another node is taking right now
-            if (await UpdateAsync(claimDue, [token, until, PushKind, pending, due, _issuerKey, clock], cancellationToken).ConfigureAwait(false) == 0)
+            if (await UpdateAsync(claimHeads, [token, until, .. heads], cancellationToken).ConfigureAwait(false) == 0)
             {
                 return [];
             }
-            return await _db.QueryAsync(statements.OutboxSelectClaimedBy, reader => Read(reader, 0) with { ClaimToken = token }, [token, until, _issuerKey],
-                cancellationToken).ConfigureAwait(false);
         }
-        IReadOnlyList<(string Id, SsfOutboxEntry Entry)> candidates = await _db.QueryAsync(statements.OutboxSelectDue, limit,
-            reader => (reader.GetString(0), Read(reader, 1)), [PushKind, pending, due, _issuerKey, clock], cancellationToken).ConfigureAwait(false);
-        List<SsfOutboxEntry> claimed = [];
-        foreach ((string id, SsfOutboxEntry entry) in candidates)
+        else
         {
-            // one node gets the row: the others find it claimed
-            if (await UpdateAsync(statements.OutboxClaim, [token, until, id, pending, clock], cancellationToken).ConfigureAwait(false) == 1)
+            IReadOnlyList<string> candidates = await _db.QueryAsync(statements.OutboxSelectHeads(except.Length), (limit == int.MaxValue) ? 0 : limit,
+                reader => reader.GetString(0), heads, cancellationToken).ConfigureAwait(false);
+            int claimed = 0;
+            foreach (string id in candidates)
             {
-                claimed.Add(entry with { ClaimToken = token });
+                // one node gets the row: the others find it claimed
+                claimed += await UpdateAsync(statements.OutboxClaim, [token, until, id, pending, clock], cancellationToken).ConfigureAwait(false);
+            }
+            if (claimed == 0)
+            {
+                return [];
             }
         }
-        return claimed;
+        return await _db.QueryAsync(statements.OutboxSelectClaimedBy, reader => Read(reader, 0) with { ClaimToken = token }, [token, until, _issuerKey],
+            cancellationToken).ConfigureAwait(false);
     }
 
     /// <inheritdoc/>

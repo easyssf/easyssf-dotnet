@@ -348,7 +348,7 @@ public sealed class SsfPublishAndDeliveryTests : IAsyncLifetime
 
         public ValueTask<bool> ContainsAsync(string streamId, string jti, CancellationToken cancellationToken = default) => _store.ContainsAsync(streamId, jti, cancellationToken);
 
-        public ValueTask<IReadOnlyList<SsfOutboxEntry>> DueAsync(DateTimeOffset now, int limit, CancellationToken cancellationToken = default) => _store.DueAsync(now, limit, cancellationToken);
+        public ValueTask<IReadOnlyList<SsfOutboxEntry>> DueAsync(DateTimeOffset now, int limit, IReadOnlyCollection<string>? exceptStreams = null, CancellationToken cancellationToken = default) => _store.DueAsync(now, limit, exceptStreams, cancellationToken);
 
         public ValueTask<bool> UpdateAsync(SsfOutboxEntry entry, CancellationToken cancellationToken = default) => _store.UpdateAsync(entry, cancellationToken);
 

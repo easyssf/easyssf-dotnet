@@ -165,15 +165,6 @@ public class SsfTransmitterDbStatements
     public virtual string OutboxSelectByDedupKey => "SELECT ATTEMPTS FROM " + OutboxTable + " WHERE DEDUP_KEY = " + Key;
 
     /// <summary>
-    /// The entries that are due and not claimed, the oldest first: <c>ID</c>, then
-    /// <see cref="OutboxColumns"/>.
-    /// <para>Parameters: KIND, STATUS, the time they are due by, ISSUER_KEY, now.</para>
-    /// </summary>
-    public virtual string OutboxSelectDue => "SELECT ID, " + OutboxColumns + " FROM " + OutboxRead
-        + " WHERE KIND = ? AND STATUS = ? AND NEXT_ATTEMPT_AT <= ? AND ISSUER_KEY = " + Key + " AND (CLAIMED_UNTIL IS NULL OR CLAIMED_UNTIL <= ?)"
-        + " ORDER BY CREATED_AT, ID";
-
-    /// <summary>
     /// Takes one entry for a node if it is still due and unclaimed; of two that try, one changes a
     /// row.
     /// <para>Parameters: CLAIM_TOKEN, CLAIMED_UNTIL, ID, STATUS, now.</para>
@@ -182,26 +173,39 @@ public class SsfTransmitterDbStatements
         + " SET CLAIM_TOKEN = ?, CLAIMED_UNTIL = ? WHERE ID = ? AND STATUS = ? AND (CLAIMED_UNTIL IS NULL OR CLAIMED_UNTIL <= ?)";
 
     /// <summary>
-    /// The identifiers of the entries that are due and not claimed, the oldest first: one
-    /// column, <c>ID</c>, of the table under the alias <c>o</c>. What <see cref="OutboxClaimDue"/>
-    /// claims from.
-    /// <para>Parameters: KIND, STATUS, the time they are due by, ISSUER_KEY, now.</para>
+    /// The identifiers of the oldest due entry of each stream that has nothing under way, the
+    /// oldest first, for nodes that look through the outbox at the same time: one column,
+    /// <c>ID</c>, of the table under the alias <c>o</c>. Nothing of a stream of which an entry is
+    /// claimed, and of the others the oldest due entry only: no older one that is due as well.
+    /// What <see cref="OutboxClaimHeads"/> claims from.
+    /// <para>
+    /// Parameters: KIND, STATUS, the time they are due by, ISSUER_KEY, now, an OWNER_KEY for each
+    /// stream that is left out, now, the time they are due by.
+    /// </para>
     /// </summary>
-    public virtual string OutboxSelectDueIds => "SELECT o.ID FROM " + OutboxTable
-        + " o WHERE o.KIND = ? AND o.STATUS = ? AND o.NEXT_ATTEMPT_AT <= ? AND o.ISSUER_KEY = " + Key + " AND (o.CLAIMED_UNTIL IS NULL OR o.CLAIMED_UNTIL <= ?)"
-        + " ORDER BY o.CREATED_AT, o.ID";
+    /// <param name="exceptStreams">how many streams are left out</param>
+    public virtual string OutboxSelectHeads(int exceptStreams)
+    {
+        return "SELECT o.ID FROM " + OutboxTable
+            + " o WHERE o.KIND = ? AND o.STATUS = ? AND o.NEXT_ATTEMPT_AT <= ? AND o.ISSUER_KEY = " + Key + " AND (o.CLAIMED_UNTIL IS NULL OR o.CLAIMED_UNTIL <= ?)"
+            + ((exceptStreams > 0) ? " AND o.OWNER_KEY NOT IN (" + string.Join(", ", Enumerable.Repeat(Key, exceptStreams)) + ")" : "")
+            + " AND NOT EXISTS (SELECT 1 FROM " + OutboxTable + " b WHERE b.KIND = o.KIND AND b.OWNER_KEY = o.OWNER_KEY AND b.STATUS = o.STATUS"
+            + " AND b.ISSUER_KEY = o.ISSUER_KEY AND ((b.CLAIMED_UNTIL IS NOT NULL AND b.CLAIMED_UNTIL > ?) OR (b.NEXT_ATTEMPT_AT <= ?"
+            + " AND (b.CREATED_AT < o.CREATED_AT OR (b.CREATED_AT = o.CREATED_AT AND b.ID < o.ID))))) ORDER BY o.CREATED_AT, o.ID";
+    }
 
     /// <summary>
-    /// Takes the entries of <see cref="OutboxSelectDueIds"/> in one statement that passes over rows
+    /// Takes the entries of <see cref="OutboxSelectHeads"/> in one statement that passes over rows
     /// another claim is taking. <see langword="null"/>, which is what a database without such a
-    /// statement answers, makes the store read the candidates with <see cref="OutboxSelectDue"/>
-    /// and take them one by one with <see cref="OutboxClaim"/>.
-    /// <para>Parameters: CLAIM_TOKEN, CLAIMED_UNTIL, then those of <see cref="OutboxSelectDueIds"/>.</para>
+    /// statement answers, makes the store read the candidates and take them one by one with
+    /// <see cref="OutboxClaim"/>.
+    /// <para>Parameters: CLAIM_TOKEN, CLAIMED_UNTIL, then those of <see cref="OutboxSelectHeads"/>.</para>
     /// </summary>
+    /// <param name="exceptStreams">how many streams are left out</param>
     /// <param name="limit">how many entries to claim at most</param>
-    public virtual string? OutboxClaimDue(int limit)
+    public virtual string? OutboxClaimHeads(int exceptStreams, int limit)
     {
-        return Dialect.ClaimSkippingLocked(OutboxTable, OutboxSelectDueIds, limit);
+        return Dialect.ClaimSkippingLocked(OutboxTable, OutboxSelectHeads(exceptStreams), limit);
     }
 
     /// <summary>
