@@ -109,6 +109,12 @@ prereleases follow the Java development line (`0.7.0-alpha.N` alongside `0.7.0-S
 
 ### Added
 
+- `SsfDeliveryProtocol.KnownErrorCode` tells an error code of RFC 8935, RFC 6749, RFC 6750 or of
+  easyssf from whatever else the other side put where a code belongs, for a message that is
+  stored or shown. `SsfDeliveryProtocol.ErrorInvalidState` is the code the receiver refuses a
+  verification event with whose `state` is not the one it asked with, and
+  `PollRequestMembers`, `PollResponseMembers` and `ErrorMembers` group the members of the
+  delivery protocol by the message they belong to.
 - `AddSsfTokenRevocation()` warns at the start of the application about a JwtBearer scheme it was
   not called for: it is for one scheme, and a second one without the check accepts the access
   tokens of a revoked session or user until they expire. It goes by whether

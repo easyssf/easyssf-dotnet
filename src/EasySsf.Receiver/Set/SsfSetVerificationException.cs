@@ -35,7 +35,7 @@ public class SsfSetVerificationException : Exception
     /// <summary>
     /// The state of a verification event is not the expected one (SSF 1.0, section 8.1.4.1).
     /// </summary>
-    public const string InvalidState = "invalid_state";
+    public const string InvalidState = SsfDeliveryProtocol.ErrorInvalidState;
 
     public SsfSetVerificationException(string errorCode, string message)
         : this(errorCode, message, null)
