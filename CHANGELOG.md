@@ -117,6 +117,12 @@ prereleases follow the Java development line (`0.7.0-alpha.N` alongside `0.7.0-S
 
 ### Added
 
+- Experimental transmitter: **a filter for the events of a stream**, as in easyssf for Java. An
+  `ISsfStreamEventFilter` (`SsfTransmitterParts.EventFilter`, or a service of that type) decides
+  whether an event about a subject is one for a stream at all, on top of what its receiver
+  registered: which receiver may learn of which subject is the application's to say. A stream it
+  refuses is counted under the reason `filter`, and a filter that fails fails the publication
+  before any stream got the event.
 - Experimental transmitter: **several transmitters in a host and in an ASP.NET Core
   application**. `AddSsfTransmitter()` registers an `SsfTransmitters` with the transmitter of the
   configuration, in which the application registers further ones while it runs, or uses the

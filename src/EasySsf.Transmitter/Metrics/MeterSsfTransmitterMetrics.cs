@@ -125,6 +125,7 @@ public sealed class MeterSsfTransmitterMetrics : ISsfTransmitterMetrics
             SsfSuppressReason.StreamDisabled => "stream_disabled",
             SsfSuppressReason.EventNotRequested => "event_not_requested",
             SsfSuppressReason.Subject => "subject",
+            SsfSuppressReason.Filter => "filter",
             _ => "duplicate",
         }));
     }

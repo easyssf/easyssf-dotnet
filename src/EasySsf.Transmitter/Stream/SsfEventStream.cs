@@ -178,6 +178,33 @@ public sealed class InMemorySsfStreamStore : ISsfStreamStore
 }
 
 /// <summary>
+/// Decides whether an event about a subject is one for a stream at all. SSF 1.0 leaves to the
+/// transmitter which subjects are "appropriate for the stream" (section 7.1,
+/// <c>default_subjects</c>), and only the application knows: whether the receiver of the stream
+/// may learn about this user, whether the subject belongs to the customer the receiver serves,
+/// whether this kind of event is meant for it.
+/// <para>
+/// The transmitter asks for every stream that would otherwise get the event: one that is not
+/// disabled, delivers the event type and, by what its receiver registered, follows the subject or
+/// did not leave it out. A stream the filter refuses does not get the event, whatever its receiver
+/// registered. The events about a stream itself, a verification for instance, are not asked for.
+/// A filter that throws fails the publication: an event is not delivered where nobody could say
+/// whether it may be.
+/// </para>
+/// </summary>
+public interface ISsfStreamEventFilter
+{
+    /// <summary>
+    /// Whether the stream gets the event.
+    /// </summary>
+    /// <param name="stream">the stream, with the receiver it belongs to</param>
+    /// <param name="eventType">the event type, as a URI</param>
+    /// <param name="subject">the subject of the event</param>
+    /// <param name="cancellationToken">cancels the call</param>
+    ValueTask<bool> AcceptsAsync(SsfEventStream stream, string eventType, EasySsf.Core.Event.SsfSubject subject, CancellationToken cancellationToken = default);
+}
+
+/// <summary>
 /// Is told when a receiver asked for a verification event (SSF 1.0, section 8.1.4.2), after the
 /// event was queued: for an application that does something of its own then. What it throws is
 /// logged by its type and does not fail the request of the receiver.

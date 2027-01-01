@@ -365,6 +365,29 @@ tenant for its users. `SsfSubjectMatchers.UriOrigin` lets a trust domain stand f
 `wimse://trust.example.com` for `wimse://trust.example.com/workload/payment`. A matcher names
 subjects and never compares, so a rule costs a look-up key and nothing for every stream.
 
+### A filter of the application
+
+SSF 1.0 leaves to the transmitter which subjects are "appropriate for the stream" (section 7.1),
+and only the application knows: whether the receiver of a stream may learn about this user,
+whether the subject belongs to the customer the receiver serves. An `ISsfStreamEventFilter` says
+so, for every stream that would otherwise get an event:
+
+```csharp
+public sealed class OwnCustomersOnly(ICustomers customers) : ISsfStreamEventFilter
+{
+    public async ValueTask<bool> AcceptsAsync(SsfEventStream stream, string eventType, SsfSubject subject, CancellationToken cancellationToken = default) =>
+        await customers.ServesAsync(stream.Receiver, subject, cancellationToken);
+}
+
+builder.Services.AddSingleton<ISsfStreamEventFilter, OwnCustomersOnly>();   // or SsfTransmitterParts.EventFilter
+```
+
+A stream the filter refuses does not get the event, whatever its receiver registered, and the
+metric of the suppressed events counts it under the reason `filter`. It is asked after the status
+of the stream, the event types and the subjects, and not for an event about the stream itself,
+a verification for instance. A filter that throws fails the publication, before any stream got
+the event: an event is not delivered where nobody could say whether it may be.
+
 ## Subjects as a receiver knows them
 
 An application publishes an event about a subject as it knows it itself. By default every receiver
@@ -1011,8 +1034,8 @@ Compared with the transmitter of easyssf for Java, this version leaves out:
   identifier; and the counts and lists of the entries of the application for whoever operates
   the transmitter;
 - parts an application replaces there: the delivery of SETs as a whole, the poll service (long
-  polling), how a push is authorized beyond the header the receiver names, a filter for the events
-  of a stream, the paths of the endpoints, the threads;
+  polling), how a push is authorized beyond the header the receiver names, the paths of the
+  endpoints, the threads;
 - rotation of the signing key beyond `SsfSetSigner.Retiring`, and an interface for a tracer of
   its own (`SsfTransmitterObservations` there): the activities of .NET are what a tracer listens
   to here;

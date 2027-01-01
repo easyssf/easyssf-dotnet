@@ -87,6 +87,13 @@ public sealed class SsfTransmitterParts
     public ISsfSecretStore SecretStore { get; init; } = SsfSecretStores.Plain;
 
     /// <summary>
+    /// Decides whether an event about a subject is one for a stream at all, on top of what its
+    /// receiver registered: asked for every stream that would otherwise get the event. Nobody by
+    /// default, and every such stream gets it.
+    /// </summary>
+    public ISsfStreamEventFilter? EventFilter { get; init; }
+
+    /// <summary>
     /// Says whether whoever calls may do what the application operates the transmitter with:
     /// asked by <see cref="SsfTransmitter.StreamAdministration"/> and
     /// <see cref="SsfTransmitter.OutboxAdministration"/> before anything is done or returned.
@@ -188,6 +195,8 @@ public sealed class SsfTransmitter : IAsyncDisposable
 
     private readonly ISsfTransmitterAuthorizer _authorizer;
 
+    private readonly ISsfStreamEventFilter? _eventFilter;
+
     private readonly SsfOutboxDrainer _pushDrainer;
 
     private readonly SsfOutboxDrainer _pollDrainer;
@@ -239,6 +248,7 @@ public sealed class SsfTransmitter : IAsyncDisposable
         _metrics = parts.Metrics;
         _outbox = parts.OutboxStore;
         _authorizer = parts.Authorizer ?? SsfTransmitterAuthorizers.AllowAll;
+        _eventFilter = parts.EventFilter;
         _pusher = parts.Pusher;
         _lock = parts.Lock;
         _secrets = parts.SecretStore;
@@ -1354,6 +1364,7 @@ public sealed class SsfTransmitter : IAsyncDisposable
         // what each receiver is registered with, read once for the event
         Dictionary<string, SsfReceiverRegistration> registrations = (await _registrations.ListAsync(cancellationToken).ConfigureAwait(false))
             .ToDictionary(registration => registration.Name, StringComparer.Ordinal);
+        List<(SsfEventStream Stream, SsfReceiverRegistration? Registration)> accepted = [];
         foreach (SsfEventStream stream in await _streams.ListAsync(null, cancellationToken).ConfigureAwait(false))
         {
             SsfReceiverRegistration? registration = registrations.GetValueOrDefault(stream.Receiver);
@@ -1371,11 +1382,22 @@ public sealed class SsfTransmitter : IAsyncDisposable
             {
                 suppressed = SsfSuppressReason.Subject;
             }
+            else if (_eventFilter is not null && !await _eventFilter.AcceptsAsync(stream, ssfEvent.EventType, subject, cancellationToken).ConfigureAwait(false))
+            {
+                // asked last, for a stream that would get the event: the application says no
+                suppressed = SsfSuppressReason.Filter;
+            }
             if (suppressed is { } reason)
             {
                 _metrics.EventSuppressed(Settings.Issuer, stream.Receiver, reason);
                 continue;
             }
+            accepted.Add((stream, registration));
+        }
+        // queued once every stream is decided: a filter that fails leaves no stream with the
+        // event and another without
+        foreach ((SsfEventStream stream, SsfReceiverRegistration? registration) in accepted)
+        {
             if (await QueueAsync(stream, registration, ssfEvent, subject, txn, publication?.IdempotencyKey, false, cancellationToken).ConfigureAwait(false) is { } jti)
             {
                 queued.Add((stream.StreamId, jti));

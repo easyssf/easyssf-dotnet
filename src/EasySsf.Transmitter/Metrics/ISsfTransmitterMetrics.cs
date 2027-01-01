@@ -18,6 +18,12 @@ public enum SsfSuppressReason
 
     /// <summary>The event was published before under its key, and the stream has its SET.</summary>
     Duplicate,
+
+    /// <summary>
+    /// The filter of the application refused the event for the stream
+    /// (<c>ISsfStreamEventFilter</c>).
+    /// </summary>
+    Filter,
 }
 
 /// <summary>
