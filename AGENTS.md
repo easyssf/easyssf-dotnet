@@ -233,8 +233,10 @@ dotnet format --verify-no-changes               # formatting per .editorconfig
   in Java, a store does not take the issuer with every call: it is made for one
   (`new DbSsfStreamStore(db, issuer)`), so nothing that serves several tenants hands two
   transmitters the same store. Whoever calls an authenticator names the transmitter that is
-  called (`SsfAuthenticationRequest.Issuer`); the hosting and the ASP.NET Core package set up one
-  transmitter.
+  called (`SsfAuthenticationRequest.Issuer`). The hosting package registers the transmitter of
+  the configuration in an `SsfTransmitters` and binds the receivers of the configuration to its
+  issuer (`ForIssuer`); `UseSsfTransmitters()` answers for whatever transmitter is known when a
+  request comes, and adds no route per tenant.
 - **The outbox is one for entries of any kind, and the SETs are two of them.** An
   `SsfOutboxDrainer` delivers the entries of one kind with its `ISsfOutboxDeliveryHandler` and
   records what the `SsfOutboxResult` says; the push of the transmitter is the handler of

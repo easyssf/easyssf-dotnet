@@ -117,6 +117,13 @@ prereleases follow the Java development line (`0.7.0-alpha.N` alongside `0.7.0-S
 
 ### Added
 
+- Experimental transmitter: **several transmitters in a host and in an ASP.NET Core
+  application**. `AddSsfTransmitter()` registers an `SsfTransmitters` with the transmitter of the
+  configuration, in which the application registers further ones while it runs, or uses the
+  `ISsfTransmitterResolver` of the application; `UseSsfTransmitters()` answers the requests below
+  the issuer of any transmitter that is known and hands every other request on. The receivers of
+  the configuration are the receivers of its transmitter only. A transmitter is found in the
+  registry whichever way its settings write the host and the port of its issuer.
 - Experimental transmitter: **an authorizer for whoever operates the transmitter**, as in easyssf
   for Java. `StreamAdministration` and `OutboxAdministration` ask an `ISsfTransmitterAuthorizer`
   before they do or return anything (`SsfTransmitterParts.Authorizer`, or a service of that type

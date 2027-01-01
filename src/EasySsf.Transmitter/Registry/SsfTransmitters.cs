@@ -75,11 +75,26 @@ public sealed class InMemorySsfTransmitterRegistry : ISsfTransmitterResolver, IS
     // their path is written are two
     private readonly ConcurrentDictionary<string, SsfTransmitter> _transmitters = new(StringComparer.Ordinal);
 
+    /// <summary>
+    /// The issuer as the endpoints ask for it: the host in lower case and without the port of its
+    /// scheme, whichever way the settings of a transmitter have it. The path stays as it is.
+    /// </summary>
+    private static string Key(string issuer)
+    {
+        if (!Uri.TryCreate(issuer, UriKind.Absolute, out Uri? uri) || uri.Host.Length == 0)
+        {
+            return issuer;
+        }
+        int authority = issuer.IndexOf("://", StringComparison.Ordinal) + 3;
+        int path = issuer.IndexOf('/', authority);
+        return uri.Scheme + "://" + uri.IdnHost.ToLowerInvariant() + (uri.IsDefaultPort ? "" : ":" + uri.Port) + ((path < 0) ? "" : issuer[path..].TrimEnd('/'));
+    }
+
     /// <inheritdoc/>
     public ValueTask RegisterAsync(SsfTransmitter transmitter, CancellationToken cancellationToken = default)
     {
         ArgumentNullException.ThrowIfNull(transmitter);
-        if (!_transmitters.TryAdd(transmitter.Settings.Issuer, transmitter))
+        if (!_transmitters.TryAdd(Key(transmitter.Settings.Issuer), transmitter))
         {
             throw new ArgumentException("There is a transmitter with that issuer already", nameof(transmitter));
         }
@@ -92,7 +107,7 @@ public sealed class InMemorySsfTransmitterRegistry : ISsfTransmitterResolver, IS
         SsfTransmitter? removed = null;
         if (issuer is not null)
         {
-            _transmitters.TryRemove(issuer, out removed);
+            _transmitters.TryRemove(Key(issuer), out removed);
         }
         return ValueTask.FromResult(removed);
     }
@@ -100,7 +115,7 @@ public sealed class InMemorySsfTransmitterRegistry : ISsfTransmitterResolver, IS
     /// <inheritdoc/>
     public ValueTask<SsfTransmitter?> ResolveAsync(string issuer, CancellationToken cancellationToken = default)
     {
-        return ValueTask.FromResult((issuer is not null) ? _transmitters.GetValueOrDefault(issuer) : null);
+        return ValueTask.FromResult((issuer is not null) ? _transmitters.GetValueOrDefault(Key(issuer)) : null);
     }
 
     /// <summary>

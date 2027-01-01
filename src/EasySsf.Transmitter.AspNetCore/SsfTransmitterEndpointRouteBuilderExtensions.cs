@@ -136,19 +136,63 @@ public static class SsfTransmitterEndpointRouteBuilderExtensions
     private static readonly CorsPolicy PublicDocuments = new CorsPolicyBuilder().AllowAnyOrigin().WithMethods("GET").AllowAnyHeader()
         .SetPreflightMaxAge(TimeSpan.FromDays(1)).Build();
 
-    private static async Task HandleAsync(HttpContext context)
+    /// <summary>
+    /// Answers the requests to the endpoints of every transmitter of the application, one per
+    /// tenant: a request is one for a transmitter when its URL is below the issuer of one that is
+    /// known at that moment (<c>SsfTransmitters</c>, or the <c>ISsfTransmitterResolver</c> of the
+    /// application), and every other request goes on to the application. No route is added per
+    /// tenant, so tenants may come and go while the application runs.
+    /// <para>
+    /// Other than <see cref="MapSsfTransmitter"/>, which takes every request for one to the
+    /// issuer of the configuration, the transmitter is found by the scheme and the host the
+    /// request came with: behind a reverse proxy the application needs the forwarded headers
+    /// (<c>UseForwardedHeaders</c>) before this. Put it before the CORS, authentication and
+    /// authorization middleware of the application: the transmitters ask who is calling
+    /// themselves, permit another origin for their metadata and keys only, and a policy of the
+    /// application never reaches their endpoints then.
+    /// </para>
+    /// </summary>
+    public static IApplicationBuilder UseSsfTransmitters(this IApplicationBuilder app)
+    {
+        ArgumentNullException.ThrowIfNull(app);
+        return app.Use(async (context, next) =>
+        {
+            HttpRequest request = context.Request;
+            string path = request.PathBase.ToUriComponent() + request.Path.ToUriComponent();
+            // by its shape first, which looks nothing up: most requests are the application's
+            if (request.Host.HasValue && SsfTransmitterEndpoints.MayHandle(path)
+                    && Uri.TryCreate(request.Scheme + "://" + request.Host.ToUriComponent() + path + request.QueryString.ToUriComponent(), UriKind.Absolute, out Uri? url))
+            {
+                SsfTransmitterEndpoints endpoints = context.RequestServices.GetRequiredService<SsfTransmitterEndpoints>();
+                if (await endpoints.HandlesAsync(url, context.RequestAborted).ConfigureAwait(false))
+                {
+                    await HandleAsync(context, endpoints, url).ConfigureAwait(false);
+                    return;
+                }
+            }
+            await next(context).ConfigureAwait(false);
+        });
+    }
+
+    private static Task HandleAsync(HttpContext context)
     {
         SsfTransmitterEndpoints endpoints = context.RequestServices.GetRequiredService<SsfTransmitterEndpoints>();
         Uri issuer = context.RequestServices.GetRequiredService<SsfTransmitter>().Settings.IssuerUri;
         HttpRequest request = context.Request;
         WarnOfApplicationCors(context);
+        return HandleAsync(context, endpoints,
+            new Uri(issuer.GetLeftPart(UriPartial.Authority) + request.PathBase.ToUriComponent() + request.Path.ToUriComponent() + request.QueryString.ToUriComponent()));
+    }
+
+    private static async Task HandleAsync(HttpContext context, SsfTransmitterEndpoints endpoints, Uri url)
+    {
+        HttpRequest request = context.Request;
         // one byte more than the largest body, so that one that is too large is told from one that fits
         byte[] buffer = new byte[SsfTransmitterEndpoints.MaxRequestSize + 1];
         int read = await request.Body.ReadAtLeastAsync(buffer, buffer.Length, false, context.RequestAborted).ConfigureAwait(false);
         X509Certificate2? certificate = await context.Connection.GetClientCertificateAsync(context.RequestAborted).ConfigureAwait(false);
         // several DPoP headers are one too many (RFC 9449, section 4.3), which the comma tells
         string? dpop = request.Headers.TryGetValue("DPoP", out Microsoft.Extensions.Primitives.StringValues proofs) ? string.Join(",", proofs.ToArray()) : null;
-        Uri url = new(issuer.GetLeftPart(UriPartial.Authority) + request.PathBase.ToUriComponent() + request.Path.ToUriComponent() + request.QueryString.ToUriComponent());
         // what a page of another origin is told by (Fetch Standard, "CORS protocol")
         Dictionary<string, string> headers = new(StringComparer.OrdinalIgnoreCase);
         foreach (string name in new[] { "Origin", "Access-Control-Request-Method", "Access-Control-Request-Headers" })

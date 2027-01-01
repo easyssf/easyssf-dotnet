@@ -105,9 +105,39 @@ await (await transmitters.ResolveAsync(IssuerOf(tenant)))!.PublishAsync(sessionR
   hands the transmitter back to be disposed; its streams and what waits for them stay in the
   stores until the application deletes them (`StreamAdministration.DeleteStreamAsync`).
 
-`AddSsfTransmitter()` and `MapSsfTransmitter()` are for one transmitter, the one of the
-configuration. An ASP.NET Core application with tenants maps a route of its own onto the
-endpoints above.
+**In a host**, the configuration describes one transmitter, and `AddSsfTransmitter()` registers
+an `SsfTransmitters` with it, in which the application registers and unregisters further ones while
+it runs. An application that keeps its tenants elsewhere registers an `ISsfTransmitterResolver`,
+which takes the place of `SsfTransmitters` and is asked with the issuer of every request, so it
+keeps what it found. In an ASP.NET Core application `UseSsfTransmitters()` answers for all of them:
+
+```csharp
+builder.Services.AddSingleton(SsfReceiverAuthenticators.ForIssuer("https://idp.example/tenants/globex", receiversOfGlobex));
+builder.Services.AddSsfTransmitter(builder.Configuration.GetSection("EasySsf:Transmitter"));   // acme
+
+var app = builder.Build();
+app.UseForwardedHeaders();   // behind a reverse proxy: the tenant is told by the host and the path
+app.UseSsfTransmitters();    // before UseCors, UseAuthentication and UseAuthorization
+
+SsfTransmitter globex = new(settingsOfGlobex, signerOfGlobex, partsOfGlobex);
+await app.Services.GetRequiredService<SsfTransmitters>().RegisterAsync(globex);
+globex.Start();
+```
+
+- No route is added per tenant: a request is one for a transmitter when its URL is below the
+  issuer of one that is known at that moment, and every other request goes on to the application.
+  `MapSsfTransmitter()` stays what an application with the one transmitter of the configuration
+  uses; it takes a request for one to that issuer whatever host it came to, where
+  `UseSsfTransmitters()` goes by the scheme and the host of the request.
+- The receivers of the configuration, and the clients of its authorization server, are the
+  receivers of the transmitter of the configuration only. For every other tenant the application
+  registers an `ISsfReceiverAuthenticator`, which is asked with the issuer that is called; where
+  it has none, nobody is a receiver of that tenant, as a receiver of one tenant must not become a
+  receiver of all.
+- The host starts, stops and checks the health of the transmitter of the configuration. A
+  transmitter the application made is the application's to start (`Start()`), to stop and to
+  dispose, and the operator endpoints of `MapSsfTransmitterOutbox()` show the outbox of the
+  transmitter of the configuration.
 
 ### In a host
 
@@ -968,9 +998,9 @@ are compared exactly under every collation. Tested on SQLite, PostgreSQL, MySQL 
 
 Compared with the transmitter of easyssf for Java, this version leaves out:
 
-- several transmitters in the hosting and the ASP.NET Core package: `SsfTransmitters` and
-  `SsfTransmitterEndpoints` take one per tenant, `AddSsfTransmitter()` and `MapSsfTransmitter()`
-  are for the one of the configuration;
+- tenants in the configuration: the settings describe one transmitter, further ones are made by
+  the application, which starts and stops them, and the health check and the operator endpoints
+  are those of the transmitter of the configuration;
 - stores that several transmitters share as one object: a store is made for one issuer here;
 - of the machinery of the outbox: the claim of a batch under a lock, by which the nodes take turns
   (here every claim is one of the oldest entry of each owner, which is what `outbox.parallel` is

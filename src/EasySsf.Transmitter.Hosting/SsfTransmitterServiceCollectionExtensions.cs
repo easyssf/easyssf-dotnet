@@ -7,6 +7,7 @@ using EasySsf.Transmitter.Http;
 using EasySsf.Transmitter.Metrics;
 using EasySsf.Transmitter.Outbox;
 using EasySsf.Transmitter.Registration;
+using EasySsf.Transmitter.Registry;
 using EasySsf.Transmitter.Set;
 using EasySsf.Transmitter.Stream;
 
@@ -148,10 +149,23 @@ public static class SsfTransmitterServiceCollectionExtensions
         services.TryAddSingleton(provider =>
         {
             SsfTransmitterOptions options = provider.GetRequiredService<IOptions<SsfTransmitterOptions>>().Value;
-            return new SsfTransmitterEndpoints(provider.GetRequiredService<SsfTransmitter>(), Authenticator(provider, options))
+            // the transmitters of the application: its own resolver, for tenants it keeps
+            // elsewhere, or the ones that are registered, the one of the configuration first
+            ISsfTransmitterResolver transmitters = provider.GetService<ISsfTransmitterResolver>() ?? provider.GetRequiredService<SsfTransmitters>();
+            return new SsfTransmitterEndpoints(transmitters, Authenticator(provider, options))
             {
                 CorsEnabled = options.Endpoints.Cors.Enabled,
             };
+        });
+        services.TryAddSingleton(provider =>
+        {
+            SsfTransmitters transmitters = new();
+            if (provider.GetRequiredService<IOptions<SsfTransmitterOptions>>().Value.Enabled)
+            {
+                // in memory: done when it returns
+                transmitters.RegisterAsync(provider.GetRequiredService<SsfTransmitter>()).AsTask().GetAwaiter().GetResult();
+            }
+            return transmitters;
         });
         services.TryAddEnumerable(ServiceDescriptor.Singleton<IHostedService, SsfTransmitterHostedService>());
         return services;
@@ -163,7 +177,10 @@ public static class SsfTransmitterServiceCollectionExtensions
     /// </summary>
     private static ISsfReceiverAuthenticator Authenticator(IServiceProvider provider, SsfTransmitterOptions options)
     {
-        List<ISsfReceiverAuthenticator> authenticators = [.. provider.GetServices<ISsfReceiverAuthenticator>()];
+        // the authenticators of the application are asked with the issuer that is called, and
+        // answer for whichever transmitter they know receivers of
+        List<ISsfReceiverAuthenticator> ofTheApplication = [.. provider.GetServices<ISsfReceiverAuthenticator>()];
+        List<ISsfReceiverAuthenticator> authenticators = [];
         Dictionary<string, string> clients = new(StringComparer.Ordinal);
         foreach ((string name, SsfTransmitterReceiverOptions receiver) in options.Receivers)
         {
@@ -213,7 +230,14 @@ public static class SsfTransmitterServiceCollectionExtensions
                 }));
             }
         }
-        return SsfReceiverAuthenticators.AnyOf([.. authenticators]);
+        // the receivers of the options, and the clients of their authorization server, are the
+        // receivers of the transmitter of the options only: a receiver of one tenant must not
+        // become a receiver of all
+        if (authenticators.Count > 0 && !string.IsNullOrWhiteSpace(options.Issuer))
+        {
+            ofTheApplication.Add(SsfReceiverAuthenticators.ForIssuer(options.Issuer, SsfReceiverAuthenticators.AnyOf([.. authenticators])));
+        }
+        return SsfReceiverAuthenticators.AnyOf([.. ofTheApplication]);
     }
 
     /// <summary>

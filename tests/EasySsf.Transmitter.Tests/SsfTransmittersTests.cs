@@ -361,6 +361,27 @@ public sealed class SsfTransmittersTests : IAsyncLifetime
     }
 
     /// <summary>
+    /// The settings of a transmitter may write its issuer with the host in another case or with
+    /// the port of its scheme: it is found as the endpoints ask for it, and registered once.
+    /// </summary>
+    [Fact]
+    public async Task IssuerIsFoundWhicheverWayTheSettingsWriteItsHostAndPort()
+    {
+        await using SsfTransmitter written = Transmitter("https://SSF.Example:443/Tenants/Hooli/");
+        SsfTransmitters transmitters = SsfTransmitters.Of(written);
+        Assert.Same(written, await transmitters.ResolveAsync("https://ssf.example/Tenants/Hooli"));
+        Assert.Same(written, await transmitters.ResolveAsync("https://ssf.example:443/Tenants/Hooli"));
+        // the path is compared as it is
+        Assert.Null(await transmitters.ResolveAsync("https://ssf.example/tenants/hooli"));
+        Assert.Null(await transmitters.ResolveAsync("https://ssf.example:8443/Tenants/Hooli"));
+        SsfTransmitterEndpoints endpoints = new(transmitters, Authenticator);
+        Assert.Equal(200, (await CallAsync(endpoints, "GET", "https://ssf.example/Tenants/Hooli/jwks")).Status);
+        await using SsfTransmitter again = Transmitter("https://ssf.example/Tenants/Hooli");
+        await Assert.ThrowsAsync<ArgumentException>(async () => await transmitters.RegisterAsync(again));
+        Assert.Same(written, await transmitters.UnregisterAsync("https://ssf.example/Tenants/Hooli"));
+    }
+
+    /// <summary>
     /// A registry several threads write: an issuer is registered once, whoever comes first.
     /// </summary>
     [Fact]
