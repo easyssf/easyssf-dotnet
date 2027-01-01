@@ -33,6 +33,13 @@ public static class ConformanceSettings
     public const string ReceiverPortVariable = "CTS_RECEIVER_PORT";
 
     /// <summary>
+    /// The port the transmitter under test listens on, for the transmitter plans. Fixed, as the
+    /// suite reaches the transmitter by its issuer; another one than the receiver's, as both may
+    /// run in one test process.
+    /// </summary>
+    public const string TransmitterPortVariable = "CTS_TRANSMITTER_PORT";
+
+    /// <summary>
     /// The push URL the suite is to deliver to, when the default of
     /// <c>https://&lt;host as seen from the suite&gt;:&lt;receiver port&gt;/ssf/push</c> does not fit.
     /// </summary>
@@ -64,6 +71,8 @@ public static class ConformanceSettings
 
     public const int DefaultReceiverPort = 9444;
 
+    public const int DefaultTransmitterPort = 9445;
+
     public static string SuiteImage => Get(SuiteImageVariable) ?? DefaultSuiteImage;
 
     public static string SuiteNginxImage => Get(SuiteNginxImageVariable) ?? DefaultSuiteNginxImage;
@@ -73,6 +82,9 @@ public static class ConformanceSettings
     public static int SuitePort => Get(SuitePortVariable) is { } port ? int.Parse(port, System.Globalization.CultureInfo.InvariantCulture) : DefaultSuitePort;
 
     public static int ReceiverPort => Get(ReceiverPortVariable) is { } port ? int.Parse(port, System.Globalization.CultureInfo.InvariantCulture) : DefaultReceiverPort;
+
+    public static int TransmitterPort
+        => Get(TransmitterPortVariable) is { } port ? int.Parse(port, System.Globalization.CultureInfo.InvariantCulture) : DefaultTransmitterPort;
 
     public static Uri? ReceiverPushUrl => Get(ReceiverPushUrlVariable) is { } url ? new Uri(url) : null;
 

@@ -43,7 +43,8 @@ await transmitter.PublishAsync(
 **The receiver is tested against the OpenID Foundation's conformance suite**: it passes the SSF 1.0
 and CAEP Interoperability Profile receiver test plans with push and poll delivery, and the test
 harness that runs the suite ships with the repository, see [Conformance](#conformance). The
-transmitter has not been run against the transmitter plans.
+experimental transmitter is run against the transmitter test plans of both, with push and poll
+delivery, in which the suite is its receiver.
 
 easyssf-dotnet is a port of [easyssf for Java](https://github.com/easyssf/easyssf), which is the
 reference for protocol behaviour; the two share their test suites, their database tables and their
@@ -1104,6 +1105,17 @@ EASYSSF_CONFORMANCE_TESTS=true dotnet test tests/EasySsf.Conformance.Tests
 See the [README of the receiver under test](tests/EasySsf.Conformance.Receiver/README.md) for the
 plans, the suite image (`release-v5.3.5`, pinned by digest) and manual runs against a suite of
 your own.
+
+The experimental transmitter is tested against the transmitter plans of the suite, in which the
+suite plays the receiver: `openid-ssf-transmitter-test-plan` and
+`openid-ssf-transmitter-caep-test-plan`, each polled and pushed.
+[`tests/EasySsf.Conformance.Transmitter`](tests/EasySsf.Conformance.Transmitter) is the transmitter
+under test, and its [README](tests/EasySsf.Conformance.Transmitter/README.md) says what it adds for
+the suite and what a module may end with:
+
+```sh
+EASYSSF_CONFORMANCE_TESTS=true dotnet test tests/EasySsf.Conformance.Tests --filter "FullyQualifiedName~TransmitterConformanceTests"
+```
 
 ## Build
 

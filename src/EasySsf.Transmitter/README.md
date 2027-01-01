@@ -772,5 +772,7 @@ Compared with the transmitter of easyssf for Java, this version leaves out:
   to here;
 - the stores on Oracle Database and SQL Server as part of a build: they are run by hand.
 
-It has not been run against the transmitter plans of the OpenID conformance suite: the conformance
-harness of this repository has the receiver plans only.
+It is run against the transmitter plans of the OpenID conformance suite, default and CAEP
+Interoperability Profile, polled and pushed, see
+[the transmitter under test](../../tests/EasySsf.Conformance.Transmitter/README.md). The module that
+asks for a second stream ends as skipped, as a receiver has one stream.

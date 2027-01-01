@@ -117,6 +117,12 @@ prereleases follow the Java development line (`0.7.0-alpha.N` alongside `0.7.0-S
 
 ### Added
 
+- The conformance harness runs the **transmitter plans** of the OpenID conformance suite, in which
+  the suite plays the receiver: `openid-ssf-transmitter-test-plan` and
+  `openid-ssf-transmitter-caep-test-plan`, each polled and pushed (`TransmitterConformancePlan`,
+  `TransmitterConformancePlanRunner`). `tests/EasySsf.Conformance.Transmitter` is the experimental
+  transmitter under test, started anew for every module, and four test classes run the plans
+  with `EASYSSF_CONFORMANCE_TESTS`; `conformance.yml` runs them next to the receiver plans.
 - Experimental transmitter: `SsfTransmitterSettings.AuthorizationSchemes`
   (`EasySsf:Transmitter:AuthorizationSchemes`) says what the metadata names as the way a receiver
   gets authorized, a bearer token by default and `urn:ietf:rfc:6749` for the CAEP

@@ -258,7 +258,6 @@ See [Operating the streams](../src/EasySsf.Transmitter/README.md#operating-the-s
   stream gets the events of every subject unless your subject mapper says otherwise.
 - The event is not checked against its subject. Your application has to publish a subject that
   fits the event type.
-- It has not been run against the transmitter plans of the OpenID conformance suite.
 
 [Limits](../src/EasySsf.Transmitter/README.md#limits) has the full list.
 
@@ -266,4 +265,6 @@ See [Operating the streams](../src/EasySsf.Transmitter/README.md#operating-the-s
 
 - The [examples](../examples-transmitter): a plain transmitter, an application that is receiver
   and transmitter at once, and the WISE profile.
+- The [conformance tests](../tests/EasySsf.Conformance.Transmitter/README.md): the transmitter
+  plans of the OpenID conformance suite.
 - The [receiver](receiver.md), for the other side.

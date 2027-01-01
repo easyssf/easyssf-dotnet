@@ -23,6 +23,7 @@
     <ProjectReference Include="..\..\src\EasySsf.Testing\EasySsf.Testing.csproj" />
     <ProjectReference Include="..\..\src\EasySsf.Testing.Conformance\EasySsf.Testing.Conformance.csproj" />
     <ProjectReference Include="..\EasySsf.Conformance.Receiver\EasySsf.Conformance.Receiver.csproj" />
+    <ProjectReference Include="..\EasySsf.Conformance.Transmitter\EasySsf.Conformance.Transmitter.csproj" />
   </ItemGroup>
 
 </Project>

@@ -40,6 +40,7 @@ order:
 | `src/EasySsf.Transmitter.Data` | EXPERIMENTAL, `IsPackable=false`: the stores of the transmitter in plain SQL (`DbSsfStreamStore`, `DbSsfStreamSubjectStore`, `DbSsfReceiverRegistrationStore`, `DbSsfOutboxStore`, `DbSsfTransmitterLock`), every statement a member of `SsfTransmitterDbStatements` with what differs between databases in `SsfDbDialect`, `DbSsfTransmitterSchema` with the scripts of the Java `easyssf-transmitter-jdbc` and their migrations in `schema/` | Transmitter (Core has `ISsfDbOperations` and the migrator) |
 | `src/EasySsf.Testing.Conformance` | The conformance harness: the suite in Testcontainers, its API client, the receiver plans, the scenarios a receiver plays (`ConformanceRun`), the expected outcome per module and `ConformancePlanRunner` | Receiver, Testcontainers |
 | `tests/EasySsf.Conformance.Receiver` | The receiver under test for the suite, an ASP.NET Core application (`CtsApplication`) with the `/cts/*` control endpoints and `/ssf/push`; also runs by hand against a local suite | Testing.Conformance, ASP.NET Core |
+| `tests/EasySsf.Conformance.Transmitter` | The transmitter under test for the transmitter plans of the suite, an ASP.NET Core application (`CtsTransmitterApplication`) with `AddSsfTransmitter()` and `MapSsfTransmitter()`, trust in the certificate of the suite for its pushes and CAEP events it publishes when a verification is asked for | Testing.Conformance, Transmitter.AspNetCore |
 | `examples-receiver/` | A resource server and an OIDC client against Keycloak (`keycloak/compose.yaml`, realm `ssf-demo`) and a SCIM provisioning example with the in-process `TestTransmitter`; not published, built with the solution | AspNetCore, Hosting, Testing |
 | `examples-transmitter/` | A transmitter on its own (SQLite stores, a signing key that is kept, push headers encrypted), a relay that is a receiver of it and a transmitter for its services, and a transmitter for the events of a draft profile (OpenID WISE) that the library has no constants for; no Docker; not published, built with the solution | Transmitter.AspNetCore, Transmitter.Data, Receiver.Hosting |
 | `tests/EasySsf.*.Tests` | xUnit tests, ported from the Java modules; the AspNetCore tests start Kestrel on a random port, the Data tests run on SQLite files and, opted in, PostgreSQL, MySQL and MariaDB in Docker | the project under test, Testing |
@@ -94,6 +95,15 @@ dotnet format --verify-no-changes               # formatting per .editorconfig
   warnings, the receiver's log and a link to the suite's log page. Start from the suite log, the
   receiver is usually right. The tests of the harness against the `TestTransmitter`
   (`ConformanceRunLocalTransmitterTests`) need no Docker and run always.
+- **The transmitter plans** (the four `...TransmitterConformanceTests` classes, same variable) run
+  the suite as the receiver against `tests/EasySsf.Conformance.Transmitter`, which is started anew
+  for every module on `CTS_TRANSMITTER_PORT` (9445). Run the plan of the delivery you changed
+  (`--filter "FullyQualifiedName~Ssf10PollTransmitterConformanceTests"`). A module has to end
+  `PASSED`; on macOS alone the warning that the transmitter takes no connection with TLS 1.3 is
+  accepted, as a .NET server cannot there (`TransmitterConformancePlanRunner.Accepts`), so a run
+  on macOS says less than one on Linux: say which it was. `TransmitterConformanceLocalTests` need
+  no Docker and run always. The harness (`EasySsf.Testing.Conformance`) does not reference
+  `EasySsf.Transmitter`; only the transmitter under test does.
 - **Options bind from configuration with the binding source generator**
   (`EnableConfigurationBindingGenerator`), so the Hosting package stays AOT-safe. Binding adds to
   a list instead of replacing it, so a list setting with a default starts empty and an
@@ -374,7 +384,7 @@ NuGet.org alone.
   Ubuntu; Windows and macOS follow only when that passes. A change that touches only `.md` files
   runs no build at all. `etc/check-links.sh` and `etc/check-spelling.sh` run the two checks of the
   docs job locally, with the same configuration (`.lychee.toml`, `_typos.toml`), for all Markdown
-  files or the ones named; run them when a `.md` file changes. `status` is the required check. `conformance.yml` runs the four conformance
+  files or the ones named; run them when a `.md` file changes. `status` is the required check. `conformance.yml` runs the eight conformance
   plans on demand (`workflow_dispatch`), one job per plan. `release.yml` publishes a release, see
   "Releasing".
 - When a change touches verification, push handling or de-duplication, add the negative test

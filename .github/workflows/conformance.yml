@@ -1,8 +1,10 @@
-# Runs the receiver conformance tests of tests/EasySsf.Conformance.Tests against the OpenID conformance
-# suite, which Testcontainers starts on the runner, every night and on demand. One job per test plan,
-# each with its own suite. The suite and nginx images are the ones ConformanceSettings names, the last
+# Runs the conformance tests of tests/EasySsf.Conformance.Tests against the OpenID conformance
+# suite, which Testcontainers starts on the runner, every night and on demand: the receiver plans
+# against the receiver under test, and the transmitter plans, in which the suite plays the
+# receiver, against the experimental transmitter. One job per test plan, each with its own suite. The suite and nginx images are the ones ConformanceSettings names, the last
 # suite release pinned by digest; a manual run can name other images. See
-# tests/EasySsf.Conformance.Receiver/README.md for the plans and the suite image.
+# tests/EasySsf.Conformance.Receiver/README.md for the plans and the suite image, and
+# tests/EasySsf.Conformance.Transmitter/README.md for the transmitter plans.
 name: Conformance
 
 on:
@@ -42,6 +44,10 @@ jobs:
           - Ssf10PollReceiverConformanceTests
           - CaepInterop10PushReceiverConformanceTests
           - CaepInterop10PollReceiverConformanceTests
+          - Ssf10PushTransmitterConformanceTests
+          - Ssf10PollTransmitterConformanceTests
+          - CaepInterop10PushTransmitterConformanceTests
+          - CaepInterop10PollTransmitterConformanceTests
     name: ${{ matrix.plan }}
     steps:
       - uses: actions/checkout@v7
