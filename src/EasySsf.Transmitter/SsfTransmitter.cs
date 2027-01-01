@@ -86,6 +86,13 @@ public sealed class SsfTransmitterParts
     public ISsfSecretStore SecretStore { get; init; } = SsfSecretStores.Plain;
 
     /// <summary>
+    /// Is told what becomes of the SETs in the outbox: delivered, tried again, given up, and what
+    /// a look through the outbox did. Nobody by default; <see cref="SsfOutboxListeners.Composite"/>
+    /// makes one of several.
+    /// </summary>
+    public ISsfOutboxListener OutboxListener { get; init; } = SsfOutboxListeners.None;
+
+    /// <summary>
     /// The lock the streams of the transmitter are changed under; by default the one of this
     /// process. Several nodes on one database need one they share.
     /// </summary>
@@ -160,6 +167,8 @@ public sealed class SsfTransmitter : IAsyncDisposable
 
     private readonly ISsfSecretStore _secrets;
 
+    private readonly ISsfOutboxListener _outboxListener;
+
     /// <summary>
     /// Who this transmitter is to the lock: another one for every instance, also in one process.
     /// </summary>
@@ -210,6 +219,8 @@ public sealed class SsfTransmitter : IAsyncDisposable
         _subjectMapper = parts.SubjectMapper;
         _eventMapper = parts.EventMapper;
         _logger = parts.Logger ?? NullLogger<SsfTransmitter>.Instance;
+        // guarded: what a listener throws is logged and changes nothing
+        _outboxListener = SsfOutboxListeners.Composite(_logger, parts.OutboxListener ?? SsfOutboxListeners.None);
         // an alias, a URI, or the name of an event family for all its event types
         EventsSupported = SsfEventTypes.ResolveAll(settings.EventsSupported);
         SsfTransmitterMetadata.Builder metadata = SsfTransmitterMetadata.CreateBuilder(settings.Issuer)
@@ -1622,6 +1633,42 @@ public sealed class SsfTransmitter : IAsyncDisposable
     /// <returns>the number of SETs that were pushed and taken</returns>
     public async Task<int> DeliverDueAsync(CancellationToken cancellationToken = default)
     {
+        _outboxListener.OnTickStart();
+        Look look = new();
+        long began = Settings.TimeProvider.GetTimestamp();
+        bool failed = true;
+        try
+        {
+            int delivered = await DeliverDueAsync(look, cancellationToken).ConfigureAwait(false);
+            failed = false;
+            return delivered;
+        }
+        finally
+        {
+            int settled = look.Delivered + look.Retried + look.DeadLettered;
+            _outboxListener.OnTickEnd(new SsfOutboxTickSummary(look.Claimed, look.Delivered, look.Retried, look.DeadLettered,
+                Math.Max(0, look.Claimed - settled), look.Expired, Settings.TimeProvider.GetElapsedTime(began), failed));
+        }
+    }
+
+    /// <summary>
+    /// What one look through the outbox counts, for its summary.
+    /// </summary>
+    private sealed class Look
+    {
+        internal int Claimed;
+
+        internal int Delivered;
+
+        internal int Retried;
+
+        internal int DeadLettered;
+
+        internal int Expired;
+    }
+
+    private async Task<int> DeliverDueAsync(Look look, CancellationToken cancellationToken)
+    {
         // the streams something is held for: nothing stays held for a stream that was enabled while
         // a publisher queued for it as it was. What is pending for a stream that does not take it
         // is put right when it turns up, see DeliverAsync
@@ -1651,7 +1698,7 @@ public sealed class SsfTransmitter : IAsyncDisposable
         List<Task<(SsfOutboxEntry Entry, Delivery Outcome)>> running = [];
         async Task<(SsfOutboxEntry Entry, Delivery Outcome)> PushAsync(SsfOutboxEntry entry)
         {
-            return (entry, await DeliverAsync(entry, cancellationToken).ConfigureAwait(false));
+            return (entry, await DeliverAsync(entry, look, cancellationToken).ConfigureAwait(false));
         }
         bool lookAgain = true;
         try
@@ -1679,6 +1726,7 @@ public sealed class SsfTransmitter : IAsyncDisposable
                     lookAgain = false;
                     IReadOnlyList<SsfOutboxEntry> heads = await _outbox.DueAsync(Now, remaining, [.. tried, .. held], cancellationToken).ConfigureAwait(false);
                     remaining -= heads.Count;
+                    look.Claimed += heads.Count;
                     foreach (SsfOutboxEntry head in heads)
                     {
                         held.Add(head.StreamId);
@@ -1730,8 +1778,14 @@ public sealed class SsfTransmitter : IAsyncDisposable
         DateTimeOffset now = Now;
         if (outbox.PendingMaxAge is { } maxAge)
         {
-            int givenUp = await _outbox.GiveUpWaitingAsync(now - maxAge, now, "Waited longer than " + maxAge + " for its receiver", cancellationToken)
-                .ConfigureAwait(false);
+            IReadOnlyList<SsfOutboxEntry> expired = await _outbox.GiveUpWaitingAsync(now - maxAge, now,
+                "Waited longer than " + maxAge + " for its receiver", cancellationToken).ConfigureAwait(false);
+            int givenUp = expired.Count;
+            look.Expired = givenUp;
+            foreach (SsfOutboxEntry dead in expired)
+            {
+                _outboxListener.OnDeadLetter(dead, SsfOutboxDeadLetterCause.PendingMaxAge, dead.LastError);
+            }
             if (givenUp > 0)
             {
                 _logger.LogWarning("Gave up {Count} SET(s) of {Issuer} that waited longer than {MaxAge} for their receiver", givenUp, Settings.Issuer, maxAge);
@@ -1765,7 +1819,7 @@ public sealed class SsfTransmitter : IAsyncDisposable
     /// <summary>
     /// Pushes one SET that is due and records what became of it.
     /// </summary>
-    private async Task<Delivery> DeliverAsync(SsfOutboxEntry entry, CancellationToken cancellationToken)
+    private async Task<Delivery> DeliverAsync(SsfOutboxEntry entry, Look look, CancellationToken cancellationToken)
     {
         SsfEventStream? stream = await _streams.FindAsync(entry.StreamId, cancellationToken).ConfigureAwait(false);
         if (stream is null || IsOutdated(entry, stream))
@@ -1863,7 +1917,14 @@ public sealed class SsfTransmitter : IAsyncDisposable
         else if (result.Outcome == SsfPushOutcome.Rejected)
         {
             // the receiver has the SET and refuses it: the same SET would be refused again
-            settled = entry with { Status = SsfOutboxStatus.Dead, Attempts = attempts, LastError = result.Error, SettledAt = now };
+            settled = entry with
+            {
+                Status = SsfOutboxStatus.Dead,
+                Attempts = attempts,
+                LastError = result.Error,
+                SettledAt = now,
+                DeadLetterCause = SsfOutboxDeadLetterCause.Handler,
+            };
             _logger.LogWarning("SET {Jti} of stream {StreamId} is not sent again: {Reason}", entry.Jti, entry.StreamId, result.Error);
             _metrics.Pushed(Settings.Issuer, stream.Receiver, SsfPushMetricOutcome.Refused, took);
             _metrics.DeadLettered(Settings.Issuer, stream.Receiver, true, "refused");
@@ -1872,7 +1933,14 @@ public sealed class SsfTransmitter : IAsyncDisposable
         else if (attempts > backoff.Count)
         {
             // one attempt more than there are delays, so that the last delay is waited as well
-            settled = entry with { Status = SsfOutboxStatus.Dead, Attempts = attempts, LastError = result.Error, SettledAt = now };
+            settled = entry with
+            {
+                Status = SsfOutboxStatus.Dead,
+                Attempts = attempts,
+                LastError = result.Error,
+                SettledAt = now,
+                DeadLetterCause = SsfOutboxDeadLetterCause.AttemptsExhausted,
+            };
             _logger.LogWarning("Gave up SET {Jti} of stream {StreamId} after {Attempts} attempts: {Reason}", entry.Jti, entry.StreamId, attempts, result.Error);
             _metrics.Pushed(Settings.Issuer, stream.Receiver, SsfPushMetricOutcome.Retry, took);
             _metrics.DeadLettered(Settings.Issuer, stream.Receiver, true, "attempts");
@@ -1902,6 +1970,23 @@ public sealed class SsfTransmitter : IAsyncDisposable
             // SET twice knows it by its jti (RFC 8935, section 2)
             _logger.LogInformation("SET {Jti} of stream {StreamId} was taken by another node while it was pushed, what became of this push is not recorded",
                 entry.Jti, entry.StreamId);
+            return outcome;
+        }
+        // told once the transition is stored, and by the node that stored it
+        if (settled.Status == SsfOutboxStatus.Delivered)
+        {
+            Interlocked.Increment(ref look.Delivered);
+            _outboxListener.OnDelivered(settled);
+        }
+        else if (settled.DeadLetterCause is { } cause)
+        {
+            Interlocked.Increment(ref look.DeadLettered);
+            _outboxListener.OnDeadLetter(settled, cause, settled.LastError);
+        }
+        else
+        {
+            Interlocked.Increment(ref look.Retried);
+            _outboxListener.OnRetryScheduled(settled, settled.NextAttemptAt, settled.LastError);
         }
         return outcome;
     }
@@ -2025,7 +2110,11 @@ public sealed class SsfTransmitter : IAsyncDisposable
             }
             if (!reported.TryGetValue(jti, out string? code) || acknowledged.Contains(jti))
             {
-                await _outbox.UpdateAsync(entry with { Status = SsfOutboxStatus.Delivered, SettledAt = now }, cancellationToken).ConfigureAwait(false);
+                SsfOutboxEntry taken = entry with { Status = SsfOutboxStatus.Delivered, SettledAt = now };
+                if (await _outbox.UpdateAsync(taken, cancellationToken).ConfigureAwait(false))
+                {
+                    _outboxListener.OnDelivered(taken);
+                }
                 settledAsDelivered++;
             }
             else
@@ -2033,8 +2122,17 @@ public sealed class SsfTransmitter : IAsyncDisposable
                 settledAsRejected++;
                 _metrics.DeadLettered(Settings.Issuer, receiver, false, "reported");
                 // not sent again: the same SET would be refused again
-                await _outbox.UpdateAsync(entry with { Status = SsfOutboxStatus.Dead, LastError = "The receiver reported " + code, SettledAt = now },
-                    cancellationToken).ConfigureAwait(false);
+                SsfOutboxEntry refused = entry with
+                {
+                    Status = SsfOutboxStatus.Dead,
+                    LastError = "The receiver reported " + code,
+                    SettledAt = now,
+                    DeadLetterCause = SsfOutboxDeadLetterCause.ReceiverError,
+                };
+                if (await _outbox.UpdateAsync(refused, cancellationToken).ConfigureAwait(false))
+                {
+                    _outboxListener.OnDeadLetter(refused, SsfOutboxDeadLetterCause.ReceiverError, refused.LastError);
+                }
             }
         }
         int limit = Math.Min(maxEvents, Settings.MaxPollEvents);

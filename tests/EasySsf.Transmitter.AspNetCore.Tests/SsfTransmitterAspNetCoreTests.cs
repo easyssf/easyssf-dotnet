@@ -501,6 +501,7 @@ public sealed class SsfTransmitterAspNetCoreTests : IAsyncLifetime
         Assert.Equal(jti, deadLetter.GetProperty("jti").GetString());
         Assert.Equal("CaepSessionRevoked", deadLetter.GetProperty("event").GetString());
         Assert.Equal("The receiver reported invalid_key", deadLetter.GetProperty("last_error").GetString());
+        Assert.Equal("RECEIVER_ERROR", deadLetter.GetProperty("dead_letter_cause").GetString());
         // neither the SET nor its claims
         Assert.DoesNotContain(set.Split('.')[1], overview.Value.GetRawText());
         Assert.DoesNotContain("alice", overview.Value.GetRawText());

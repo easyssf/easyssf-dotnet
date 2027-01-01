@@ -32,7 +32,7 @@ public class SsfTransmitterDbStatements
     /// The columns an entry of the outbox is read from, in the order the stores read them.
     /// </summary>
     public const string OutboxColumns = "OWNER_NAME, CORRELATION_ID, PAYLOAD, ENTRY_TYPE, METADATA, STATUS, ATTEMPTS, NEXT_ATTEMPT_AT, LAST_ERROR, CREATED_AT,"
-        + " SETTLED_AT, KIND";
+        + " SETTLED_AT, KIND, DEAD_LETTER_CAUSE";
 
     /// <summary>
     /// The columns a stream is read from, in the order the stores read them.
@@ -50,7 +50,7 @@ public class SsfTransmitterDbStatements
     private static readonly string[] OutboxInsertColumns =
     [
         "ID", "KIND", "ISSUER_KEY", "ISSUER", "OWNER_KEY", "OWNER_NAME", "DEDUP_KEY", "CORRELATION_ID", "ENTRY_TYPE", "STATUS", "PAYLOAD", "METADATA",
-        "ATTEMPTS", "NEXT_ATTEMPT_AT", "LAST_ERROR", "CREATED_AT",
+        "ATTEMPTS", "NEXT_ATTEMPT_AT", "LAST_ERROR", "DEAD_LETTER_CAUSE", "CREATED_AT",
     ];
 
     private static readonly string[] StreamInsertColumns =
@@ -145,8 +145,8 @@ public class SsfTransmitterDbStatements
     /// entry with that <c>jti</c> already.
     /// <para>
     /// Parameters: ID, KIND, ISSUER_KEY, ISSUER, OWNER_KEY, OWNER_NAME, DEDUP_KEY, CORRELATION_ID,
-    /// ENTRY_TYPE, STATUS, PAYLOAD, METADATA, ATTEMPTS, NEXT_ATTEMPT_AT, LAST_ERROR, CREATED_AT,
-    /// and SETTLED_AT if the entry is settled.
+    /// ENTRY_TYPE, STATUS, PAYLOAD, METADATA, ATTEMPTS, NEXT_ATTEMPT_AT, LAST_ERROR,
+    /// DEAD_LETTER_CAUSE, CREATED_AT, and SETTLED_AT if the entry is settled.
     /// </para>
     /// </summary>
     /// <param name="settled">
@@ -233,14 +233,15 @@ public class SsfTransmitterDbStatements
     /// <summary>
     /// Records what became of an entry, which is nobody's any more.
     /// <para>
-    /// Parameters: KIND, STATUS, ATTEMPTS, NEXT_ATTEMPT_AT, LAST_ERROR, METADATA, SETTLED_AT if
-    /// the entry is settled, DEDUP_KEY.
+    /// Parameters: KIND, STATUS, ATTEMPTS, NEXT_ATTEMPT_AT, LAST_ERROR, DEAD_LETTER_CAUSE, METADATA,
+    /// SETTLED_AT if the entry is settled, DEDUP_KEY.
     /// </para>
     /// </summary>
     /// <param name="settled">whether the entry has a time it was settled at, see <see cref="OutboxInsert"/></param>
     public virtual string OutboxUpdate(bool settled)
     {
-        return "UPDATE " + OutboxTable + " SET KIND = ?, STATUS = ?, ATTEMPTS = ?, NEXT_ATTEMPT_AT = ?, LAST_ERROR = ?, METADATA = ?,"
+        return "UPDATE " + OutboxTable + " SET KIND = ?, STATUS = ?, ATTEMPTS = ?, NEXT_ATTEMPT_AT = ?, LAST_ERROR = ?, DEAD_LETTER_CAUSE = ?,"
+            + " METADATA = ?,"
             + " CLAIM_TOKEN = NULL, CLAIMED_UNTIL = NULL, SETTLED_AT = " + (settled ? "?" : "NULL") + " WHERE DEDUP_KEY = " + Key;
     }
 
@@ -313,7 +314,7 @@ public class SsfTransmitterDbStatements
 
     /// <summary>
     /// The entries of a kind that waited too long and that no node holds right now: their
-    /// <c>ID</c>. Asked with every look through the outbox, for each kind and each status of an
+    /// <c>ID</c>, then <see cref="OutboxColumns"/>. Asked with every look through the outbox, for each kind and each status of an
     /// entry that waits by itself: a list of either has MariaDB read the whole table. A query and
     /// no update, as an update goes through the entries that wait and stops at one a transaction
     /// of the application queued and has not committed, on MySQL and MariaDB as on SQL Server.
@@ -321,18 +322,19 @@ public class SsfTransmitterDbStatements
     /// Parameters: KIND, the STATUS it has, ISSUER_KEY, the time before which it was queued, now.
     /// </para>
     /// </summary>
-    public virtual string OutboxSelectWaitingTooLong => "SELECT ID FROM " + OutboxRead + " WHERE KIND = ? AND STATUS = ? AND ISSUER_KEY = " + Key
+    public virtual string OutboxSelectWaitingTooLong => "SELECT ID, " + OutboxColumns + " FROM " + OutboxRead + " WHERE KIND = ? AND STATUS = ? AND ISSUER_KEY = " + Key
         + " AND CREATED_AT < ? AND (CLAIMED_UNTIL IS NULL OR CLAIMED_UNTIL <= ?)";
 
     /// <summary>
     /// Gives up one entry of <see cref="OutboxSelectWaitingTooLong"/>, if it still waits and no
     /// node took it meanwhile.
     /// <para>
-    /// Parameters: the STATUS of an entry that was given up, LAST_ERROR, SETTLED_AT, ID, the
-    /// STATUS it has, now.
+    /// Parameters: the STATUS of an entry that was given up, LAST_ERROR, DEAD_LETTER_CAUSE,
+    /// SETTLED_AT, ID, the STATUS it has, now.
     /// </para>
     /// </summary>
-    public virtual string OutboxGiveUpWaiting => "UPDATE " + OutboxTable + " SET STATUS = ?, LAST_ERROR = ?, SETTLED_AT = ?, CLAIM_TOKEN = NULL,"
+    public virtual string OutboxGiveUpWaiting => "UPDATE " + OutboxTable + " SET STATUS = ?, LAST_ERROR = ?, DEAD_LETTER_CAUSE = ?, SETTLED_AT = ?,"
+        + " CLAIM_TOKEN = NULL,"
         + " CLAIMED_UNTIL = NULL WHERE ID = ? AND STATUS = ? AND (CLAIMED_UNTIL IS NULL OR CLAIMED_UNTIL <= ?)";
 
     /// <summary>

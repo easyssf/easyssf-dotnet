@@ -138,6 +138,11 @@ public static class SsfTransmitterOutboxEndpoints
         {
             json["last_error"] = entry.LastError;
         }
+        if (entry.DeadLetterCause is { } cause)
+        {
+            // why it was given up, under the name it is kept by
+            json["dead_letter_cause"] = cause.Value();
+        }
         return json;
     }
 

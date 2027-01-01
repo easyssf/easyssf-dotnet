@@ -71,6 +71,13 @@ public sealed record SsfOutboxEntry(string StreamId, string Jti, string Set, str
     public string? ClaimToken { get; init; }
 
     /// <summary>
+    /// Why the entry was given up, for one that is <see cref="SsfOutboxStatus.Dead"/>;
+    /// <see langword="null"/> for every other, and for one that was given up before the cause
+    /// was kept.
+    /// </summary>
+    public SsfOutboxDeadLetterCause? DeadLetterCause { get; init; }
+
+    /// <summary>
     /// The entry without its SET, which is signed and may hold personal data: what a log or
     /// whoever shows entries to people gets.
     /// </summary>
@@ -210,15 +217,23 @@ public interface ISsfOutboxStore
     /// <param name="reason">why, kept as the last error of each entry; no secrets</param>
     /// <param name="cancellationToken">cancels the call</param>
     /// <returns>how many entries were given up</returns>
-    async ValueTask<int> GiveUpWaitingAsync(DateTimeOffset createdBefore, DateTimeOffset now, string reason, CancellationToken cancellationToken = default)
+    async ValueTask<IReadOnlyList<SsfOutboxEntry>> GiveUpWaitingAsync(DateTimeOffset createdBefore, DateTimeOffset now, string reason,
+        CancellationToken cancellationToken = default)
     {
-        int givenUp = 0;
+        List<SsfOutboxEntry> givenUp = [];
         foreach (SsfOutboxEntry entry in await ListAsync(cancellationToken).ConfigureAwait(false))
         {
             if (entry.Status is SsfOutboxStatus.Pending or SsfOutboxStatus.Held && entry.CreatedAt < createdBefore)
             {
-                await UpdateAsync(entry with { Status = SsfOutboxStatus.Dead, LastError = reason, SettledAt = now }, cancellationToken).ConfigureAwait(false);
-                givenUp++;
+                SsfOutboxEntry dead = entry with
+                {
+                    Status = SsfOutboxStatus.Dead,
+                    LastError = reason,
+                    SettledAt = now,
+                    DeadLetterCause = SsfOutboxDeadLetterCause.PendingMaxAge,
+                };
+                await UpdateAsync(dead, cancellationToken).ConfigureAwait(false);
+                givenUp.Add(dead);
             }
         }
         return givenUp;

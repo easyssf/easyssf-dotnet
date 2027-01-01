@@ -603,6 +603,42 @@ delivered, with all its attempts, and `DeleteAsync` removes it for good. A SET t
 is the SET that was signed, with the `jti` a receiver may know already. An entry is a signed SET
 and may hold personal data: `SsfOutboxEntry.ToString()` leaves the SET out.
 
+An entry that was given up says why (`SsfOutboxEntry.DeadLetterCause`): the last attempt failed
+(`AttemptsExhausted`), its receiver refused the push (`Handler`), it waited longer than
+`PendingMaxAge`, or its receiver reported an error when it fetched it (`ReceiverError`). The cause
+is kept with the entry, under the names the Java library keeps it, and is gone once the entry is
+queued anew.
+
+### A listener
+
+An `ISsfOutboxListener` is told what becomes of the SETs, for metrics of the application or an
+alarm about what was given up:
+
+```csharp
+public sealed class DeadLetterAlarm(IAlerts alerts) : ISsfOutboxListener
+{
+    public void OnDeadLetter(SsfOutboxEntry entry, SsfOutboxDeadLetterCause cause, string? reason) =>
+        alerts.Raise($"SET {entry.Jti} of stream {entry.StreamId} was given up: {cause}");
+}
+
+builder.Services.AddSingleton<ISsfOutboxListener, DeadLetterAlarm>();   // before or after AddSsfTransmitter()
+```
+
+| | is called when |
+|---|---|
+| `OnTickStart`, `OnTickEnd(summary)` | a look through the outbox begins and ends; the `SsfOutboxTickSummary` has how many SETs it was handed, delivered, will try again, gave up, let go of and gave up for their age, how long it took and whether it ended with an error |
+| `OnDelivered` | a push was taken, or the receiver acknowledged the SET with a poll |
+| `OnRetryScheduled` | a push failed and the SET is tried again, with when |
+| `OnDeadLetter` | a SET was given up, with the cause |
+
+Every method does nothing by default. A method about an entry is called after the transition was
+stored, with the entry as it is then, and by the node that stored it: a node whose claim ended
+while it pushed tells nothing of that SET. What a listener throws is logged by its type and
+changes nothing. A listener is called on the path of a delivery or of a poll and returns quickly.
+The hosting package hands the transmitter every `ISsfOutboxListener` that is registered; without
+it, `SsfTransmitterParts.OutboxListener` takes one, and `SsfOutboxListeners.Composite` makes one
+of several.
+
 In an ASP.NET Core application the same is there over HTTP, where the application maps it:
 
 ```csharp
@@ -612,7 +648,7 @@ app.MapSsfTransmitterOutbox().RequireAuthorization("SsfOperator");   // at /ssf-
 | | |
 |---|---|
 | `GET /ssf-outbox` | the counts by delivery and status, and up to 100 SETs that were given up |
-| `GET /ssf-outbox/{streamId}/{jti}` | one entry |
+| `GET /ssf-outbox/{streamId}/{jti}` | one entry, with `dead_letter_cause` if it was given up |
 | `POST /ssf-outbox/{streamId}/{jti}/retry` | queues it anew; 409 if it still waits |
 | `DELETE /ssf-outbox/{streamId}/{jti}` | removes it |
 
@@ -818,8 +854,9 @@ Compared with the transmitter of easyssf for Java, this version leaves out:
   calls `StreamAdministration` to decide;
 - of the machinery of the outbox: a drainer for each kind of entry with settings of its own, the
   claim of a batch under a lock, by which the nodes take turns (here every claim is one of the
-  oldest SET of each stream, which is what `outbox.parallel` is there), handlers for entries of
-  the application, and a listener;
+  oldest SET of each stream, which is what `outbox.parallel` is there), and handlers for entries
+  of the application: the outbox of this version holds SETs only. A listener is there, and is told
+  nothing of a SET that is put off without an attempt, as none is here;
 - parts an application replaces there: the delivery of SETs as a whole, the poll service (long
   polling), how a push is authorized beyond the header the receiver names, a filter for the events
   of a stream, the paths of the endpoints, the threads;

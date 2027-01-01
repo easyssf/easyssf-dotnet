@@ -296,6 +296,23 @@ public sealed class SsfTransmitterHostingTests
         Assert.IsType<NullSsfTransmitterMetrics>(silent.Services.GetRequiredService<ISsfTransmitterMetrics>());
     }
 
+    [Fact]
+    public async Task EveryListenerOfTheOutboxTheApplicationRegisteredIsTold()
+    {
+        Looks first = new();
+        Looks second = new();
+        using IHost host = Host(services => services.AddSingleton<ISsfOutboxListener>(first).AddSingleton<ISsfOutboxListener>(second));
+        await host.Services.GetRequiredService<SsfTransmitter>().DeliverDueAsync();
+        Assert.Equal((1, 1), (first.Ended, second.Ended));
+    }
+
+    private sealed class Looks : ISsfOutboxListener
+    {
+        public int Ended { get; private set; }
+
+        public void OnTickEnd(SsfOutboxTickSummary summary) => Ended++;
+    }
+
     private sealed class Pusher : ISsfSetPusher
     {
         public System.Collections.Concurrent.ConcurrentQueue<(string Endpoint, string? Authorization)> Pushed { get; } = new();

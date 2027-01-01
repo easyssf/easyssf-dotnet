@@ -114,7 +114,7 @@ public sealed class DbSsfOutboxStore : ISsfOutboxStore
                 [
                     id, Kind(entry), _issuerKey, _issuer, DbSsfKeys.OfText(entry.StreamId), entry.StreamId, DedupKey(entry.StreamId, entry.Jti), entry.Jti,
                     entry.EventType, Status(entry.Status), entry.Set, Metadata(entry), entry.Attempts, entry.NextAttemptAt.ToUnixTimeMilliseconds(),
-                    Error(entry.LastError), created,
+                    Error(entry.LastError), entry.DeadLetterCause?.Value(), created,
                 ], entry.SettledAt), cancellationToken).ConfigureAwait(false) > 0;
         }
         catch (SsfDbDuplicateKeyException)
@@ -211,7 +211,8 @@ public sealed class DbSsfOutboxStore : ISsfOutboxStore
         [
             .. WithTime(
             [
-                Kind(entry), Status(entry.Status), entry.Attempts, entry.NextAttemptAt.ToUnixTimeMilliseconds(), Error(entry.LastError), Metadata(entry),
+                Kind(entry), Status(entry.Status), entry.Attempts, entry.NextAttemptAt.ToUnixTimeMilliseconds(), Error(entry.LastError),
+                entry.DeadLetterCause?.Value(), Metadata(entry),
             ], entry.SettledAt),
             DedupKey(entry.StreamId, entry.Jti),
         ];
@@ -314,24 +315,35 @@ public sealed class DbSsfOutboxStore : ISsfOutboxStore
     }
 
     /// <inheritdoc/>
-    public async ValueTask<int> GiveUpWaitingAsync(DateTimeOffset createdBefore, DateTimeOffset now, string reason, CancellationToken cancellationToken = default)
+    public async ValueTask<IReadOnlyList<SsfOutboxEntry>> GiveUpWaitingAsync(DateTimeOffset createdBefore, DateTimeOffset now, string reason,
+        CancellationToken cancellationToken = default)
     {
         SsfTransmitterDbStatements statements = await StatementsAsync(cancellationToken).ConfigureAwait(false);
         // a claim is told by the clock of the store, as it was made
         long clock = _timeProvider.GetUtcNow().ToUnixTimeMilliseconds();
-        int givenUp = 0;
+        List<SsfOutboxEntry> givenUp = [];
+        string cause = SsfOutboxDeadLetterCause.PendingMaxAge.Value();
         foreach (string kind in Kinds)
         {
             foreach (SsfOutboxStatus waiting in new[] { SsfOutboxStatus.Pending, SsfOutboxStatus.Held })
             {
                 // found first and given up one by one: few wait that long, and an update that looks
                 // for them would wait for an entry a transaction of the application has not committed
-                foreach (string id in await _db.QueryAsync(statements.OutboxSelectWaitingTooLong, reader => reader.GetString(0),
+                foreach ((string id, SsfOutboxEntry entry) in await _db.QueryAsync(statements.OutboxSelectWaitingTooLong, reader => (reader.GetString(0), Read(reader, 1)),
                     [kind, Status(waiting), _issuerKey, createdBefore.ToUnixTimeMilliseconds(), clock], cancellationToken).ConfigureAwait(false))
                 {
-                    givenUp += await UpdateAsync(statements.OutboxGiveUpWaiting,
-                        [Status(SsfOutboxStatus.Dead), Error(reason), now.ToUnixTimeMilliseconds(), id, Status(waiting), clock], cancellationToken)
-                        .ConfigureAwait(false);
+                    if (await UpdateAsync(statements.OutboxGiveUpWaiting,
+                        [Status(SsfOutboxStatus.Dead), Error(reason), cause, now.ToUnixTimeMilliseconds(), id, Status(waiting), clock], cancellationToken)
+                        .ConfigureAwait(false) > 0)
+                    {
+                        givenUp.Add(entry with
+                        {
+                            Status = SsfOutboxStatus.Dead,
+                            LastError = Error(reason),
+                            SettledAt = now,
+                            DeadLetterCause = SsfOutboxDeadLetterCause.PendingMaxAge,
+                        });
+                    }
                 }
             }
         }
@@ -386,7 +398,10 @@ public sealed class DbSsfOutboxStore : ISsfOutboxStore
             reader.IsDBNull(at + 10) ? null : DateTimeOffset.FromUnixTimeMilliseconds(reader.GetInt64(at + 10)), reader.GetString(at + 11) == PushKind,
             // as the Java library keeps it: the headers a tracer handed over, of which this one reads the two of W3C Trace Context
             (metadata.Member("trace") is { ValueKind: JsonValueKind.Object } trace && trace.StringMember("traceparent") is { Length: > 0 } traceParent)
-                ? new SsfTraceContext(traceParent, trace.StringMember("tracestate")) : null);
+                ? new SsfTraceContext(traceParent, trace.StringMember("tracestate")) : null)
+        {
+            DeadLetterCause = reader.IsDBNull(at + 12) ? null : SsfOutboxDeadLetterCauses.From(reader.GetString(at + 12)),
+        };
     }
 
     /// <summary>

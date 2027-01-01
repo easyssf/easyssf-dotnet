@@ -230,8 +230,10 @@ waits for an open transaction on which database.
   status you change is told with a stream updated event.
 - **Receivers that went quiet.** With an inactivity timeout the transmitter pauses, disables or
   deletes a stream whose receiver stayed away too long.
-- **The outbox.** Counts, the dead letters with their last error, retry and delete
-  (`transmitter.OutboxAdministration`). `MapSsfTransmitterOutbox()` maps endpoints for it.
+- **The outbox.** Counts, the dead letters with their last error and the cause they were given
+  up for, retry and delete (`transmitter.OutboxAdministration`). `MapSsfTransmitterOutbox()` maps
+  endpoints for it, and an `ISsfOutboxListener` of the application is told what becomes of the
+  SETs.
 - **Metrics** with `System.Diagnostics.Metrics`: SETs made per stream, events a stream did not get
   and why, pushes and their duration, polls, dead letters, and a gauge of the outbox. A rising
   number of pending entries or any dead letter is what to put an alarm on.

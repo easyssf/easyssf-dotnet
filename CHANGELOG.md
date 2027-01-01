@@ -117,6 +117,12 @@ prereleases follow the Java development line (`0.7.0-alpha.N` alongside `0.7.0-S
 
 ### Added
 
+- Experimental transmitter: a **listener of the outbox**, as in easyssf for Java. An
+  `ISsfOutboxListener` is told of a SET that was delivered, of one that is tried again and of one
+  that was given up, after the transition was stored, and of what a look through the outbox did
+  (`SsfOutboxTickSummary`); the hosting package hands the transmitter every listener that is
+  registered. Why an entry was given up is kept with it (`SsfOutboxEntry.DeadLetterCause`, the
+  column `DEAD_LETTER_CAUSE` the tables have had, under the names of the Java library).
 - Experimental transmitter: **several transmitters behind one set of endpoints**, one per tenant,
   as in easyssf for Java. `SsfTransmitterEndpoints` takes an `ISsfTransmitterResolver` and sends a
   request to the transmitter whose issuer its URL is below; `SsfTransmitters` finds and registers
@@ -449,6 +455,10 @@ prereleases follow the Java development line (`0.7.0-alpha.N` alongside `0.7.0-S
 
 ### Changed
 
+- Experimental transmitter: `ISsfOutboxStore.GiveUpWaitingAsync` returns the entries it gave up,
+  not their number, and `SsfTransmitterDbStatements.OutboxUpdate`, `OutboxGiveUpWaiting`,
+  `OutboxSelectWaitingTooLong` and the insert have one parameter or column more for the cause. An
+  installation that overrides one of them has to follow.
 - Experimental transmitter: `SsfTransmitterEndpoints.Handles` and `PermitsCrossOrigin` are
   `HandlesAsync` and `PermitsCrossOriginAsync`, as finding the transmitter of a URL may look into
   a database. A request to a path below the issuer that is no endpoint is answered with 404

@@ -95,6 +95,7 @@ public sealed class SsfOutboxAdministration
             NextAttemptAt = _timeProvider.GetUtcNow(),
             LastError = null,
             SettledAt = null,
+            DeadLetterCause = null,
         }, cancellationToken).ConfigureAwait(false);
         _requeued();
         return true;

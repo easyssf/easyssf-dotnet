@@ -134,6 +134,8 @@ public static class SsfTransmitterServiceCollectionExtensions
                 EventMapper = provider.GetService<ISsfEventMapper>() ?? SsfMappers.IdentityEvents,
                 Logger = provider.GetService<ILogger<SsfTransmitter>>(),
                 VerificationListener = provider.GetService<ISsfVerificationListener>(),
+                // every listener the application registered
+                OutboxListener = SsfOutboxListeners.Composite(null, [.. provider.GetServices<ISsfOutboxListener>()]),
             }));
         services.TryAddSingleton(provider =>
         {
