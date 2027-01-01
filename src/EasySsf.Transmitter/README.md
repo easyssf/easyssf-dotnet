@@ -476,6 +476,35 @@ A SET is signed when its event is published and goes into the outbox. From there
   its streams, and an event about a stream, a verification for instance, is a transaction of its
   own (SSF 1.0, section 4.1.9).
 
+### A poll service of the application
+
+What stands behind the poll endpoint is an `ISsfPollService`. The one of the transmitter
+(`transmitter.DefaultPollService`) asks whether the stream is the receiver's and polled, settles
+what is acknowledged and reported, and hands out what waits, at once: also a request with
+`returnImmediately: false`, as long polling is optional (RFC 8936, section 2.2). An application
+that wants more makes a service of its own from it, which `transmitter.PollAsync` and the
+endpoints call:
+
+```csharp
+public sealed class LongPolling(ISsfPollService ofTheTransmitter) : ISsfPollService
+{
+    public async Task<JsonObject> PollAsync(string receiver, string streamId, JsonElement request, CancellationToken cancellationToken = default)
+    {
+        JsonObject answer = await ofTheTransmitter.PollAsync(receiver, streamId, request, cancellationToken);
+        // hold the request while nothing waits, then ask again without what was acknowledged
+        return answer;
+    }
+}
+
+new SsfTransmitterParts { PollService = ofTheTransmitter => new LongPolling(ofTheTransmitter) };
+// with the hosting package:
+builder.Services.AddSingleton<Func<ISsfPollService, ISsfPollService>>(ofTheTransmitter => new LongPolling(ofTheTransmitter));
+```
+
+A service that answers through the one of the transmitter cannot hand out what that one would
+not: the stream of another receiver, or one that is pushed. One that holds requests holds a
+connection for each, and ends when the receiver goes away (the cancellation token).
+
 ### Stream status
 
 A paused stream holds its events until it is enabled again; a disabled stream gets none and keeps
@@ -1086,8 +1115,9 @@ Compared with the transmitter of easyssf for Java, this version leaves out:
   call, where this one is made for an issuer and knows an entry by its owner and its correlation
   identifier; and the counts and lists of the entries of the application for whoever operates
   the transmitter;
-- parts an application replaces there: the delivery of SETs as a whole, the poll service (long
-  polling), the threads;
+- parts an application replaces there: the delivery of SETs as a whole (`SsfSetDelivery` there,
+  for a log such as Kafka in place of the outbox), and the threads. The poll service can be
+  replaced here, and long polling is then the application's to write;
 - rotation of the signing key beyond `SsfSetSigner.Retiring`, and an interface for a tracer of
   its own (`SsfTransmitterObservations` there): the activities of .NET are what a tracer listens
   to here;

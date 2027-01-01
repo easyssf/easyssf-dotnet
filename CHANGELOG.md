@@ -117,6 +117,13 @@ prereleases follow the Java development line (`0.7.0-alpha.N` alongside `0.7.0-S
 
 ### Added
 
+- Experimental transmitter: **the poll service is a part an application replaces**, as in easyssf
+  for Java. An `ISsfPollService` answers the poll requests of receivers; one of the application is
+  made from the one of the transmitter (`SsfTransmitterParts.PollService`, or a
+  `Func<ISsfPollService, ISsfPollService>` service) and calls it for what it does not do itself,
+  to hold a request until there is something to fetch (long polling, RFC 8936, section 2.2) for
+  instance. `SsfTransmitter.DefaultPollService` is the one of the transmitter, which answers at
+  once.
 - Experimental transmitter: **where the endpoints are is a part an application replaces**, as in
   easyssf for Java. An `ISsfTransmitterMetadataProvider` (`SsfTransmitterParts.MetadataProvider`,
   or a service of that type) makes the metadata a transmitter publishes and names the poll

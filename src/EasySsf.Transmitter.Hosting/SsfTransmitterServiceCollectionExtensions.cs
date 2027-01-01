@@ -138,6 +138,8 @@ public static class SsfTransmitterServiceCollectionExtensions
                 Logger = provider.GetService<ILogger<SsfTransmitter>>(),
                 VerificationListener = provider.GetService<ISsfVerificationListener>(),
                 EventFilter = provider.GetService<ISsfStreamEventFilter>(),
+                // how a poll is answered, if the application says: made from the one of the transmitter
+                PollService = provider.GetService<Func<ISsfPollService, ISsfPollService>>(),
                 // where the endpoints are, if the application serves them itself
                 MetadataProvider = provider.GetService<ISsfTransmitterMetadataProvider>(),
                 // who may operate the transmitter, if the application says

@@ -88,6 +88,14 @@ public sealed class SsfTransmitterParts
     public ISsfSecretStore SecretStore { get; init; } = SsfSecretStores.Plain;
 
     /// <summary>
+    /// The poll service of the application, made from the one of the transmitter, which it calls
+    /// for what it does not do itself: to hold a request until there is something to deliver
+    /// (long polling, RFC 8936, section 2.2), or to count what receivers fetch. Nobody by
+    /// default, and the transmitter answers a poll at once.
+    /// </summary>
+    public Func<ISsfPollService, ISsfPollService>? PollService { get; init; }
+
+    /// <summary>
     /// Makes the metadata the transmitter publishes and says where a stream is polled: what
     /// serves the endpoints at paths of its own replaces it. By default the paths
     /// <see cref="SsfTransmitterEndpoints"/> serves
@@ -208,6 +216,8 @@ public sealed class SsfTransmitter : IAsyncDisposable
 
     private readonly ISsfTransmitterMetadataProvider _metadataProvider;
 
+    private readonly ISsfPollService _pollService;
+
     private readonly SsfOutboxDrainer _pushDrainer;
 
     private readonly SsfOutboxDrainer _pollDrainer;
@@ -260,6 +270,8 @@ public sealed class SsfTransmitter : IAsyncDisposable
         _outbox = parts.OutboxStore;
         _authorizer = parts.Authorizer ?? SsfTransmitterAuthorizers.AllowAll;
         _eventFilter = parts.EventFilter;
+        DefaultPollService = new OwnPollService(this);
+        _pollService = parts.PollService?.Invoke(DefaultPollService) ?? DefaultPollService;
         _pusher = parts.Pusher;
         _lock = parts.Lock;
         _secrets = parts.SecretStore;
@@ -1967,15 +1979,40 @@ public sealed class SsfTransmitter : IAsyncDisposable
     }
 
     /// <summary>
-    /// Answers a poll request of a receiver (RFC 8936, section 2): settles what it acknowledges
-    /// and reports, and hands out what waits for the stream, at once; a request is not held.
+    /// Answers a poll request of a receiver (RFC 8936, section 2) with the poll service of the
+    /// transmitter: the one of the application if it gave one
+    /// (<see cref="SsfTransmitterParts.PollService"/>), or <see cref="DefaultPollService"/>.
     /// </summary>
     /// <param name="receiver">the receiver that asks</param>
     /// <param name="streamId">the stream</param>
     /// <param name="body">the poll request</param>
     /// <param name="cancellationToken">cancels the call</param>
     /// <exception cref="SsfTransmitterException">400 for a request that cannot be read, of which nothing is acknowledged then; 404 if the receiver has no such stream</exception>
-    public async Task<JsonObject> PollAsync(string receiver, string streamId, JsonElement body, CancellationToken cancellationToken = default)
+    public Task<JsonObject> PollAsync(string receiver, string streamId, JsonElement body, CancellationToken cancellationToken = default)
+    {
+        ArgumentNullException.ThrowIfNull(receiver);
+        ArgumentNullException.ThrowIfNull(streamId);
+        return _pollService.PollAsync(receiver, streamId, body, cancellationToken);
+    }
+
+    /// <summary>
+    /// The poll service of the transmitter itself: it settles what a receiver acknowledges and
+    /// reports, and hands out what waits for the stream, at once; a request is not held. What a
+    /// poll service of the application calls for what it does not do itself.
+    /// </summary>
+    public ISsfPollService DefaultPollService { get; }
+
+    private sealed class OwnPollService(SsfTransmitter transmitter) : ISsfPollService
+    {
+        public Task<JsonObject> PollAsync(string receiver, string streamId, JsonElement request, CancellationToken cancellationToken = default)
+        {
+            ArgumentNullException.ThrowIfNull(receiver);
+            ArgumentNullException.ThrowIfNull(streamId);
+            return transmitter.PollNowAsync(receiver, streamId, request, cancellationToken);
+        }
+    }
+
+    private async Task<JsonObject> PollNowAsync(string receiver, string streamId, JsonElement body, CancellationToken cancellationToken)
     {
         if ((await StreamOfAsync(receiver, streamId, cancellationToken).ConfigureAwait(false)).Delivery.IsPush)
         {

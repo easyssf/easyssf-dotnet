@@ -260,9 +260,13 @@ See [Operating the streams](../src/EasySsf.Transmitter/README.md#operating-the-s
   [Several transmitters, one per tenant](../src/EasySsf.Transmitter/README.md#several-transmitters-one-per-tenant).
 - A receiver has one stream unless `MaxStreamsPerReceiver` says more.
 - Poll requests are answered at once. The transmitter does not hold a request until there is
-  something to fetch.
+  something to fetch; a
+  [poll service of your application](../src/EasySsf.Transmitter/README.md#a-poll-service-of-the-application)
+  can.
 - Whether a receiver may learn of a subject is not decided by the library. With `ALL` every
-  stream gets the events of every subject unless your subject mapper says otherwise.
+  stream gets the events of every subject unless a
+  [filter of your application](../src/EasySsf.Transmitter/README.md#a-filter-of-the-application)
+  or your subject mapper says otherwise.
 - The event is not checked against its subject. Your application has to publish a subject that
   fits the event type.
 
