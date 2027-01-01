@@ -279,7 +279,8 @@ public interface ISsfOutboxStore
     ValueTask<IReadOnlyList<SsfOutboxEntry>> WaitingAsync(string streamId, int limit, CancellationToken cancellationToken = default);
 
     /// <summary>
-    /// The pending SETs of a stream, oldest first, without those that are held: what a poll hands
+    /// The pending SETs of a stream, oldest first, without those that are held and without what
+    /// a node holds right now, for which a push is under way: what a poll hands
     /// out, which asks for as many as it answers with and one more. By default taken from
     /// <see cref="WaitingAsync"/>, which reads all that waits; a store reads no more than is asked for.
     /// </summary>

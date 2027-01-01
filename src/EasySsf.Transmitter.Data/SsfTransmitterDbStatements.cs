@@ -224,11 +224,14 @@ public class SsfTransmitterDbStatements
 
     /// <summary>
     /// The entries of a stream that are pending, the oldest first: <see cref="OutboxColumns"/>.
-    /// What a poll hands out, which reads as many rows as it answers with and one more.
-    /// <para>Parameters: ISSUER_KEY, OWNER_KEY, the status of an entry that is pending.</para>
+    /// What a poll hands out, which reads as many rows as it answers with and one more. Not what
+    /// a node holds right now: a push is under way for it, and if the receiver takes that, the SET
+    /// is not handed out as well.
+    /// <para>Parameters: ISSUER_KEY, OWNER_KEY, the status of an entry that is pending, now.</para>
     /// </summary>
     public virtual string OutboxSelectPending => "SELECT " + OutboxColumns + " FROM " + OutboxRead
-        + " WHERE KIND IN " + OutboxKinds + " AND ISSUER_KEY = " + Key + " AND OWNER_KEY = " + Key + " AND STATUS = ? ORDER BY CREATED_AT, ID";
+        + " WHERE KIND IN " + OutboxKinds + " AND ISSUER_KEY = " + Key + " AND OWNER_KEY = " + Key + " AND STATUS = ?"
+        + " AND (CLAIM_TOKEN IS NULL OR CLAIMED_UNTIL <= ?) ORDER BY CREATED_AT, ID";
 
     /// <summary>
     /// Records what became of an entry, which is nobody's any more.
@@ -264,11 +267,15 @@ public class SsfTransmitterDbStatements
     public virtual string OutboxDelete => "DELETE FROM " + OutboxTable + " WHERE DEDUP_KEY = " + Key;
 
     /// <summary>
-    /// Has what waits for a stream pushed or fetched, as the stream is delivered now.
-    /// <para>Parameters: KIND, ISSUER_KEY, OWNER_KEY, the two statuses of an entry that waits.</para>
+    /// Has what waits for a stream pushed or fetched, as the stream is delivered now, but for
+    /// what a node holds right now: a push that is under way is noted when it is over, and the SET
+    /// is not delivered a second time the other way. If that push fails, the look finds the SET
+    /// for a stream that is not pushed to any more, lets go of it and has it handed over.
+    /// <para>Parameters: KIND, ISSUER_KEY, OWNER_KEY, the two statuses of an entry that waits, now.</para>
     /// </summary>
     public virtual string OutboxRetarget => "UPDATE " + OutboxTable + " SET KIND = ? WHERE KIND IN " + OutboxKinds
-        + " AND ISSUER_KEY = " + Key + " AND OWNER_KEY = " + Key + " AND STATUS IN (?, ?)";
+        + " AND ISSUER_KEY = " + Key + " AND OWNER_KEY = " + Key + " AND STATUS IN (?, ?)"
+        + " AND (CLAIM_TOKEN IS NULL OR CLAIMED_UNTIL <= ?)";
 
     /// <summary>
     /// Holds what waits for a stream, or lets it go again, but for the events of one type.

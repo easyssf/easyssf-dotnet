@@ -514,6 +514,12 @@ prereleases follow the Java development line (`0.7.0-alpha.N` alongside `0.7.0-S
 
 ### Fixed
 
+- Experimental transmitter, on a database: a SET that a node was pushing when its stream became a
+  polled one went to the poll with what else waited, and a poll handed it out while the push was
+  under way, so a receiver that took the push could get the SET a second time.
+  `SsfTransmitterDbStatements.OutboxRetarget` leaves what a node holds, `OutboxSelectPending` does
+  not hand it out, and both have one parameter more, the time. A push that fails leaves the SET
+  to the next look, which hands it over.
 - Experimental transmitter: a verification event, and every other event about a stream, had no
   `txn`, which SSF 1.0, section 4.1.9 asks a transmitter to set; the conformance suite warns of
   it. Such an event is a transaction of its own now.

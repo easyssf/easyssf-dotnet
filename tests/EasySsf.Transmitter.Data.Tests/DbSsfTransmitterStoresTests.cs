@@ -458,6 +458,56 @@ public sealed class DbSsfTransmitterStoresTests
         Assert.False((await stored.FindAsync("stream-1", "without-state"))!.Trace!.TryParse(out _));
     }
 
+    /// <summary>
+    /// A SET that is being pushed when its stream becomes a polled one is left to the node that
+    /// pushes it: it does not go to the poll with what else waits, and a poll does not hand it
+    /// out, or a receiver that takes the push would get the SET a second time. What the node says
+    /// of it afterwards counts. One whose node is gone, its claim run out, goes with the others.
+    /// </summary>
+    [Theory]
+    [MemberData(nameof(Databases))]
+    public async Task SetThatIsBeingPushedIsLeftToItsNodeWhenItsStreamBecomesPolled(string kind)
+    {
+        await using TestDatabase database = await OpenAsync(kind);
+        Clock clock = new();
+        DbSsfOutboxStore outbox = new(database.Db, Issuer, timeProvider: clock) { ClaimLease = TimeSpan.FromMinutes(1) };
+        await outbox.AddAsync(Entry("stream-1", "pushing"));
+        SsfOutboxEntry held = Assert.Single(await outbox.DueAsync(T0, 10));
+        await outbox.AddAsync(Entry("stream-1", "waiting", at: T0.AddSeconds(1)));
+
+        // the stream is polled now
+        await outbox.RetargetAsync("stream-1", false);
+        Assert.True((await outbox.FindAsync("stream-1", "pushing"))!.Pushed);
+        Assert.False((await outbox.FindAsync("stream-1", "waiting"))!.Pushed);
+        Assert.Equal(["waiting"], (await outbox.PendingAsync("stream-1", 10)).Select(entry => entry.Jti));
+        // the push went well, and the node says so
+        Assert.True(await outbox.UpdateAsync(held with { Status = SsfOutboxStatus.Delivered, Attempts = 1, SettledAt = T0 }));
+        Assert.Equal(SsfOutboxStatus.Delivered, (await outbox.FindAsync("stream-1", "pushing"))!.Status);
+        Assert.Equal(["waiting"], (await outbox.PendingAsync("stream-1", 10)).Select(entry => entry.Jti));
+
+        // a push that fails leaves the SET to be pushed; the look that finds it lets go of it,
+        // and it goes to the poll then
+        await outbox.RetargetAsync("stream-1", true);
+        await outbox.AddAsync(Entry("stream-1", "failing", at: T0.AddSeconds(2)));
+        SsfOutboxEntry failing = (await outbox.DueAsync(T0.AddSeconds(3), 10)).Single();
+        Assert.Equal("waiting", failing.Jti);
+        await outbox.RetargetAsync("stream-1", false);
+        Assert.True(await outbox.UpdateAsync(failing with { Attempts = 1, LastError = "503" }));
+        Assert.True((await outbox.FindAsync("stream-1", "waiting"))!.Pushed);
+        await outbox.RetargetAsync("stream-1", false);
+        Assert.Equal(["waiting", "failing"], (await outbox.PendingAsync("stream-1", 10)).Select(entry => entry.Jti));
+
+        // a node that died: its claim runs out, and its SET goes with the others
+        await outbox.RetargetAsync("stream-1", true);
+        Assert.Single(await outbox.DueAsync(T0.AddSeconds(3), 10));
+        await outbox.RetargetAsync("stream-1", false);
+        Assert.Equal(["failing"], (await outbox.PendingAsync("stream-1", 10)).Select(entry => entry.Jti));
+        clock.Now = T0.AddSeconds(61);
+        Assert.Equal(["waiting", "failing"], (await outbox.PendingAsync("stream-1", 10)).Select(entry => entry.Jti));
+        await outbox.RetargetAsync("stream-1", false);
+        Assert.False((await outbox.FindAsync("stream-1", "waiting"))!.Pushed);
+    }
+
     [Theory]
     [MemberData(nameof(Databases))]
     public async Task SetThatIsDueIsHandedToOneNodeAtATime(string kind)

@@ -199,7 +199,8 @@ public sealed class DbSsfOutboxStore : ISsfOutboxStore
         }
         SsfTransmitterDbStatements statements = await StatementsAsync(cancellationToken).ConfigureAwait(false);
         return await _db.QueryAsync(statements.OutboxSelectPending, (limit == int.MaxValue) ? 0 : limit, reader => Read(reader, 0),
-            [_issuerKey, DbSsfKeys.OfText(streamId), Status(SsfOutboxStatus.Pending)], cancellationToken).ConfigureAwait(false);
+            [_issuerKey, DbSsfKeys.OfText(streamId), Status(SsfOutboxStatus.Pending), _timeProvider.GetUtcNow().ToUnixTimeMilliseconds()], cancellationToken)
+            .ConfigureAwait(false);
     }
 
     /// <inheritdoc/>
@@ -239,8 +240,11 @@ public sealed class DbSsfOutboxStore : ISsfOutboxStore
     {
         SsfTransmitterDbStatements statements = await StatementsAsync(cancellationToken).ConfigureAwait(false);
         await UpdateAsync(statements.OutboxRetarget,
-            [pushed ? PushKind : PollKind, _issuerKey, DbSsfKeys.OfText(streamId), Status(SsfOutboxStatus.Pending), Status(SsfOutboxStatus.Held)], cancellationToken)
-            .ConfigureAwait(false);
+            [
+                pushed ? PushKind : PollKind, _issuerKey, DbSsfKeys.OfText(streamId), Status(SsfOutboxStatus.Pending), Status(SsfOutboxStatus.Held),
+                // a claim is told by the clock of the store, as it was made
+                _timeProvider.GetUtcNow().ToUnixTimeMilliseconds(),
+            ], cancellationToken).ConfigureAwait(false);
     }
 
     /// <inheritdoc/>
