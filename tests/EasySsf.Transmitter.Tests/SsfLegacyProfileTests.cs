@@ -103,7 +103,7 @@ public sealed class SsfLegacyProfileTests : IAsyncLifetime
         SsfTransmitter current = Transmitter([SsfProfile.Ssf10]);
         SsfTransmitterEndpoints endpoints = Endpoints(current);
         Uri legacyMetadata = new("https://transmitter.example/.well-known/sse-configuration/tenants/one");
-        Assert.False(endpoints.Handles(legacyMetadata));
+        Assert.False(await endpoints.HandlesAsync(legacyMetadata));
         Assert.Equal(404, (await endpoints.HandleAsync(new SsfEndpointRequest("GET", legacyMetadata, null, null))).Status);
         Assert.Null(current.SseMetadata);
         // also not for a receiver that is registered with it
@@ -145,7 +145,7 @@ public sealed class SsfLegacyProfileTests : IAsyncLifetime
         SsfTransmitter transmitter = Transmitter([SsfProfile.Ssf10, SsfProfile.SseCaep]);
         SsfTransmitterEndpoints endpoints = Endpoints(transmitter);
         Uri location = new("https://transmitter.example/.well-known/sse-configuration/tenants/one");
-        Assert.True(endpoints.Handles(location));
+        Assert.True(await endpoints.HandlesAsync(location));
         SsfEndpointResponse response = await endpoints.HandleAsync(new SsfEndpointRequest("GET", location, null, null));
         Assert.Equal(200, response.Status);
         JsonElement legacy = SsfJson.Parse(response.Body!);
@@ -160,7 +160,7 @@ public sealed class SsfLegacyProfileTests : IAsyncLifetime
         Assert.Equal(["https://schemas.openid.net/secevent/risc/delivery-method/push", "https://schemas.openid.net/secevent/risc/delivery-method/poll"],
             legacy.GetProperty("delivery_methods_supported").EnumerateArray().Select(method => method.GetString()));
         // a public document like the other one: a page of another origin may read it
-        Assert.True(endpoints.PermitsCrossOrigin(location));
+        Assert.True(await endpoints.PermitsCrossOriginAsync(location));
         // and the metadata of SSF 1.0 is what it was
         JsonElement current = transmitter.Metadata.Claims;
         foreach (string ofSsf in new[] { "spec_version", "status_endpoint", "authorization_schemes", "default_subjects" })

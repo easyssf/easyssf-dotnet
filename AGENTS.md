@@ -227,6 +227,14 @@ dotnet format --verify-no-changes               # formatting per .editorconfig
 - **The transmitter is a proof of concept** (`src/EasySsf.Transmitter`, `IsPackable=false`).
   Nothing in `EasySsf.Core`, the receiver packages or `EasySsf.Testing` references it; its tests
   may reference the receiver. Keep its README's "Limits" true when it changes.
+- **A transmitter is one issuer, and so is each of its stores.** Several transmitters, one per
+  tenant, go into `SsfTransmitters` and behind one `SsfTransmitterEndpoints`, which reads the
+  issuer off the URL of a request and asks the `ISsfTransmitterResolver` for that one. Other than
+  in Java, a store does not take the issuer with every call: it is made for one
+  (`new DbSsfStreamStore(db, issuer)`), so nothing that serves several tenants hands two
+  transmitters the same store. Whoever calls an authenticator names the transmitter that is
+  called (`SsfAuthenticationRequest.Issuer`); the hosting and the ASP.NET Core package set up one
+  transmitter.
 - **A Java collection idiom is not its .NET look-alike.** `ConcurrentHashMap.values().removeIf`
   removes the entry it tested; finding keys in a `ConcurrentDictionary` and removing them by key
   removes whatever is there by then. Remove the entry that was seen

@@ -43,6 +43,13 @@ public sealed record SsfAuthenticationRequest(string Method, Uri Url, string? Au
         System.Security.Cryptography.X509Certificates.X509Certificate2? ClientCertificate = null)
 {
     /// <summary>
+    /// The issuer of the transmitter that is called, as its settings have it: credentials for
+    /// one transmitter are not credentials for another. The endpoints always say it;
+    /// <see langword="null"/> where a caller of an authenticator has one transmitter and does not.
+    /// </summary>
+    public string? Issuer { get; init; }
+
+    /// <summary>
     /// The method, the URL without its query, where a receiver may have put a token (RFC 6750,
     /// section 2.3), and which credentials there are: never the credentials.
     /// </summary>
@@ -98,6 +105,32 @@ public static class SsfReceiverAuthenticators
     {
         ArgumentNullException.ThrowIfNull(authenticators);
         return new Any([.. authenticators]);
+    }
+
+    /// <summary>
+    /// An authenticator for the receivers of one transmitter: the given one is asked when that
+    /// transmitter is called, and at every other transmitter its receivers are unknown. Without
+    /// it an authenticator that does not look at the issuer makes the credentials of one tenant
+    /// credentials for all.
+    /// </summary>
+    /// <param name="issuer">the issuer of the transmitter, as its settings have it</param>
+    /// <param name="authenticator">knows the receivers of that transmitter</param>
+    public static ISsfReceiverAuthenticator ForIssuer(string issuer, ISsfReceiverAuthenticator authenticator)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(issuer);
+        ArgumentNullException.ThrowIfNull(authenticator);
+        return new OfIssuer(issuer.TrimEnd('/'), authenticator);
+    }
+
+    private sealed class OfIssuer(string issuer, ISsfReceiverAuthenticator authenticator) : ISsfReceiverAuthenticator
+    {
+        public ValueTask<SsfReceiverIdentity?> AuthenticateAsync(SsfAuthenticationRequest request, CancellationToken cancellationToken = default)
+        {
+            ArgumentNullException.ThrowIfNull(request);
+            // a request that names no transmitter is one for none of them
+            return string.Equals(issuer, request.Issuer, StringComparison.Ordinal) ? authenticator.AuthenticateAsync(request, cancellationToken)
+                : ValueTask.FromResult<SsfReceiverIdentity?>(null);
+        }
     }
 
     /// <summary>

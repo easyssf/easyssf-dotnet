@@ -54,10 +54,60 @@ await transmitter.PublishAsync(
 
 `SsfTransmitterEndpoints.HandleAsync` takes a request (method, URL, `Authorization`, `DPoP`, client
 certificate, body) and returns status, headers and body; whatever serves HTTP hands it every
-request below the issuer and the one for `/.well-known/ssf-configuration`, or asks `Handles(url)`.
+request below the issuer and the one for `/.well-known/ssf-configuration`, or asks
+`HandlesAsync(url)`; `SsfTransmitterEndpoints.MayHandle(path)` says whether a path has the shape of
+an endpoint at all, without looking anything up.
 `SsfTransmitterHttpMessageHandler` serves a transmitter to an `HttpClient` in the same process,
 which is how the tests run the receiver of this repository against it
 (`SsfTransmitterReceiverTests`).
+
+### Several transmitters, one per tenant
+
+A transmitter is one issuer. An application with tenants has a transmitter for each, with its own
+metadata, signing key and supported events, reached under a host or a path of its own (SSF 1.0,
+section 7.2):
+
+```csharp
+SsfTransmitters transmitters = new();
+foreach (SsfTransmitterSettings tenant in settingsOfTheTenants)
+{
+    await transmitters.RegisterAsync(new SsfTransmitter(tenant, SignerOf(tenant), PartsOf(tenant)));
+}
+SsfTransmitterEndpoints endpoints = new(transmitters, authenticator);
+
+await (await transmitters.ResolveAsync(IssuerOf(tenant)))!.PublishAsync(sessionRevoked, subject);
+```
+
+- A request goes to the transmitter whose issuer its URL is below, so `SsfEndpointRequest` takes
+  the URL as the receiver called it, with scheme and host. The issuer is read off the URL, not
+  searched for: the host in lower case, the port only if it is not the one of the scheme, and the
+  path as it is in the URL. A request that is below no issuer, or to a path that is no endpoint,
+  is answered with 404 before anybody is asked who is calling.
+- `SsfTransmitters` is the one object to find and to register transmitters. It holds them in
+  memory, under the issuer as the settings have it, unless it is given the application's own
+  `ISsfTransmitterResolver` and `ISsfTransmitterRegistrar`. For many tenants, or tenants that come
+  and go, the application supplies a resolver that finds the transmitter with an issuer when it
+  is asked for, from a database for example. The endpoints ask once or twice for every request,
+  so a resolver that looks something up keeps what it found.
+- **Every transmitter has stores of its own.** A store of this library is made for one issuer:
+  the stores on a database share their tables, every row has its issuer
+  (`new DbSsfStreamStore(db, issuer)`), and a store in memory holds the streams of one
+  transmitter. Two transmitters that are given the same store object in memory see each other's
+  streams. With a store per transmitter an event published for one tenant does not reach the
+  streams of another, and a receiver of one tenant cannot read a stream of another by its
+  identifier.
+- `ISsfReceiverAuthenticator` is asked with the issuer that is called
+  (`SsfAuthenticationRequest.Issuer`): a token for one tenant is not a token for another, and a
+  receiver name is unique for one transmitter only. The authenticators of this library do not
+  look at the issuer, so each tenant gets its own, wrapped in
+  `SsfReceiverAuthenticators.ForIssuer(issuer, authenticator)`, and `AnyOf` puts them together.
+- Transmitters are registered and unregistered while the application runs. `UnregisterAsync`
+  hands the transmitter back to be disposed; its streams and what waits for them stay in the
+  stores until the application deletes them (`StreamAdministration.DeleteStreamAsync`).
+
+`AddSsfTransmitter()` and `MapSsfTransmitter()` are for one transmitter, the one of the
+configuration. An ASP.NET Core application with tenants maps a route of its own onto the
+endpoints above.
 
 ### In a host
 
@@ -143,7 +193,7 @@ answered (CORS). OpenID Connect Discovery recommends that, and so does the draft
 other endpoints need a token and never permit a request of another origin. Whatever serves HTTP
 passes the headers `Origin`, `Access-Control-Request-Method` and `Access-Control-Request-Headers`
 on with the request (`SsfEndpointRequest.Headers`), as `MapSsfTransmitter()` does, and a framework
-that answers preflight requests itself can ask `PermitsCrossOrigin(url)`.
+that answers preflight requests itself can ask `PermitsCrossOriginAsync(url)`.
 
 **An application with a CORS policy for all its endpoints** (`app.UseCors("policy")`, or a default
 policy) has that policy for the endpoints of the transmitter too, as for every endpoint: an origin
@@ -759,8 +809,10 @@ are compared exactly under every collation. Tested on SQLite, PostgreSQL, MySQL 
 
 Compared with the transmitter of easyssf for Java, this version leaves out:
 
-- several transmitters behind one set of endpoints, added and removed while the application runs
-  (`SsfTransmitters` there): an application has one transmitter;
+- several transmitters in the hosting and the ASP.NET Core package: `SsfTransmitters` and
+  `SsfTransmitterEndpoints` take one per tenant, `AddSsfTransmitter()` and `MapSsfTransmitter()`
+  are for the one of the configuration;
+- stores that several transmitters share as one object: a store is made for one issuer here;
 - an authorizer of its own for what whoever operates a transmitter does: who may operate the
   outbox is the authorization of ASP.NET Core here, and who may operate the streams is for what
   calls `StreamAdministration` to decide;

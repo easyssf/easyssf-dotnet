@@ -71,15 +71,15 @@ public sealed class SsfTransmitterEndpointsTests : IAsyncLifetime
             SsfEndpointResponse preflight = await PreflightAsync(TransmitterFixture.Issuer + path);
             Assert.Contains(preflight.Status, new[] { 401, 405 });
             Assert.DoesNotContain(preflight.Headers.Keys, name => name.StartsWith("Access-Control-", StringComparison.OrdinalIgnoreCase));
-            Assert.False(_fixture.Endpoints.PermitsCrossOrigin(new Uri(TransmitterFixture.Issuer + path)));
+            Assert.False(await _fixture.Endpoints.PermitsCrossOriginAsync(new Uri(TransmitterFixture.Issuer + path)));
         }
         SsfEndpointResponse read = await _fixture.Endpoints.HandleAsync(new SsfEndpointRequest("GET", new Uri(TransmitterFixture.Issuer + "/streams"),
             "Bearer " + TransmitterFixture.ManageToken, null, Headers: new Dictionary<string, string> { ["Origin"] = "https://console.example" }));
         Assert.Equal(200, read.Status);
         Assert.DoesNotContain("Access-Control-Allow-Origin", read.Headers.Keys);
         // and not the documents of another place
-        Assert.False(_fixture.Endpoints.PermitsCrossOrigin(new Uri("https://other.example/jwks")));
-        Assert.False(_fixture.Endpoints.PermitsCrossOrigin(new Uri("https://tx.example/tenants/other/jwks")));
+        Assert.False(await _fixture.Endpoints.PermitsCrossOriginAsync(new Uri("https://other.example/jwks")));
+        Assert.False(await _fixture.Endpoints.PermitsCrossOriginAsync(new Uri("https://tx.example/tenants/other/jwks")));
     }
 
     [Fact]
@@ -88,7 +88,7 @@ public sealed class SsfTransmitterEndpointsTests : IAsyncLifetime
         SsfTransmitterEndpoints endpoints = new(_fixture.Transmitter, SsfReceiverAuthenticators.AnyOf()) { CorsEnabled = false };
         foreach (string url in new[] { Metadata, TransmitterFixture.Issuer + "/jwks" })
         {
-            Assert.False(endpoints.PermitsCrossOrigin(new Uri(url)));
+            Assert.False(await endpoints.PermitsCrossOriginAsync(new Uri(url)));
             SsfEndpointResponse preflight = await endpoints.HandleAsync(new SsfEndpointRequest("OPTIONS", new Uri(url), null, null,
                 Headers: new Dictionary<string, string> { ["Origin"] = "https://console.example", ["Access-Control-Request-Method"] = "GET" }));
             Assert.Equal(405, preflight.Status);
@@ -104,7 +104,7 @@ public sealed class SsfTransmitterEndpointsTests : IAsyncLifetime
     {
         foreach (string url in new[] { Metadata, TransmitterFixture.Issuer + "/jwks" })
         {
-            Assert.True(_fixture.Endpoints.PermitsCrossOrigin(new Uri(url)));
+            Assert.True(await _fixture.Endpoints.PermitsCrossOriginAsync(new Uri(url)));
             SsfEndpointResponse read = await _fixture.Endpoints.HandleAsync(new SsfEndpointRequest("GET", new Uri(url), null, null));
             Assert.Equal(200, read.Status);
             Assert.Equal("*", read.Headers["Access-Control-Allow-Origin"]);

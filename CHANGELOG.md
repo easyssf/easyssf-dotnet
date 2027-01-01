@@ -117,6 +117,15 @@ prereleases follow the Java development line (`0.7.0-alpha.N` alongside `0.7.0-S
 
 ### Added
 
+- Experimental transmitter: **several transmitters behind one set of endpoints**, one per tenant,
+  as in easyssf for Java. `SsfTransmitterEndpoints` takes an `ISsfTransmitterResolver` and sends a
+  request to the transmitter whose issuer its URL is below; `SsfTransmitters` finds and registers
+  transmitters while the application runs, in memory (`InMemorySsfTransmitterRegistry`) or with
+  the application's own resolver and `ISsfTransmitterRegistrar`. An authenticator is told which
+  transmitter is called (`SsfAuthenticationRequest.Issuer`), and
+  `SsfReceiverAuthenticators.ForIssuer` makes one the authenticator of one tenant.
+  `SsfTransmitterEndpoints.MayHandle` and `MetadataPath` tell the paths of the endpoints. The
+  hosting and the ASP.NET Core package still set up one transmitter.
 - The conformance harness runs the **transmitter plans** of the OpenID conformance suite, in which
   the suite plays the receiver: `openid-ssf-transmitter-test-plan` and
   `openid-ssf-transmitter-caep-test-plan`, each polled and pushed (`TransmitterConformancePlan`,
@@ -440,6 +449,10 @@ prereleases follow the Java development line (`0.7.0-alpha.N` alongside `0.7.0-S
 
 ### Changed
 
+- Experimental transmitter: `SsfTransmitterEndpoints.Handles` and `PermitsCrossOrigin` are
+  `HandlesAsync` and `PermitsCrossOriginAsync`, as finding the transmitter of a URL may look into
+  a database. A request to a path below the issuer that is no endpoint is answered with 404
+  before the receiver is authenticated; it was 401 without credentials.
 - Documentation: [`doc/`](doc) has what a reader who is new needs first, as the Java library has
   it: the concepts of SSF with three figures (`overview.md`), a tour of the receiver and of the
   transmitter (`receiver.md`, `transmitter.md`), and every setting of the two hosting packages with

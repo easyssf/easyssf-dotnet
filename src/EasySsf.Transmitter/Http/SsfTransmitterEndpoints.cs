@@ -7,6 +7,7 @@ using EasySsf.Core;
 using EasySsf.Core.Stream;
 using EasySsf.Core.Support;
 using EasySsf.Transmitter.Auth;
+using EasySsf.Transmitter.Registry;
 
 namespace EasySsf.Transmitter.Http;
 
@@ -24,7 +25,7 @@ namespace EasySsf.Transmitter.Http;
 /// <c>Access-Control-Request-Method</c> and <c>Access-Control-Request-Headers</c> (Fetch Standard,
 /// "CORS protocol"), by their names in any case; may be <see langword="null"/>. Whatever serves
 /// HTTP passes them on, or answers preflight requests itself with
-/// <see cref="SsfTransmitterEndpoints.PermitsCrossOrigin"/>
+/// <see cref="SsfTransmitterEndpoints.PermitsCrossOriginAsync"/>
 /// </param>
 public sealed record SsfEndpointRequest(string Method, Uri Url, string? AuthorizationHeader, ReadOnlyMemory<byte>? Body, string? DpopProof = null,
         System.Security.Cryptography.X509Certificates.X509Certificate2? ClientCertificate = null, IReadOnlyDictionary<string, string>? Headers = null)
@@ -79,8 +80,9 @@ public sealed record SsfEndpointResponse(int Status, IReadOnlyDictionary<string,
 }
 
 /// <summary>
-/// Maps HTTP requests onto a transmitter, without a web framework: whatever serves HTTP hands
-/// <see cref="HandleAsync"/> every request below the issuer and the one for the metadata.
+/// Maps HTTP requests onto a transmitter, or onto several, one per tenant, without a web
+/// framework: whatever serves HTTP hands <see cref="HandleAsync"/> every request below an issuer
+/// and the one for its metadata. A request goes to the transmitter whose issuer its URL is below.
 /// <para>
 /// Below the issuer: <c>/jwks</c>, <c>/streams</c> (POST, GET, PATCH, PUT, DELETE),
 /// <c>/status</c> (GET, POST), <c>/subjects/add</c>, <c>/subjects/remove</c>, <c>/verify</c> and
@@ -104,26 +106,188 @@ public sealed class SsfTransmitterEndpoints
     /// </summary>
     public const string SseWellKnownPath = "/.well-known/sse-configuration";
 
-    private bool IsSseMetadata(Uri url)
-    {
-        return url.AbsolutePath == SseWellKnownPath + _path && _transmitter.Settings.Profiles.Contains(SsfProfile.SseCaep);
-    }
+    /// <summary>
+    /// The endpoints below an issuer, but for the poll endpoint, which ends with the identifier
+    /// of a stream.
+    /// </summary>
+    private static readonly string[] Endpoints = ["/jwks", "/streams", "/status", SsfTransmitter.AddSubjectPath, SsfTransmitter.RemoveSubjectPath, "/verify"];
 
-    private readonly SsfTransmitter _transmitter;
+    private const string PollPath = "/poll";
+
+    private readonly ISsfTransmitterResolver _transmitters;
 
     private readonly ISsfReceiverAuthenticator _authenticator;
 
-    private readonly string _path;
-
+    /// <summary>
+    /// The endpoints of one transmitter.
+    /// </summary>
     /// <param name="transmitter">the transmitter</param>
     /// <param name="authenticator">tells which receiver is calling</param>
     public SsfTransmitterEndpoints(SsfTransmitter transmitter, ISsfReceiverAuthenticator authenticator)
+        : this(new Single(transmitter ?? throw new ArgumentNullException(nameof(transmitter))), authenticator)
     {
-        ArgumentNullException.ThrowIfNull(transmitter);
+    }
+
+    /// <summary>
+    /// The endpoints of several transmitters, one per tenant: a request goes to the transmitter
+    /// whose issuer its URL is below.
+    /// </summary>
+    /// <param name="transmitters">
+    /// finds the transmitter with an issuer: <see cref="SsfTransmitters"/> for transmitters that
+    /// are known, or the application's own for tenants it looks up
+    /// </param>
+    /// <param name="authenticator">
+    /// tells which receiver is calling which transmitter, see
+    /// <see cref="SsfAuthenticationRequest.Issuer"/>: one that does not look at the issuer makes
+    /// the credentials of one tenant credentials for all
+    /// </param>
+    public SsfTransmitterEndpoints(ISsfTransmitterResolver transmitters, ISsfReceiverAuthenticator authenticator)
+    {
+        ArgumentNullException.ThrowIfNull(transmitters);
         ArgumentNullException.ThrowIfNull(authenticator);
-        _transmitter = transmitter;
+        _transmitters = transmitters;
         _authenticator = authenticator;
-        _path = transmitter.Settings.IssuerUri.AbsolutePath.TrimEnd('/');
+    }
+
+    /// <summary>
+    /// One transmitter, found by its issuer as a URL: the host in any case, and the port of its
+    /// scheme named or not, whichever way the settings have it.
+    /// </summary>
+    private sealed class Single(SsfTransmitter transmitter) : ISsfTransmitterResolver
+    {
+        public ValueTask<SsfTransmitter?> ResolveAsync(string issuer, CancellationToken cancellationToken = default)
+        {
+            Uri own = transmitter.Settings.IssuerUri;
+            bool same = Uri.TryCreate(issuer, UriKind.Absolute, out Uri? asked) && asked.Scheme == own.Scheme
+                && asked.Host.Equals(own.Host, StringComparison.OrdinalIgnoreCase) && asked.Port == own.Port
+                && string.Equals(asked.AbsolutePath.TrimEnd('/'), own.AbsolutePath.TrimEnd('/'), StringComparison.Ordinal);
+            return ValueTask.FromResult(same ? transmitter : null);
+        }
+    }
+
+    /// <summary>
+    /// The path of the metadata document of an issuer: the well-known path, followed by the path
+    /// of the issuer (SSF 1.0, section 7.2).
+    /// </summary>
+    /// <param name="issuer">the issuer of a transmitter</param>
+    public static string MetadataPath(string issuer)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(issuer);
+        return WellKnown + new Uri(issuer).AbsolutePath.TrimEnd('/');
+    }
+
+    /// <summary>
+    /// Whether a path has the shape of one of these endpoints, whatever the transmitters are: the
+    /// well-known path of the metadata (SSF 1.0, section 7.2), a path that ends with one of the
+    /// endpoints, or a poll endpoint with the identifier of a stream. Nothing is looked up; a path
+    /// this accepts is one of an endpoint only if <see cref="HandlesAsync"/> says so too.
+    /// </summary>
+    /// <param name="path">the path of the request as it was sent, not decoded; may be <see langword="null"/></param>
+    public static bool MayHandle(string? path)
+    {
+        if (path is null)
+        {
+            return false;
+        }
+        foreach (string wellKnown in new[] { WellKnown, SseWellKnownPath })
+        {
+            if (path.StartsWith(wellKnown, StringComparison.Ordinal))
+            {
+                return path.Length == wellKnown.Length || path[wellKnown.Length] == '/';
+            }
+        }
+        foreach (string endpoint in Endpoints)
+        {
+            if (path.EndsWith(endpoint, StringComparison.Ordinal))
+            {
+                return true;
+            }
+        }
+        int stream = path.LastIndexOf('/');
+        return stream > 0 && stream < path.Length - 1 && path[..stream].EndsWith(PollPath, StringComparison.Ordinal);
+    }
+
+    /// <summary>
+    /// The transmitter a request is for and the endpoint below its issuer, or which metadata.
+    /// </summary>
+    /// <param name="Transmitter">the transmitter</param>
+    /// <param name="Endpoint">the path below the issuer, <see langword="null"/> for the metadata</param>
+    /// <param name="Legacy">whether it is the metadata of the legacy profile</param>
+    private sealed record Target(SsfTransmitter Transmitter, string? Endpoint, bool Legacy)
+    {
+        internal bool IsPublic => Endpoint is null or "/jwks";
+    }
+
+    /// <summary>
+    /// Finds the transmitter a request is for. The URL of an endpoint is the issuer followed by
+    /// the path of the endpoint, and that of the metadata has the well-known path before the path
+    /// of the issuer (SSF 1.0, section 7.2), so the issuer can be read off the URL and need not
+    /// be searched for: one transmitter is asked for, however many there are.
+    /// </summary>
+    private async ValueTask<Target?> ResolveAsync(Uri url, CancellationToken cancellationToken)
+    {
+        if (!url.IsAbsoluteUri || url.Host.Length == 0)
+        {
+            return null;
+        }
+        // the path of an issuer is compared with what is in front of the endpoint as it is in
+        // the URL, so that two issuers that differ in how a character is written stay two
+        string path = url.AbsolutePath;
+        foreach (string wellKnown in new[] { WellKnown, SseWellKnownPath })
+        {
+            if (!path.StartsWith(wellKnown, StringComparison.Ordinal))
+            {
+                continue;
+            }
+            string below = path[wellKnown.Length..];
+            if (below.Length > 0 && below[0] != '/')
+            {
+                return null;
+            }
+            bool legacy = wellKnown != WellKnown;
+            SsfTransmitter? transmitter = await TransmitterAsync(url, below, cancellationToken).ConfigureAwait(false);
+            // the legacy metadata of a transmitter that speaks the legacy profile only
+            return (transmitter is null || (legacy && !transmitter.Settings.Profiles.Contains(SsfProfile.SseCaep))) ? null
+                : new Target(transmitter, null, legacy);
+        }
+        foreach (string endpoint in Endpoints)
+        {
+            if (path.EndsWith(endpoint, StringComparison.Ordinal))
+            {
+                return await TransmitterAsync(url, path[..^endpoint.Length], cancellationToken).ConfigureAwait(false) is { } transmitter
+                    ? new Target(transmitter, endpoint, false) : null;
+            }
+        }
+        // a poll endpoint: the identifier of the stream is the last segment
+        int stream = path.LastIndexOf('/');
+        if (stream > 0 && stream < path.Length - 1 && path[..stream].EndsWith(PollPath, StringComparison.Ordinal))
+        {
+            string issuerPath = path[..(stream - PollPath.Length)];
+            return await TransmitterAsync(url, issuerPath, cancellationToken).ConfigureAwait(false) is { } transmitter
+                ? new Target(transmitter, path[issuerPath.Length..], false) : null;
+        }
+        return null;
+    }
+
+    /// <summary>
+    /// The transmitter whose issuer has the scheme and the host of the request and the given
+    /// path. A host is not case-sensitive and is tried in lower case; the port of the scheme may
+    /// be named in an issuer or left out, and the issuer is tried without it first. An issuer
+    /// without TLS is one on a loopback address only, the machine of a developer.
+    /// </summary>
+    private async ValueTask<SsfTransmitter?> TransmitterAsync(Uri url, string issuerPath, CancellationToken cancellationToken)
+    {
+        if (url.Scheme != Uri.UriSchemeHttps && !(url.Scheme == Uri.UriSchemeHttp && SsfUris.IsLoopback(url)))
+        {
+            return null;
+        }
+        string origin = url.Scheme + "://" + url.IdnHost.ToLowerInvariant();
+        if (!url.IsDefaultPort)
+        {
+            return await _transmitters.ResolveAsync(origin + ":" + url.Port + issuerPath, cancellationToken).ConfigureAwait(false);
+        }
+        return await _transmitters.ResolveAsync(origin + issuerPath, cancellationToken).ConfigureAwait(false)
+            ?? await _transmitters.ResolveAsync(origin + ":" + url.Port + issuerPath, cancellationToken).ConfigureAwait(false);
     }
 
     /// <summary>
@@ -139,14 +303,16 @@ public sealed class SsfTransmitterEndpoints
 
     /// <summary>
     /// Whether a request from a page of another origin to the URL is permitted
-    /// (<see cref="CorsEnabled"/>): it is the metadata or the JWK Set of this transmitter. For
-    /// whatever serves HTTP and answers preflight requests itself.
+    /// (<see cref="CorsEnabled"/>): it is the metadata or the JWK Set of a transmitter that is
+    /// known. For whatever serves HTTP and answers preflight requests itself.
     /// </summary>
     /// <param name="url">the URL as it was called, with its host</param>
-    public bool PermitsCrossOrigin(Uri url)
+    /// <param name="cancellationToken">cancels the call</param>
+    public async ValueTask<bool> PermitsCrossOriginAsync(Uri url, CancellationToken cancellationToken = default)
     {
         ArgumentNullException.ThrowIfNull(url);
-        return CorsEnabled && Handles(url) && (url.AbsolutePath == WellKnown + _path || url.AbsolutePath == _path + "/jwks" || IsSseMetadata(url));
+        return CorsEnabled && url.IsAbsoluteUri && MayHandle(url.AbsolutePath)
+            && await ResolveAsync(url, cancellationToken).ConfigureAwait(false) is { IsPublic: true };
     }
 
     /// <summary>
@@ -186,17 +352,18 @@ public sealed class SsfTransmitterEndpoints
     }
 
     /// <summary>
-    /// Whether a request is one for this transmitter: for its metadata, or below its issuer.
+    /// Whether a request to the URL is one for these endpoints: it names an endpoint of a
+    /// transmitter that is known. For whatever serves HTTP to tell the requests of the
+    /// transmitters from the ones of the application without knowing the issuers, which may come
+    /// and go. This asks the <see cref="ISsfTransmitterResolver"/>, which may look into a
+    /// database; <see cref="MayHandle"/> looks nothing up.
     /// </summary>
-    public bool Handles(Uri url)
+    /// <param name="url">the URL as the receiver called it, with its host</param>
+    /// <param name="cancellationToken">cancels the call</param>
+    public async ValueTask<bool> HandlesAsync(Uri url, CancellationToken cancellationToken = default)
     {
         ArgumentNullException.ThrowIfNull(url);
-        Uri issuer = _transmitter.Settings.IssuerUri;
-        if (!url.IsAbsoluteUri || url.Scheme != issuer.Scheme || !url.Host.Equals(issuer.Host, StringComparison.OrdinalIgnoreCase) || url.Port != issuer.Port)
-        {
-            return false;
-        }
-        return url.AbsolutePath == WellKnown + _path || IsSseMetadata(url) || url.AbsolutePath.StartsWith(_path + "/", StringComparison.Ordinal);
+        return url.IsAbsoluteUri && MayHandle(url.AbsolutePath) && await ResolveAsync(url, cancellationToken).ConfigureAwait(false) is not null;
     }
 
     /// <summary>
@@ -205,19 +372,18 @@ public sealed class SsfTransmitterEndpoints
     public async Task<SsfEndpointResponse> HandleAsync(SsfEndpointRequest request, CancellationToken cancellationToken = default)
     {
         ArgumentNullException.ThrowIfNull(request);
-        if (!Handles(request.Url))
+        if (await ResolveAsync(request.Url, cancellationToken).ConfigureAwait(false) is not { } target)
         {
             return SsfEndpointResponse.Empty(404);
         }
+        SsfTransmitter transmitter = target.Transmitter;
         string method = request.Method.ToUpperInvariant();
-        string path = request.Url.AbsolutePath;
-        if (IsSseMetadata(request.Url))
+        if (target.Legacy)
         {
             // the metadata of the legacy profile, public like the one of SSF 1.0
-            return PublicDocument(request, method, () => _transmitter.SseMetadata!);
+            return PublicDocument(request, method, () => transmitter.SseMetadata!);
         }
-        if (!_transmitter.Settings.SubjectManagementEnabled && path != WellKnown + _path
-                && path[_path.Length..] is SsfTransmitter.AddSubjectPath or SsfTransmitter.RemoveSubjectPath)
+        if (!transmitter.Settings.SubjectManagementEnabled && target.Endpoint is SsfTransmitter.AddSubjectPath or SsfTransmitter.RemoveSubjectPath)
         {
             // not there, as the metadata says, whoever asks and whatever is sent: before the
             // request is looked at, as for any other path that is no endpoint
@@ -228,20 +394,20 @@ public sealed class SsfTransmitterEndpoints
         {
             return SsfEndpointResponse.Empty(413);
         }
-        if (path == WellKnown + _path)
+        if (target.Endpoint is not { } endpoint)
         {
-            return PublicDocument(request, method, () => JsonObject.Create(_transmitter.Metadata.Claims)!);
+            return PublicDocument(request, method, () => JsonObject.Create(transmitter.Metadata.Claims)!);
         }
-        string endpoint = path[_path.Length..];
         if (endpoint == "/jwks")
         {
-            return PublicDocument(request, method, () => _transmitter.JwkSet);
+            return PublicDocument(request, method, () => transmitter.JwkSet);
         }
         SsfReceiverIdentity? receiver;
         try
         {
             receiver = await _authenticator.AuthenticateAsync(new SsfAuthenticationRequest(method, request.Url, request.AuthorizationHeader,
-                request.DpopProof, request.ClientCertificate), cancellationToken).ConfigureAwait(false);
+                request.DpopProof, request.ClientCertificate)
+            { Issuer = transmitter.Settings.Issuer }, cancellationToken).ConfigureAwait(false);
         }
         catch (SsfAccessDeniedException)
         {
@@ -257,7 +423,7 @@ public sealed class SsfTransmitterEndpoints
         }
         try
         {
-            return await RouteAsync(receiver, method, endpoint, request, cancellationToken).ConfigureAwait(false);
+            return await RouteAsync(transmitter, receiver, method, endpoint, request, cancellationToken).ConfigureAwait(false);
         }
         catch (SsfTransmitterException ex)
         {
@@ -270,13 +436,13 @@ public sealed class SsfTransmitterEndpoints
         }
     }
 
-    private async Task<SsfEndpointResponse> RouteAsync(SsfReceiverIdentity receiver, string method, string endpoint, SsfEndpointRequest request,
+    private static async Task<SsfEndpointResponse> RouteAsync(SsfTransmitter transmitter, SsfReceiverIdentity receiver, string method, string endpoint, SsfEndpointRequest request,
             CancellationToken cancellationToken)
     {
         string name = receiver.Name;
         // the most the receiver may do, whatever its credentials allow
         bool manage = receiver.Access == SsfReceiverAccess.Manage
-            && (await _transmitter.Registrations.FindByNameAsync(name, cancellationToken).ConfigureAwait(false))?.Access != SsfReceiverAccess.Read;
+            && (await transmitter.Registrations.FindByNameAsync(name, cancellationToken).ConfigureAwait(false))?.Access != SsfReceiverAccess.Read;
         string? streamId = Query(request.Url, "stream_id");
         switch (endpoint)
         {
@@ -286,27 +452,27 @@ public sealed class SsfTransmitterEndpoints
                     case "GET":
                         if (streamId is not null)
                         {
-                            return Json(200, (await _transmitter.GetStreamAsync(name, streamId, cancellationToken).ConfigureAwait(false)).ToJsonObject());
+                            return Json(200, (await transmitter.GetStreamAsync(name, streamId, cancellationToken).ConfigureAwait(false)).ToJsonObject());
                         }
                         JsonArray streams = [];
-                        foreach (SsfStreamConfiguration stream in await _transmitter.GetStreamsAsync(name, cancellationToken).ConfigureAwait(false))
+                        foreach (SsfStreamConfiguration stream in await transmitter.GetStreamsAsync(name, cancellationToken).ConfigureAwait(false))
                         {
                             streams.Add((JsonNode)stream.ToJsonObject());
                         }
                         return Json(200, streams);
                     case "POST":
                         return !manage ? Forbidden()
-                            : Json(201, (await _transmitter.CreateStreamAsync(name, receiver.ClientId, Body(request), cancellationToken).ConfigureAwait(false)).ToJsonObject());
+                            : Json(201, (await transmitter.CreateStreamAsync(name, receiver.ClientId, Body(request), cancellationToken).ConfigureAwait(false)).ToJsonObject());
                     case "PATCH":
                     case "PUT":
                         return !manage ? Forbidden()
-                            : Json(200, (await _transmitter.UpdateStreamAsync(name, Body(request), method == "PUT", cancellationToken).ConfigureAwait(false)).ToJsonObject());
+                            : Json(200, (await transmitter.UpdateStreamAsync(name, Body(request), method == "PUT", cancellationToken).ConfigureAwait(false)).ToJsonObject());
                     case "DELETE":
                         if (!manage)
                         {
                             return Forbidden();
                         }
-                        await _transmitter.DeleteStreamAsync(name, streamId ?? throw new SsfTransmitterException(400, "stream_id is required"), cancellationToken)
+                        await transmitter.DeleteStreamAsync(name, streamId ?? throw new SsfTransmitterException(400, "stream_id is required"), cancellationToken)
                             .ConfigureAwait(false);
                         return SsfEndpointResponse.Empty(204);
                     default:
@@ -315,14 +481,14 @@ public sealed class SsfTransmitterEndpoints
             case "/status":
                 if (method == "GET")
                 {
-                    return Json(200, (await _transmitter.GetStatusAsync(name, streamId ?? throw new SsfTransmitterException(400, "stream_id is required"),
+                    return Json(200, (await transmitter.GetStatusAsync(name, streamId ?? throw new SsfTransmitterException(400, "stream_id is required"),
                         cancellationToken).ConfigureAwait(false)).ToJsonObject());
                 }
                 if (method != "POST")
                 {
                     return NotAllowed("GET, POST");
                 }
-                return !manage ? Forbidden() : Json(200, (await _transmitter.UpdateStatusAsync(name, Body(request), cancellationToken).ConfigureAwait(false)).ToJsonObject());
+                return !manage ? Forbidden() : Json(200, (await transmitter.UpdateStatusAsync(name, Body(request), cancellationToken).ConfigureAwait(false)).ToJsonObject());
             case SsfTransmitter.AddSubjectPath:
             case SsfTransmitter.RemoveSubjectPath:
             case "/verify":
@@ -336,21 +502,21 @@ public sealed class SsfTransmitterEndpoints
                 }
                 if (endpoint == "/verify")
                 {
-                    await _transmitter.VerifyAsync(name, Body(request), cancellationToken).ConfigureAwait(false);
+                    await transmitter.VerifyAsync(name, Body(request), cancellationToken).ConfigureAwait(false);
                     return SsfEndpointResponse.Empty(204);
                 }
                 if (endpoint == SsfTransmitter.AddSubjectPath)
                 {
-                    await _transmitter.AddSubjectAsync(name, Body(request), cancellationToken).ConfigureAwait(false);
+                    await transmitter.AddSubjectAsync(name, Body(request), cancellationToken).ConfigureAwait(false);
                     return SsfEndpointResponse.Empty(200);
                 }
-                await _transmitter.RemoveSubjectAsync(name, Body(request), cancellationToken).ConfigureAwait(false);
+                await transmitter.RemoveSubjectAsync(name, Body(request), cancellationToken).ConfigureAwait(false);
                 return SsfEndpointResponse.Empty(204);
             default:
                 if (endpoint.StartsWith("/poll/", StringComparison.Ordinal) && endpoint.Length > "/poll/".Length)
                 {
                     return (method != "POST") ? NotAllowed("POST")
-                        : Json(200, await _transmitter.PollAsync(name, Uri.UnescapeDataString(endpoint["/poll/".Length..]), Body(request), cancellationToken)
+                        : Json(200, await transmitter.PollAsync(name, Uri.UnescapeDataString(endpoint["/poll/".Length..]), Body(request), cancellationToken)
                             .ConfigureAwait(false));
                 }
                 return SsfEndpointResponse.Empty(404);

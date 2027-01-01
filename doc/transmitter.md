@@ -249,8 +249,9 @@ See [Operating the streams](../src/EasySsf.Transmitter/README.md#operating-the-s
 
 ## What it does not do
 
-- An application has one transmitter. Several transmitters behind one set of endpoints, one per
-  tenant, are in easyssf for Java and not here.
+- `AddSsfTransmitter()` and `MapSsfTransmitter()` are for one transmitter. Several behind one set
+  of endpoints, one per tenant, are there without the hosting package, see
+  [Several transmitters, one per tenant](../src/EasySsf.Transmitter/README.md#several-transmitters-one-per-tenant).
 - A receiver has one stream unless `MaxStreamsPerReceiver` says more.
 - Poll requests are answered at once. The transmitter does not hold a request until there is
   something to fetch.
