@@ -51,9 +51,14 @@ public sealed class SsfOutboxAdministration
     /// is next looked through; nothing if <see langword="null"/>
     /// </param>
     /// <param name="timeProvider">the clock, the one of the system by default</param>
+    /// <param name="receiverOf">
+    /// the name of the receiver of a stream, which the authorizer is told for an operation on an
+    /// entry; <see langword="null"/> if it is told the stream only
+    /// </param>
     public SsfOutboxAdministration(ISsfOutboxStore outbox, ISsfTransmitterAuthorizer authorizer, string issuer, Action? requeued = null,
-            TimeProvider? timeProvider = null)
+            TimeProvider? timeProvider = null, Func<string, CancellationToken, ValueTask<string?>>? receiverOf = null)
     {
+        _receiverOf = receiverOf;
         ArgumentNullException.ThrowIfNull(outbox);
         ArgumentNullException.ThrowIfNull(authorizer);
         ArgumentNullException.ThrowIfNull(issuer);
@@ -64,9 +69,13 @@ public sealed class SsfOutboxAdministration
         _timeProvider = timeProvider ?? TimeProvider.System;
     }
 
-    private ValueTask CheckAsync(SsfTransmitterOperation operation, string? streamId, CancellationToken cancellationToken)
+    private readonly Func<string, CancellationToken, ValueTask<string?>>? _receiverOf;
+
+    private async ValueTask CheckAsync(SsfTransmitterOperation operation, string? streamId, CancellationToken cancellationToken)
     {
-        return _authorizer.CheckAsync(operation, new SsfAuthorizationContext(_issuer, null, streamId), cancellationToken);
+        // the receiver of the stream an entry is of, where the stream is there still
+        string? receiver = (streamId is not null && _receiverOf is not null) ? await _receiverOf(streamId, cancellationToken).ConfigureAwait(false) : null;
+        await _authorizer.CheckAsync(operation, new SsfAuthorizationContext(_issuer, receiver, streamId), cancellationToken).ConfigureAwait(false);
     }
 
     /// <summary>

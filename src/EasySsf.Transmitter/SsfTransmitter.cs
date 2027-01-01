@@ -541,7 +541,8 @@ public sealed class SsfTransmitter : IAsyncDisposable
     /// The outbox as whoever operates the transmitter sees it: what waits, what was given up, and
     /// what to do about it. An entry that is queued anew is delivered at once.
     /// </summary>
-    public SsfOutboxAdministration OutboxAdministration => new(_outbox, _authorizer, Settings.Issuer, WakeUp, Settings.TimeProvider);
+    public SsfOutboxAdministration OutboxAdministration => new(_outbox, _authorizer, Settings.Issuer, WakeUp, Settings.TimeProvider,
+        async (streamId, cancellationToken) => (await _streams.FindAsync(streamId, cancellationToken).ConfigureAwait(false))?.Receiver);
 
     private DateTimeOffset Now => Settings.TimeProvider.GetUtcNow();
 

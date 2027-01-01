@@ -665,7 +665,8 @@ public sealed class OperatorPolicies(IHttpContextAccessor http, IAuthorizationSe
 {
     public async ValueTask AuthorizeAsync(SsfTransmitterOperation operation, SsfAuthorizationContext context, CancellationToken cancellationToken = default)
     {
-        // context: the issuer, and the receiver and the stream where the operation is about one
+        // context: the issuer, and the receiver and the stream where the operation is about one,
+        // also for an entry of the outbox, by the stream it is of
         ClaimsPrincipal user = http.HttpContext?.User ?? throw new SsfAccessDeniedException("Nobody is calling");
         if (!(await authorization.AuthorizeAsync(user, context, operation.Value())).Succeeded)   // a policy named stream:delete
         {

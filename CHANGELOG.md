@@ -503,6 +503,9 @@ prereleases follow the Java development line (`0.7.0-alpha.N` alongside `0.7.0-S
 
 ### Changed
 
+- Experimental transmitter: the `ISsfTransmitterAuthorizer` is told the receiver of an entry of
+  the outbox as well as its stream, where the stream is there still
+  (`SsfAuthorizationContext.Receiver`).
 - Experimental transmitter: the delivery of the SETs runs on the drainer. An
   `ISsfOutboxListener` is told the kind of a look (`OnTickStart(kind)`, `SsfOutboxTickSummary.Kind`
   and `Deferred`) and of an entry that was put off (`OnDeferred`); one look of the transmitter is

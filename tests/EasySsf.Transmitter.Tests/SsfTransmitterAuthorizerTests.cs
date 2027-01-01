@@ -143,9 +143,10 @@ public sealed class SsfTransmitterAuthorizerTests : IAsyncLifetime
         Assert.Equal(new SsfAuthorizationContext(Issuer), _authorizer.Contexts[0]);
         Assert.Equal(new SsfAuthorizationContext(Issuer, "receiver", _streamId), _authorizer.Contexts[1]);
         Assert.Equal(new SsfAuthorizationContext(Issuer, "receiver", _streamId), _authorizer.Contexts[^1]);
-        // the outbox as a whole, and an entry by the stream it is of
+        // the outbox as a whole, and an entry by the stream it is of and the receiver of that
         Assert.Equal(new SsfAuthorizationContext(Issuer), _authorizer.Contexts[5]);
-        Assert.Equal(new SsfAuthorizationContext(Issuer, null, _streamId), _authorizer.Contexts[7]);
+        Assert.Equal(new SsfAuthorizationContext(Issuer, "receiver", _streamId), _authorizer.Contexts[7]);
+        Assert.Equal(new SsfAuthorizationContext(Issuer, "receiver", _streamId), _authorizer.Contexts[9]);
     }
 
     /// <summary>
