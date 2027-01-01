@@ -235,6 +235,15 @@ dotnet format --verify-no-changes               # formatting per .editorconfig
   transmitters the same store. Whoever calls an authenticator names the transmitter that is
   called (`SsfAuthenticationRequest.Issuer`); the hosting and the ASP.NET Core package set up one
   transmitter.
+- **The outbox is one for entries of any kind, and the SETs are two of them.** An
+  `SsfOutboxDrainer` delivers the entries of one kind with its `ISsfOutboxDeliveryHandler` and
+  records what the `SsfOutboxResult` says; the push of the transmitter is the handler of
+  `SsfOutboxKinds.Push`, and nothing of the delivery loop is in `SsfTransmitter`. What is about
+  the SETs of a stream in `ISsfOutboxStore` (waiting, pending, hold, release, retarget, discard,
+  the counts) passes over an entry of another kind, in every store, and a path a receiver reaches
+  asks for `IsSet`: a receiver is never handed or lets go of an entry of the application.
+  `EntryOfTheApplicationIsNoneOfTheSetsOfAStream` holds the stores to that. A handler that throws
+  is an attempt that failed, quoted by its type only.
 - **A Java collection idiom is not its .NET look-alike.** `ConcurrentHashMap.values().removeIf`
   removes the entry it tested; finding keys in a `ConcurrentDictionary` and removing them by key
   removes whatever is there by then. Remove the entry that was seen

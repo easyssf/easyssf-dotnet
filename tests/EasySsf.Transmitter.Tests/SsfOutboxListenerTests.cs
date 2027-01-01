@@ -63,13 +63,31 @@ public sealed class SsfOutboxListenerTests : IAsyncLifetime
 
         public List<SsfOutboxEntry> Entries { get; } = [];
 
-        public void OnTickStart() => Told.Add("start");
+        // the look for the SETs that are pushed, unless a test listens to another kind
+        public string Kind { get; init; } = SsfOutboxKinds.Push;
+
+        public List<SsfOutboxTickSummary> OtherTicks { get; } = [];
+
+        public void OnTickStart(string kind)
+        {
+            if (kind == Kind)
+            {
+                Told.Add("start");
+            }
+        }
 
         public void OnTickEnd(SsfOutboxTickSummary summary)
         {
+            if (summary.Kind != Kind)
+            {
+                OtherTicks.Add(summary);
+                return;
+            }
             Told.Add("end");
             Ticks.Add(summary);
         }
+
+        public void OnDeferred(SsfOutboxEntry entry, DateTimeOffset notBefore, string? reason) => Note("deferred: " + reason, entry);
 
         public void OnDelivered(SsfOutboxEntry entry) => Note("delivered", entry);
 
@@ -95,7 +113,9 @@ public sealed class SsfOutboxListenerTests : IAsyncLifetime
             return new InvalidOperationException("Host=db.internal;Password=s3cr3t is away");
         }
 
-        public void OnTickStart() => throw Fail();
+        public void OnTickStart(string kind) => throw Fail();
+
+        public void OnDeferred(SsfOutboxEntry entry, DateTimeOffset notBefore, string? reason) => throw Fail();
 
         public void OnTickEnd(SsfOutboxTickSummary summary) => throw Fail();
 
@@ -275,7 +295,8 @@ public sealed class SsfOutboxListenerTests : IAsyncLifetime
         Assert.Equal(1, await transmitter.DeliverDueAsync());
         Assert.Equal(["start", "delivered", "dead Handler: 400 invalid_key", "end"], _listener.Told);
         SsfOutboxTickSummary summary = Assert.Single(_listener.Ticks);
-        Assert.Equal((2, 1, 0, 1, 0, 0), (summary.Claimed, summary.Delivered, summary.Retried, summary.DeadLettered, summary.Released, summary.Expired));
+        Assert.Equal((SsfOutboxKinds.Push, 2, 1, 0, 0, 1, 0, 0),
+            (summary.Kind, summary.Claimed, summary.Delivered, summary.Retried, summary.Deferred, summary.DeadLettered, summary.Released, summary.Expired));
     }
 
     [Fact]
@@ -288,9 +309,11 @@ public sealed class SsfOutboxListenerTests : IAsyncLifetime
         _listener.Told.Clear();
 
         await transmitter.DeliverDueAsync();
-        Assert.Equal(["start", "dead PendingMaxAge: Waited longer than 01:00:00 for its receiver", "end"], _listener.Told);
+        // by the look for the SETs that wait for a poll, which delivers nothing
+        Assert.Equal(["start", "end", "dead PendingMaxAge: Waited longer than 01:00:00 for its receiver"], _listener.Told);
         Assert.Equal(polled, _listener.Entries[^1].StreamId);
-        Assert.Equal(1, _listener.Ticks[^1].Expired);
+        SsfOutboxTickSummary ofThePoll = Assert.Single(_listener.OtherTicks);
+        Assert.Equal((SsfOutboxKinds.Poll, 0, 1), (ofThePoll.Kind, ofThePoll.Claimed, ofThePoll.Expired));
     }
 
     [Fact]
@@ -322,13 +345,14 @@ public sealed class SsfOutboxListenerTests : IAsyncLifetime
         Noting first = new();
         Noting second = new();
         ISsfOutboxListener both = SsfOutboxListeners.Composite(null, first, SsfOutboxListeners.None, second);
-        both.OnTickStart();
-        both.OnTickEnd(new SsfOutboxTickSummary(0, 0, 0, 0, 0, 0, TimeSpan.Zero));
+        both.OnTickStart(SsfOutboxKinds.Push);
+        both.OnTickEnd(new SsfOutboxTickSummary(SsfOutboxKinds.Push, 0, 0, 0, 0, 0, 0, 0, TimeSpan.Zero));
         Assert.Equal(["start", "end"], first.Told);
         Assert.Equal(first.Told, second.Told);
         // every method does nothing by default
         ISsfOutboxListener nobody = SsfOutboxListeners.None;
-        nobody.OnTickStart();
+        nobody.OnTickStart(SsfOutboxKinds.Poll);
+        nobody.OnDeferred(null!, default, null);
         nobody.OnRetryScheduled(null!, default, null);
         SsfOutboxListeners.Composite(null).OnDelivered(null!);
     }

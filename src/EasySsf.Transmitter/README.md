@@ -611,8 +611,9 @@ queued anew.
 
 ### A listener
 
-An `ISsfOutboxListener` is told what becomes of the SETs, for metrics of the application or an
-alarm about what was given up:
+An `ISsfOutboxListener` is told what becomes of the entries of the outbox, the SETs and the
+entries of the application, each with its `Kind`, for metrics of the application or an alarm about
+what was given up:
 
 ```csharp
 public sealed class DeadLetterAlarm(IAlerts alerts) : ISsfOutboxListener
@@ -626,10 +627,15 @@ builder.Services.AddSingleton<ISsfOutboxListener, DeadLetterAlarm>();   // befor
 
 | | is called when |
 |---|---|
-| `OnTickStart`, `OnTickEnd(summary)` | a look through the outbox begins and ends; the `SsfOutboxTickSummary` has how many SETs it was handed, delivered, will try again, gave up, let go of and gave up for their age, how long it took and whether it ended with an error |
-| `OnDelivered` | a push was taken, or the receiver acknowledged the SET with a poll |
-| `OnRetryScheduled` | a push failed and the SET is tried again, with when |
-| `OnDeadLetter` | a SET was given up, with the cause |
+| `OnTickStart(kind)`, `OnTickEnd(summary)` | a look through the outbox for the entries of a kind begins and ends; the `SsfOutboxTickSummary` has the kind, how many entries the look was handed, delivered, will try again, put off, gave up, let go of and gave up for their age, how long it took and whether it ended with an error |
+| `OnDelivered` | a push was taken, the receiver acknowledged the SET with a poll, or a handler of the application delivered its entry |
+| `OnRetryScheduled` | a delivery failed and the entry is tried again, with when |
+| `OnDeferred` | an entry was put off without an attempt being counted |
+| `OnDeadLetter` | an entry was given up, with the cause |
+
+One look of the transmitter is a look for each kind: the SETs that are pushed
+(`SsfOutboxKinds.Push`), those that wait for a poll (`Poll`), of which the look delivers none and
+gives up what waited too long, and each kind of the application.
 
 Every method does nothing by default. A method about an entry is called after the transition was
 stored, with the entry as it is then, and by the node that stored it: a node whose claim ended
@@ -638,6 +644,68 @@ changes nothing. A listener is called on the path of a delivery or of a poll and
 The hosting package hands the transmitter every `ISsfOutboxListener` that is registered; without
 it, `SsfTransmitterParts.OutboxListener` takes one, and `SsfOutboxListeners.Composite` makes one
 of several.
+
+### Entries of the application
+
+The outbox is one for entries of any kind. A kind names who delivers an entry: the transmitter has
+two for its SETs, and an application that has something else to get to a destination reliably, a
+webhook of its own for instance, keeps it in the same outbox under a kind of its own and delivers
+it with a handler:
+
+```csharp
+public sealed class OrderWebhooks(HttpClient http) : ISsfOutboxDeliveryHandler
+{
+    public string Kind => "orders-webhook";
+
+    public async ValueTask<SsfOutboxResult> DeliverAsync(SsfOutboxEntry entry, CancellationToken cancellationToken = default)
+    {
+        using HttpResponseMessage response = await http.PostAsync(EndpointOf(entry.Owner), new StringContent(entry.Payload), cancellationToken);
+        return response.IsSuccessStatusCode ? SsfOutboxResult.Delivered
+            : (int)response.StatusCode == 410 ? SsfOutboxResult.DeadLetter("410")
+            : SsfOutboxResult.Retry(((int)response.StatusCode).ToString(), response.Headers.RetryAfter?.Delta);
+    }
+}
+
+builder.Services.AddSingleton<ISsfOutboxDeliveryHandler, OrderWebhooks>();
+
+// where the order is stored, in the same transaction if there is one
+await transmitter.Outbox.AddAsync(SsfOutboxEntry.Of("orders-webhook", owner: shopId, correlationId: orderId,
+    type: "order.created", payload: json, now: DateTimeOffset.UtcNow));
+transmitter.WakeUp();
+```
+
+- **An entry** has an owner, the destination, whose entries are delivered in the order they were
+  queued and by one node at a time; a correlation identifier, under which its owner has one entry,
+  whatever the kind; a type, a payload and, if the application wants, metadata. Delivery is at
+  least once, so a destination knows an entry it got before by that identifier.
+- **The result** of a handler says what becomes of the entry:
+
+  | `SsfOutboxResult` | the entry |
+  |---|---|
+  | `Delivered` | is delivered |
+  | `Retry(message, retryAfter)` | is tried again after the next step of the backoff, or when the destination said to come back if that is later, and given up after the last attempt; what a handler throws counts as this, with the type of what was thrown as the message |
+  | `Defer(delay, reason)` | is looked at again later, and no attempt is counted |
+  | `DeadLetter(message)` | is given up at once: the destination will not take it |
+  | `Orphaned(message)` | is given up without an attempt: the destination is gone |
+  | `Released` | is left as the handler left it, which removed it or changed it itself |
+
+  After a `Retry` or a `Defer` nothing more of that owner goes out in the look. The message is
+  kept with the entry and shown to whoever operates the transmitter: no secrets in it, and nothing
+  a destination answered as it is.
+- **A drainer** delivers the entries of one kind (`SsfOutboxDrainer`). The transmitter has one for
+  every handler and runs it with every look of its own (`transmitter.OutboxDrainers`); a handler
+  registered as an `SsfOutboxHandlerRegistration` has settings of its own, the batch, the backoff,
+  how long an entry may wait and how long a settled one is kept, and one registered as it is has
+  those of the transmitter. Without the hosting package the handlers go into
+  `SsfTransmitterParts.OutboxHandlers`. An application can also make a drainer itself, for an
+  outbox and a kind, and call `TickAsync` when it wants.
+- **The SETs and the entries of the application are each their own.** A kind of the application
+  is none of `SsfOutboxKinds`, and a handler for one of those is refused. What is asked about the
+  SETs of a stream, a poll, a stream that is paused, disabled or deleted, passes over the entries
+  of the application, also where an owner has the name of a stream: a receiver is never handed
+  the payload of an application and cannot acknowledge it. `OutboxAdministration` and the
+  endpoints for operators count and list SETs; one entry of the application is found by its owner
+  and its correlation identifier (`EntryAsync`, `RetryAsync`, `DeleteAsync`).
 
 In an ASP.NET Core application the same is there over HTTP, where the application maps it:
 
@@ -852,11 +920,14 @@ Compared with the transmitter of easyssf for Java, this version leaves out:
 - an authorizer of its own for what whoever operates a transmitter does: who may operate the
   outbox is the authorization of ASP.NET Core here, and who may operate the streams is for what
   calls `StreamAdministration` to decide;
-- of the machinery of the outbox: a drainer for each kind of entry with settings of its own, the
-  claim of a batch under a lock, by which the nodes take turns (here every claim is one of the
-  oldest SET of each stream, which is what `outbox.parallel` is there), and handlers for entries
-  of the application: the outbox of this version holds SETs only. A listener is there, and is told
-  nothing of a SET that is put off without an attempt, as none is here;
+- of the machinery of the outbox: the claim of a batch under a lock, by which the nodes take turns
+  (here every claim is one of the oldest entry of each owner, which is what `outbox.parallel` is
+  there); settings of their own for the SETs that are pushed and those that wait for a poll, which
+  share `Outbox` here; the two halves of a delivery (`prepare` and `execute`), which are one call
+  of a handler here; a store that takes the issuer and an identifier of the entry with every
+  call, where this one is made for an issuer and knows an entry by its owner and its correlation
+  identifier; and the counts and lists of the entries of the application for whoever operates
+  the transmitter;
 - parts an application replaces there: the delivery of SETs as a whole, the poll service (long
   polling), how a push is authorized beyond the header the receiver names, a filter for the events
   of a stream, the paths of the endpoints, the threads;

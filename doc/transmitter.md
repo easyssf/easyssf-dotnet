@@ -233,7 +233,9 @@ waits for an open transaction on which database.
 - **The outbox.** Counts, the dead letters with their last error and the cause they were given
   up for, retry and delete (`transmitter.OutboxAdministration`). `MapSsfTransmitterOutbox()` maps
   endpoints for it, and an `ISsfOutboxListener` of the application is told what becomes of the
-  SETs.
+  entries. An application can keep entries of a kind of its own in the same outbox and deliver
+  them with an `ISsfOutboxDeliveryHandler`, see
+  [Entries of the application](../src/EasySsf.Transmitter/README.md#entries-of-the-application).
 - **Metrics** with `System.Diagnostics.Metrics`: SETs made per stream, events a stream did not get
   and why, pushes and their duration, polls, dead letters, and a gauge of the outbox. A rising
   number of pending entries or any dead letter is what to put an alarm on.

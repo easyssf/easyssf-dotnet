@@ -117,6 +117,14 @@ prereleases follow the Java development line (`0.7.0-alpha.N` alongside `0.7.0-S
 
 ### Added
 
+- Experimental transmitter: **handlers for entries of the application in the outbox**, and a
+  drainer for each kind, as in easyssf for Java. An `ISsfOutboxDeliveryHandler` delivers the
+  entries of a kind of the application (`SsfOutboxEntry.Of`) and says with an `SsfOutboxResult`
+  what becomes of each: delivered, tried again, put off, given up, orphaned, or released. An
+  `SsfOutboxDrainer` looks through the outbox for one kind; the transmitter has one for the SETs
+  it pushes, one for those that wait for a poll, and one for every handler
+  (`SsfTransmitterParts.OutboxHandlers`, or services of the hosting package, with settings of
+  their own as an `SsfOutboxHandlerRegistration`).
 - Experimental transmitter: a **listener of the outbox**, as in easyssf for Java. An
   `ISsfOutboxListener` is told of a SET that was delivered, of one that is tried again and of one
   that was given up, after the transition was stored, and of what a look through the outbox did
@@ -455,6 +463,11 @@ prereleases follow the Java development line (`0.7.0-alpha.N` alongside `0.7.0-S
 
 ### Changed
 
+- Experimental transmitter: the delivery of the SETs runs on the drainer. An
+  `ISsfOutboxListener` is told the kind of a look (`OnTickStart(kind)`, `SsfOutboxTickSummary.Kind`
+  and `Deferred`) and of an entry that was put off (`OnDeferred`); one look of the transmitter is
+  a look for the SETs that are pushed and one for those that wait for a poll, each with a summary.
+  `SsfTransmitter.DeliverDueAsync` returns the pushes whose delivery was recorded.
 - Experimental transmitter: **an entry of the outbox has a kind** (`SsfOutboxEntry.Kind`,
   `SsfOutboxKinds.Push` and `Poll` for the SETs), and an application can keep entries of a kind of
   its own in the same outbox (`SsfOutboxEntry.Of`). `ISsfOutboxStore.DueAsync` became

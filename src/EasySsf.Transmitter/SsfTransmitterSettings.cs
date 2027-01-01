@@ -332,6 +332,16 @@ public sealed class SsfOutboxSettings
     }
 
     /// <summary>
+    /// Whether a failed attempt is the last one: one attempt more than there are delays, so that
+    /// the last delay is waited as well.
+    /// </summary>
+    /// <param name="attempts">how often a delivery was tried, the failed one included</param>
+    public bool IsLastAttempt(int attempts)
+    {
+        return attempts > Backoff.Count;
+    }
+
+    /// <summary>
     /// How long one look through the outbox may push before it hands back what it did not get
     /// to, for the next look; no limit by default. The first SET is pushed whatever the budget.
     /// </summary>

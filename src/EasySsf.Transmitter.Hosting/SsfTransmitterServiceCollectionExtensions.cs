@@ -136,6 +136,12 @@ public static class SsfTransmitterServiceCollectionExtensions
                 VerificationListener = provider.GetService<ISsfVerificationListener>(),
                 // every listener the application registered
                 OutboxListener = SsfOutboxListeners.Composite(null, [.. provider.GetServices<ISsfOutboxListener>()]),
+                // and every handler for entries of a kind of its own, with or without settings
+                OutboxHandlers =
+                [
+                    .. provider.GetServices<SsfOutboxHandlerRegistration>(),
+                    .. provider.GetServices<ISsfOutboxDeliveryHandler>().Select(handler => new SsfOutboxHandlerRegistration(handler)),
+                ],
             }));
         services.TryAddSingleton(provider =>
         {

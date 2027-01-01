@@ -78,22 +78,28 @@ public static class SsfOutboxDeadLetterCauses
 }
 
 /// <summary>
-/// What one look through the outbox did (<see cref="SsfTransmitter.DeliverDueAsync(CancellationToken)"/>).
+/// What one look of a <see cref="SsfOutboxDrainer"/> through the outbox did.
 /// </summary>
-/// <param name="Claimed">how many SETs it was handed to push</param>
-/// <param name="Delivered">how many of them were pushed and taken</param>
+/// <param name="Kind">the kind of the entries</param>
+/// <param name="Claimed">how many entries it was handed to deliver</param>
+/// <param name="Delivered">how many of them were delivered</param>
 /// <param name="Retried">how many failed and are tried again</param>
-/// <param name="DeadLettered">how many were given up: refused by their receiver, or after the last attempt</param>
-/// <param name="Released">how many it let go of without an attempt to push: handed back, held, handed over to the poll or dropped</param>
-/// <param name="Expired">how many SETs were given up for their age, pushed or polled</param>
+/// <param name="Deferred">how many were put off without an attempt</param>
+/// <param name="DeadLettered">how many were given up: refused by their destination, orphaned, or after the last attempt</param>
+/// <param name="Released">
+/// how many it let go of without recording anything: handed back when its time was up, dealt with
+/// by the handler itself, or another node's by the time it was done
+/// </param>
+/// <param name="Expired">how many entries were given up for their age</param>
 /// <param name="Duration">how long the look took</param>
 /// <param name="Failed">whether the look ended with an error; what it counted until then is in the other members</param>
-public sealed record SsfOutboxTickSummary(int Claimed, int Delivered, int Retried, int DeadLettered, int Released, int Expired, TimeSpan Duration,
-        bool Failed = false);
+public sealed record SsfOutboxTickSummary(string Kind, int Claimed, int Delivered, int Retried, int Deferred, int DeadLettered, int Released, int Expired,
+        TimeSpan Duration, bool Failed = false);
 
 /// <summary>
-/// Is told what becomes of the entries of the outbox: for metrics of an application, and to raise
-/// an alarm about SETs that were given up. Every method does nothing by default.
+/// Is told what becomes of the entries of the outbox, the SETs and the entries of an application,
+/// each with its <see cref="SsfOutboxEntry.Kind"/>: for metrics of an application, and to raise
+/// an alarm about what was given up. Every method does nothing by default.
 /// <para>
 /// A method about an entry is called after the transition was stored, with the entry as it is
 /// then, and only by the node that stored it. What a listener throws is logged by its type and
@@ -104,9 +110,10 @@ public sealed record SsfOutboxTickSummary(int Claimed, int Delivered, int Retrie
 public interface ISsfOutboxListener
 {
     /// <summary>
-    /// A look through the outbox begins.
+    /// A look through the outbox for the entries of a kind begins.
     /// </summary>
-    void OnTickStart()
+    /// <param name="kind">the kind, see <see cref="SsfOutboxKinds"/></param>
+    void OnTickStart(string kind)
     {
     }
 
@@ -136,7 +143,17 @@ public interface ISsfOutboxListener
     }
 
     /// <summary>
-    /// A SET was given up.
+    /// An entry was put off without an attempt being counted.
+    /// </summary>
+    /// <param name="entry">the entry</param>
+    /// <param name="notBefore">when it is due again</param>
+    /// <param name="reason">why, if whoever delivers said</param>
+    void OnDeferred(SsfOutboxEntry entry, DateTimeOffset notBefore, string? reason)
+    {
+    }
+
+    /// <summary>
+    /// An entry was given up.
     /// </summary>
     /// <param name="entry">the entry</param>
     /// <param name="cause">why</param>
@@ -191,7 +208,7 @@ public static class SsfOutboxListeners
             }
         }
 
-        public void OnTickStart() => Each(listener => listener.OnTickStart());
+        public void OnTickStart(string kind) => Each(listener => listener.OnTickStart(kind));
 
         public void OnTickEnd(SsfOutboxTickSummary summary) => Each(listener => listener.OnTickEnd(summary));
 
@@ -199,6 +216,9 @@ public static class SsfOutboxListeners
 
         public void OnRetryScheduled(SsfOutboxEntry entry, DateTimeOffset nextAttemptAt, string? reason) =>
             Each(listener => listener.OnRetryScheduled(entry, nextAttemptAt, reason));
+
+        public void OnDeferred(SsfOutboxEntry entry, DateTimeOffset notBefore, string? reason) =>
+            Each(listener => listener.OnDeferred(entry, notBefore, reason));
 
         public void OnDeadLetter(SsfOutboxEntry entry, SsfOutboxDeadLetterCause cause, string? reason) =>
             Each(listener => listener.OnDeadLetter(entry, cause, reason));

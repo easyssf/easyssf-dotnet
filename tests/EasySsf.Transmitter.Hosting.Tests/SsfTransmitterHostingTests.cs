@@ -303,7 +303,47 @@ public sealed class SsfTransmitterHostingTests
         Looks second = new();
         using IHost host = Host(services => services.AddSingleton<ISsfOutboxListener>(first).AddSingleton<ISsfOutboxListener>(second));
         await host.Services.GetRequiredService<SsfTransmitter>().DeliverDueAsync();
-        Assert.Equal((1, 1), (first.Ended, second.Ended));
+        // of the look for the SETs that are pushed, and of the one for those that wait for a poll
+        Assert.Equal((2, 2), (first.Ended, second.Ended));
+    }
+
+    /// <summary>
+    /// A handler the application registered delivers the entries of its kind from the outbox of
+    /// the transmitter, with the settings it was registered with or those of the transmitter.
+    /// </summary>
+    [Fact]
+    public async Task HandlersOfTheApplicationDeliverTheEntriesOfTheirKinds()
+    {
+        Taking webhooks = new("orders-webhook");
+        Taking mail = new("mail");
+        using IHost host = Host(services => services.AddSingleton<ISsfOutboxDeliveryHandler>(webhooks)
+            .AddSingleton(new SsfOutboxHandlerRegistration(mail, new SsfOutboxSettings { BatchSize = 1 })));
+        SsfTransmitter transmitter = host.Services.GetRequiredService<SsfTransmitter>();
+        Assert.Equal(["mail", "orders-webhook"], transmitter.OutboxDrainers.Select(drainer => drainer.Kind).Order());
+        DateTimeOffset now = DateTimeOffset.UtcNow;
+        await transmitter.Outbox.AddAsync(SsfOutboxEntry.Of("orders-webhook", "shop-a", "order-1", "order.created", "1", now));
+        await transmitter.Outbox.AddAsync(SsfOutboxEntry.Of("mail", "alice", "mail-1", "welcome", "2", now));
+        await transmitter.Outbox.AddAsync(SsfOutboxEntry.Of("mail", "bob", "mail-2", "welcome", "3", now));
+
+        await transmitter.DeliverDueAsync();
+        Assert.Equal(["order-1"], webhooks.Taken);
+        // one entry in a look, as its settings say
+        Assert.Equal(["mail-1"], mail.Taken);
+        await transmitter.DeliverDueAsync();
+        Assert.Equal(["mail-1", "mail-2"], mail.Taken);
+    }
+
+    private sealed class Taking(string kind) : ISsfOutboxDeliveryHandler
+    {
+        public string Kind => kind;
+
+        public List<string> Taken { get; } = [];
+
+        public ValueTask<SsfOutboxResult> DeliverAsync(SsfOutboxEntry entry, CancellationToken cancellationToken = default)
+        {
+            Taken.Add(entry.CorrelationId);
+            return ValueTask.FromResult(SsfOutboxResult.Delivered);
+        }
     }
 
     private sealed class Looks : ISsfOutboxListener

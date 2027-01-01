@@ -93,6 +93,14 @@ public sealed class SsfTransmitterParts
     public ISsfOutboxListener OutboxListener { get; init; } = SsfOutboxListeners.None;
 
     /// <summary>
+    /// The handlers of the application for entries of kinds of its own in the outbox of the
+    /// transmitter (<see cref="SsfOutboxEntry.Of"/>), each with the settings its entries are
+    /// delivered with: the transmitter has a drainer for each, which looks through the outbox
+    /// with every look of its own. None by default.
+    /// </summary>
+    public IReadOnlyList<SsfOutboxHandlerRegistration> OutboxHandlers { get; init; } = [];
+
+    /// <summary>
     /// The lock the streams of the transmitter are changed under; by default the one of this
     /// process. Several nodes on one database need one they share.
     /// </summary>
@@ -169,6 +177,12 @@ public sealed class SsfTransmitter : IAsyncDisposable
 
     private readonly ISsfOutboxListener _outboxListener;
 
+    private readonly SsfOutboxDrainer _pushDrainer;
+
+    private readonly SsfOutboxDrainer _pollDrainer;
+
+    private readonly IReadOnlyList<SsfOutboxDrainer> _applicationDrainers;
+
     /// <summary>
     /// Who this transmitter is to the lock: another one for every instance, also in one process.
     /// </summary>
@@ -221,6 +235,27 @@ public sealed class SsfTransmitter : IAsyncDisposable
         _logger = parts.Logger ?? NullLogger<SsfTransmitter>.Instance;
         // guarded: what a listener throws is logged and changes nothing
         _outboxListener = SsfOutboxListeners.Composite(_logger, parts.OutboxListener ?? SsfOutboxListeners.None);
+        _pushDrainer = new SsfOutboxDrainer(_outbox, SsfOutboxKinds.Push, new PushHandler(this), settings.Outbox, settings.TimeProvider, _outboxListener, _logger);
+        // nobody delivers what waits for a poll: its drainer gives up and removes
+        _pollDrainer = new SsfOutboxDrainer(_outbox, SsfOutboxKinds.Poll, null, settings.Outbox, settings.TimeProvider, _outboxListener, _logger);
+        List<SsfOutboxDrainer> drainers = [];
+        foreach (SsfOutboxHandlerRegistration registration in parts.OutboxHandlers ?? [])
+        {
+            ArgumentNullException.ThrowIfNull(registration);
+            string kind = registration.Handler.Kind;
+            if (SsfOutboxKinds.IsSet(kind))
+            {
+                throw new ArgumentException("A handler of the application delivers entries of a kind of its own: " + kind + " is one of the SETs of the transmitter",
+                    nameof(parts));
+            }
+            if (drainers.Exists(drainer => drainer.Kind == kind))
+            {
+                throw new ArgumentException("There are two handlers for the entries of the kind " + kind, nameof(parts));
+            }
+            drainers.Add(new SsfOutboxDrainer(_outbox, kind, registration.Handler, registration.Settings ?? settings.Outbox, settings.TimeProvider,
+                _outboxListener, _logger));
+        }
+        _applicationDrainers = drainers;
         // an alias, a URI, or the name of an event family for all its event types
         EventsSupported = SsfEventTypes.ResolveAll(settings.EventsSupported);
         SsfTransmitterMetadata.Builder metadata = SsfTransmitterMetadata.CreateBuilder(settings.Issuer)
@@ -1633,196 +1668,48 @@ public sealed class SsfTransmitter : IAsyncDisposable
     /// <returns>the number of SETs that were pushed and taken</returns>
     public async Task<int> DeliverDueAsync(CancellationToken cancellationToken = default)
     {
-        _outboxListener.OnTickStart();
-        Look look = new();
-        long began = Settings.TimeProvider.GetTimestamp();
-        bool failed = true;
-        try
-        {
-            int delivered = await DeliverDueAsync(look, cancellationToken).ConfigureAwait(false);
-            failed = false;
-            return delivered;
-        }
-        finally
-        {
-            int settled = look.Delivered + look.Retried + look.DeadLettered;
-            _outboxListener.OnTickEnd(new SsfOutboxTickSummary(look.Claimed, look.Delivered, look.Retried, look.DeadLettered,
-                Math.Max(0, look.Claimed - settled), look.Expired, Settings.TimeProvider.GetElapsedTime(began), failed));
-        }
-    }
-
-    /// <summary>
-    /// What one look through the outbox counts, for its summary.
-    /// </summary>
-    private sealed class Look
-    {
-        internal int Claimed;
-
-        internal int Delivered;
-
-        internal int Retried;
-
-        internal int DeadLettered;
-
-        internal int Expired;
-    }
-
-    private async Task<int> DeliverDueAsync(Look look, CancellationToken cancellationToken)
-    {
         // the streams something is held for: nothing stays held for a stream that was enabled while
         // a publisher queued for it as it was. What is pending for a stream that does not take it
-        // is put right when it turns up, see DeliverAsync
+        // is put right when it turns up, see PushAsync
         foreach (string streamId in await _outbox.HeldStreamsAsync(cancellationToken).ConfigureAwait(false))
         {
             await ReconcileAsync(streamId, cancellationToken).ConfigureAwait(false);
         }
-        SsfOutboxSettings outbox = Settings.Outbox;
-        long started = Settings.TimeProvider.GetTimestamp();
-        // of every stream the oldest SET that is due, and the next one of a stream once the one
-        // before it was pushed: the SETs of one stream one after another, in the order they were
-        // queued, and with one node at a time; those of different streams at the same time, as
-        // many as the settings say, so that a receiver that is slow does not hold up the others
-        int delivered = 0;
-        bool first = true;
-        int remaining = outbox.BatchSize;
-        int concurrency = Math.Max(1, outbox.DeliveryConcurrency);
-        bool OverBudget() => !first && outbox.TickBudget is { } budget && Settings.TimeProvider.GetElapsedTime(started) >= budget;
-        // the streams a push failed for: a receiver that is down is tried once in a look, not
-        // once for every SET, and what was queued after a SET does not go out before it
-        HashSet<string> tried = new(StringComparer.Ordinal);
-        // the streams this look holds a SET of, which the store is not asked for another of
-        HashSet<string> held = new(StringComparer.Ordinal);
-        Queue<SsfOutboxEntry> ready = new();
-        // each with its entry: a task alone does not tell, as the runtime hands out one and the
-        // same task for every call that ended at once with the same outcome
-        List<Task<(SsfOutboxEntry Entry, Delivery Outcome)>> running = [];
-        async Task<(SsfOutboxEntry Entry, Delivery Outcome)> PushAsync(SsfOutboxEntry entry)
+        // the SETs that are pushed, then those that wait for a poll, of which the ones that waited
+        // too long are given up, then what the application keeps in the outbox
+        SsfOutboxTickSummary pushed = await _pushDrainer.TickAsync(cancellationToken).ConfigureAwait(false);
+        await _pollDrainer.TickAsync(cancellationToken).ConfigureAwait(false);
+        foreach (SsfOutboxDrainer drainer in _applicationDrainers)
         {
-            return (entry, await DeliverAsync(entry, look, cancellationToken).ConfigureAwait(false));
+            await drainer.TickAsync(cancellationToken).ConfigureAwait(false);
         }
-        bool lookAgain = true;
-        try
-        {
-            while (true)
-            {
-                cancellationToken.ThrowIfCancellationRequested();
-                while (ready.Count > 0 && running.Count < concurrency)
-                {
-                    SsfOutboxEntry next = ready.Dequeue();
-                    if (OverBudget())
-                    {
-                        // nobody's again, as it was: tried with the next look
-                        await _outbox.UpdateAsync(next, cancellationToken).ConfigureAwait(false);
-                        held.Remove(next.StreamId);
-                        tried.Add(next.StreamId);
-                        continue;
-                    }
-                    // the first SET is delivered whatever the budget, so that every look gets somewhere
-                    first = false;
-                    running.Add(PushAsync(next));
-                }
-                if (ready.Count == 0 && lookAgain && remaining > 0 && tried.Count < MaxTriedStreams && !OverBudget())
-                {
-                    lookAgain = false;
-                    IReadOnlyList<SsfOutboxEntry> heads = await _outbox.DueAsync(Now, remaining, [.. tried, .. held], cancellationToken).ConfigureAwait(false);
-                    remaining -= heads.Count;
-                    look.Claimed += heads.Count;
-                    foreach (SsfOutboxEntry head in heads)
-                    {
-                        held.Add(head.StreamId);
-                        ready.Enqueue(head);
-                    }
-                    if (heads.Count > 0)
-                    {
-                        continue;
-                    }
-                }
-                if (running.Count == 0)
-                {
-                    break;
-                }
-                Task<(SsfOutboxEntry Entry, Delivery Outcome)> done = await Task.WhenAny(running).ConfigureAwait(false);
-                running.Remove(done);
-                (SsfOutboxEntry entry, Delivery outcome) = await done.ConfigureAwait(false);
-                held.Remove(entry.StreamId);
-                if (outcome == Delivery.Delivered)
-                {
-                    delivered++;
-                }
-                else if (outcome is Delivery.Failed or Delivery.Left)
-                {
-                    tried.Add(entry.StreamId);
-                }
-                // the next SET of that stream may be due now
-                lookAgain = true;
-            }
-        }
-        finally
-        {
-            // a look that ends with an error leaves no push behind that still runs
-            if (running.Count > 0)
-            {
-                await Task.WhenAll(running.Select(async task =>
-                {
-                    try
-                    {
-                        await task.ConfigureAwait(false);
-                    }
-                    catch (Exception)
-                    {
-                        // the first error is the one that is thrown
-                    }
-                })).ConfigureAwait(false);
-            }
-        }
-        DateTimeOffset now = Now;
-        // the SETs that are pushed and the ones that wait for a poll, each kind by itself
-        foreach (string kind in new[] { SsfOutboxKinds.Push, SsfOutboxKinds.Poll })
-        {
-            if (outbox.PendingMaxAge is { } maxAge)
-            {
-                IReadOnlyList<SsfOutboxEntry> expired = await _outbox.GiveUpWaitingAsync(kind, now - maxAge, now,
-                    "Waited longer than " + maxAge + " for its receiver", cancellationToken).ConfigureAwait(false);
-                look.Expired += expired.Count;
-                foreach (SsfOutboxEntry dead in expired)
-                {
-                    _outboxListener.OnDeadLetter(dead, SsfOutboxDeadLetterCause.PendingMaxAge, dead.LastError);
-                }
-                if (expired.Count > 0)
-                {
-                    _logger.LogWarning("Gave up {Count} SET(s) of {Issuer} that waited longer than {MaxAge} for their receiver", expired.Count, Settings.Issuer, maxAge);
-                }
-            }
-            await _outbox.PurgeAsync(kind, now - outbox.DeliveredRetention, now - outbox.DeadLetterRetention, cancellationToken).ConfigureAwait(false);
-        }
-        return delivered;
+        return pushed.Delivered;
     }
 
     /// <summary>
-    /// How many streams one look through the outbox gives up on before it ends: each is named to
-    /// the store with the next round.
+    /// The drainers of the kinds of the application, one for each handler it gave
+    /// (<see cref="SsfTransmitterParts.OutboxHandlers"/>): they look through the outbox with every
+    /// look of the transmitter.
     /// </summary>
-    private const int MaxTriedStreams = 500;
+    public IReadOnlyList<SsfOutboxDrainer> OutboxDrainers => _applicationDrainers;
 
-    private enum Delivery
+    /// <summary>
+    /// Delivers the SETs that are pushed: the handler of <see cref="SsfOutboxKinds.Push"/>.
+    /// </summary>
+    private sealed class PushHandler(SsfTransmitter transmitter) : ISsfOutboxDeliveryHandler
     {
-        /// <summary>pushed and taken</summary>
-        Delivered,
+        public string Kind => SsfOutboxKinds.Push;
 
-        /// <summary>nothing more to do for it in this look: dropped, given up, or not for a push</summary>
-        Settled,
-
-        /// <summary>the push failed and is tried again later</summary>
-        Failed,
-
-        /// <summary>left as it was, pending and due: nothing more of its stream in this look</summary>
-        Left,
+        public ValueTask<SsfOutboxResult> DeliverAsync(SsfOutboxEntry entry, CancellationToken cancellationToken = default)
+        {
+            return transmitter.PushAsync(entry, cancellationToken);
+        }
     }
 
     /// <summary>
-    /// Pushes one SET that is due and records what became of it.
+    /// Pushes one SET that is due and says what became of it; the drainer records it.
     /// </summary>
-    private async Task<Delivery> DeliverAsync(SsfOutboxEntry entry, Look look, CancellationToken cancellationToken)
+    private async ValueTask<SsfOutboxResult> PushAsync(SsfOutboxEntry entry, CancellationToken cancellationToken)
     {
         SsfEventStream? stream = await _streams.FindAsync(entry.StreamId, cancellationToken).ConfigureAwait(false);
         if (stream is null || IsOutdated(entry, stream))
@@ -1833,7 +1720,7 @@ public sealed class SsfTransmitter : IAsyncDisposable
             {
                 _metrics.Pushed(Settings.Issuer, stream.Receiver, SsfPushMetricOutcome.Orphaned, TimeSpan.Zero);
             }
-            return Delivery.Settled;
+            return SsfOutboxResult.Released;
         }
         if (!stream.Delivery.IsPush)
         {
@@ -1852,9 +1739,9 @@ public sealed class SsfTransmitter : IAsyncDisposable
                 // attempt to push, so none is counted, and the SET is looked at again with the
                 // next look. The other streams of this look go on
                 _logger.LogWarning("Could not hand a SET of stream {StreamId} over to the poll, it is looked at again: {Reason}", entry.StreamId, SsfUris.ReasonOf(ex));
-                return Delivery.Left;
+                return SsfOutboxResult.Defer();
             }
-            return Delivery.Settled;
+            return SsfOutboxResult.Released;
         }
         if (!entry.AboutStream && stream.Status == SsfStreamState.Paused)
         {
@@ -1862,13 +1749,12 @@ public sealed class SsfTransmitter : IAsyncDisposable
             // else waits for it, until the stream is enabled
             await _outbox.UpdateAsync(entry with { Status = SsfOutboxStatus.Held }, cancellationToken).ConfigureAwait(false);
             await _outbox.HoldAsync(entry.StreamId, cancellationToken).ConfigureAwait(false);
-            return Delivery.Settled;
+            return SsfOutboxResult.Released;
         }
         if (_pusher is null)
         {
             // nobody pushes: nobody's again, as it was
-            await _outbox.UpdateAsync(entry, cancellationToken).ConfigureAwait(false);
-            return Delivery.Left;
+            return SsfOutboxResult.Defer();
         }
         // with the queueing of the SET as its parent, whichever node queued it and however long ago
         ActivityContext queuedIn = default;
@@ -1906,90 +1792,43 @@ public sealed class SsfTransmitter : IAsyncDisposable
                 : new SsfPushResult(SsfPushOutcome.Failed, "The Authorization header of the stream could not be had from where it is kept", null);
         }
         TimeSpan took = Settings.TimeProvider.GetElapsedTime(started);
-        DateTimeOffset now = Now;
-        int attempts = entry.Attempts + 1;
-        IReadOnlyList<TimeSpan> backoff = Settings.Outbox.Backoff;
-        SsfOutboxEntry settled;
-        Delivery outcome = Delivery.Failed;
+        SsfOutboxResult outcome;
+        string tag;
         if (result.Outcome == SsfPushOutcome.Delivered)
         {
-            outcome = Delivery.Delivered;
-            settled = entry with { Status = SsfOutboxStatus.Delivered, Attempts = attempts, LastError = null, SettledAt = now };
+            outcome = SsfOutboxResult.Delivered;
+            tag = "delivered";
             _metrics.Pushed(Settings.Issuer, stream.Receiver, SsfPushMetricOutcome.Delivered, took);
         }
         else if (result.Outcome == SsfPushOutcome.Rejected)
         {
             // the receiver has the SET and refuses it: the same SET would be refused again
-            settled = entry with
-            {
-                Status = SsfOutboxStatus.Dead,
-                Attempts = attempts,
-                LastError = result.Error,
-                SettledAt = now,
-                DeadLetterCause = SsfOutboxDeadLetterCause.Handler,
-            };
+            outcome = SsfOutboxResult.DeadLetter(result.Error);
+            tag = "refused";
             _logger.LogWarning("SET {Jti} of stream {StreamId} is not sent again: {Reason}", entry.Jti, entry.StreamId, result.Error);
             _metrics.Pushed(Settings.Issuer, stream.Receiver, SsfPushMetricOutcome.Refused, took);
             _metrics.DeadLettered(Settings.Issuer, stream.Receiver, true, "refused");
-            outcome = Delivery.Settled;
-        }
-        else if (attempts > backoff.Count)
-        {
-            // one attempt more than there are delays, so that the last delay is waited as well
-            settled = entry with
-            {
-                Status = SsfOutboxStatus.Dead,
-                Attempts = attempts,
-                LastError = result.Error,
-                SettledAt = now,
-                DeadLetterCause = SsfOutboxDeadLetterCause.AttemptsExhausted,
-            };
-            _logger.LogWarning("Gave up SET {Jti} of stream {StreamId} after {Attempts} attempts: {Reason}", entry.Jti, entry.StreamId, attempts, result.Error);
-            _metrics.Pushed(Settings.Issuer, stream.Receiver, SsfPushMetricOutcome.Retry, took);
-            _metrics.DeadLettered(Settings.Issuer, stream.Receiver, true, "attempts");
         }
         else
         {
-            TimeSpan wait = backoff[attempts - 1];
-            if (result.RetryAfter is { } retryAfter && retryAfter > wait)
-            {
-                // a receiver that says when to come back is waited for
-                wait = (retryAfter < Settings.Outbox.MaxRetryAfter) ? retryAfter : Settings.Outbox.MaxRetryAfter;
-            }
-            settled = entry with { Attempts = attempts, LastError = result.Error, NextAttemptAt = now + wait };
+            // tried again after the next step of the backoff, or when the receiver said to come
+            // back, which the drainer works out; given up with the last attempt
+            outcome = SsfOutboxResult.Retry(result.Error, result.RetryAfter);
+            bool last = Settings.Outbox.IsLastAttempt(entry.Attempts + 1);
+            tag = last ? "dead" : "retry";
             _metrics.Pushed(Settings.Issuer, stream.Receiver, SsfPushMetricOutcome.Retry, took);
+            if (last)
+            {
+                _logger.LogWarning("Gave up SET {Jti} of stream {StreamId} after {Attempts} attempts: {Reason}", entry.Jti, entry.StreamId,
+                    entry.Attempts + 1, result.Error);
+                _metrics.DeadLettered(Settings.Issuer, stream.Receiver, true, "attempts");
+            }
         }
-        delivering?.SetTag("outcome", (settled.Status == SsfOutboxStatus.Delivered) ? "delivered"
-            : (result.Outcome == SsfPushOutcome.Rejected) ? "refused" : (settled.Status == SsfOutboxStatus.Dead) ? "dead" : "retry");
-        if (settled.Status != SsfOutboxStatus.Delivered)
+        delivering?.SetTag("outcome", tag);
+        if (result.Outcome != SsfPushOutcome.Delivered)
         {
             // why is with the entry in the outbox, and not for a trace to keep
             delivering?.SetStatus(ActivityStatusCode.Error);
-        }
-        if (!await _outbox.UpdateAsync(settled, cancellationToken).ConfigureAwait(false))
-        {
-            // the push took longer than the claim of this node held, and another node took the
-            // SET since: what becomes of it is that node's to say, and a receiver that got the
-            // SET twice knows it by its jti (RFC 8935, section 2)
-            _logger.LogInformation("SET {Jti} of stream {StreamId} was taken by another node while it was pushed, what became of this push is not recorded",
-                entry.Jti, entry.StreamId);
-            return outcome;
-        }
-        // told once the transition is stored, and by the node that stored it
-        if (settled.Status == SsfOutboxStatus.Delivered)
-        {
-            Interlocked.Increment(ref look.Delivered);
-            _outboxListener.OnDelivered(settled);
-        }
-        else if (settled.DeadLetterCause is { } cause)
-        {
-            Interlocked.Increment(ref look.DeadLettered);
-            _outboxListener.OnDeadLetter(settled, cause, settled.LastError);
-        }
-        else
-        {
-            Interlocked.Increment(ref look.Retried);
-            _outboxListener.OnRetryScheduled(settled, settled.NextAttemptAt, settled.LastError);
         }
         return outcome;
     }
