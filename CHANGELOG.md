@@ -117,6 +117,12 @@ prereleases follow the Java development line (`0.7.0-alpha.N` alongside `0.7.0-S
 
 ### Added
 
+- Experimental transmitter: **an authorizer for the pushes**, as in easyssf for Java. An
+  `ISsfPushAuthorizer` sends the request of a push in the way its receiver takes it for
+  authorized, with a token the transmitter gets for itself or a proof with a nonce for instance,
+  where the default sends the `Authorization` header the receiver named for its stream
+  (`HttpSsfSetPusher`, or a service of that type with the hosting package). The transmitter tells
+  a pusher which stream a push is for (`SsfPushContext`, `ISsfSetPusher.PushAsync(context, ...)`).
 - Experimental transmitter: **a filter for the events of a stream**, as in easyssf for Java. An
   `ISsfStreamEventFilter` (`SsfTransmitterParts.EventFilter`, or a service of that type) decides
   whether an event about a subject is one for a stream at all, on top of what its receiver
@@ -534,6 +540,10 @@ prereleases follow the Java development line (`0.7.0-alpha.N` alongside `0.7.0-S
 
 ### Fixed
 
+- Experimental transmitter: an `Authorization` header of a stream with a line break or another
+  control character was taken for a header value by the pusher. Such a push is not sent and
+  fails with "The Authorization header of the stream is no header value", as for every other
+  value that is none.
 - Experimental transmitter, on a database: a SET that a node was pushing when its stream became a
   polled one went to the poll with what else waited, and a poll handed it out while the push was
   under way, so a receiver that took the push could get the SET a second time.

@@ -116,7 +116,9 @@ public static class SsfTransmitterServiceCollectionExtensions
         });
         services.TryAddSingleton<ISsfSetPusher>(provider => new HttpSsfSetPusher(
             provider.GetRequiredService<IHttpClientFactory>().CreateClient(PushHttpClientName),
-            provider.GetRequiredService<IOptions<SsfTransmitterOptions>>().Value.Outbox.PushTimeout));
+            provider.GetRequiredService<IOptions<SsfTransmitterOptions>>().Value.Outbox.PushTimeout,
+            // how a push is authorized beyond the header of its stream, if the application says
+            provider.GetService<ISsfPushAuthorizer>()));
         services.TryAddSingleton(provider => new SsfTransmitter(
             provider.GetRequiredService<IOptions<SsfTransmitterOptions>>().Value.ToSettings(provider.GetService<TimeProvider>()),
             provider.GetRequiredService<ISsfSetSigner>(),

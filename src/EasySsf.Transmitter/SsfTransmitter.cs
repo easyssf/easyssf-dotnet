@@ -1876,7 +1876,8 @@ public sealed class SsfTransmitter : IAsyncDisposable
     /// </summary>
     private async Task<SsfPushResult> SendAsync(ISsfSetPusher pusher, SsfEventStream stream, string? header, SsfOutboxEntry entry, CancellationToken cancellationToken)
     {
-        bool propagated = (await _registrations.FindByNameAsync(stream.Receiver, cancellationToken).ConfigureAwait(false))?.TracePropagation ?? false;
+        SsfReceiverRegistration? registration = await _registrations.FindByNameAsync(stream.Receiver, cancellationToken).ConfigureAwait(false);
+        bool propagated = registration?.TracePropagation ?? false;
         Activity? current = Activity.Current;
         Activity? sending = null;
         if (propagated)
@@ -1889,7 +1890,8 @@ public sealed class SsfTransmitter : IAsyncDisposable
         }
         try
         {
-            return await pusher.PushAsync(stream.Delivery.EndpointUrl!, header, entry.Set, cancellationToken).ConfigureAwait(false);
+            SsfPushContext context = new(Settings.Issuer, stream.Receiver, stream.StreamId) { Registration = registration, AuthorizationHeader = header };
+            return await pusher.PushAsync(context, stream.Delivery.EndpointUrl!, entry.Set, cancellationToken).ConfigureAwait(false);
         }
         catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
         {

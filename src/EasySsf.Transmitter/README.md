@@ -540,6 +540,38 @@ enlists in it, so that nobody sees a SET before the commit and a rollback takes 
 the streams and the push follow the commit; should they fail, the next look through the outbox
 puts right what waits against the streams as they are.
 
+### Authorizing a push
+
+SSF knows one way to authorize a push: the `Authorization` header the receiver names for its
+stream (SSF 1.0, section 6.1.1), which is what the pusher sends by default. RFC 8935, section 3
+leaves the rest to the two sides, and a receiver may want more: an access token the transmitter
+gets for itself, a proof of possession with a nonce it hands out (DPoP, RFC 9449). An
+`ISsfPushAuthorizer` is handed the whole exchange:
+
+```csharp
+public sealed class WithAccessToken(ITokens tokens) : ISsfPushAuthorizer
+{
+    public async Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, SsfPushContext context, HttpClient client, CancellationToken cancellationToken = default)
+    {
+        request.Headers.Authorization = new("Bearer", await tokens.ForAsync(context.Receiver, cancellationToken));
+        return await client.SendAsync(request, HttpCompletionOption.ResponseHeadersRead, cancellationToken);
+    }
+}
+
+builder.Services.AddSingleton<ISsfPushAuthorizer, WithAccessToken>();   // or new HttpSsfSetPusher(http, timeout, authorizer)
+```
+
+The request comes without any authorization. The `SsfPushContext` has the issuer, the receiver
+with what is registered of it, the stream, and the header the receiver named, which is a secret
+and left out of `ToString()`. The answer the authorizer returns is what the push is judged by. An
+authorizer may send again when the first answer asks for something, a nonce for instance; a
+request is sent once in .NET, so what is sent again is `SsfPushAuthorizers.CopyOf(request)`, made
+before the first is sent. What an authorizer throws is a push that failed and is tried again,
+kept by its type only. It runs within the time a push may take (`Outbox:PushTimeout`).
+
+A pusher of the application that is no `HttpSsfSetPusher` is told the stream as well, if it
+implements `PushAsync(SsfPushContext, Uri, string, CancellationToken)`.
+
 ### Where the transmitter calls out
 
 - It pushes over `https` only (RFC 8935, section 5.1). `InsecurePushEndpointPatterns` names the
@@ -1034,8 +1066,7 @@ Compared with the transmitter of easyssf for Java, this version leaves out:
   identifier; and the counts and lists of the entries of the application for whoever operates
   the transmitter;
 - parts an application replaces there: the delivery of SETs as a whole, the poll service (long
-  polling), how a push is authorized beyond the header the receiver names, the paths of the
-  endpoints, the threads;
+  polling), the paths of the endpoints, the threads;
 - rotation of the signing key beyond `SsfSetSigner.Retiring`, and an interface for a tracer of
   its own (`SsfTransmitterObservations` there): the activities of .NET are what a tracer listens
   to here;
