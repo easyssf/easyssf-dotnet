@@ -1419,9 +1419,11 @@ public sealed class SsfTransmitter : IAsyncDisposable
         // a receiver of the drafts gets a SET of the shape it knows: no sub_id and no txn, which
         // the drafts did not have, and the subject in the event
         bool sse = SpeaksLegacyProfile(registration);
-        if (txn is not null && !sse)
+        if (!sse)
         {
-            claims["txn"] = txn;
+            // SSF 1.0, section 4.1.9 asks for a txn. The SETs of one publication share theirs; an
+            // event about a stream, a verification for instance, is a transaction of its own
+            claims["txn"] = txn ?? Guid.NewGuid().ToString("N");
         }
         JsonObject? subjectId = JsonObject.Create(subject.Raw);
         JsonObject? payload = JsonObject.Create(ssfEvent.Payload) ?? [];

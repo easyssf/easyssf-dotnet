@@ -341,7 +341,9 @@ A SET is signed when its event is published and goes into the outbox. From there
   answered at once: a request is not held (no long polling).
 - **Idempotency.** An event published under an `IdempotencyKey` is the same SET with the same
   `jti` for a stream however often it is published, and is not signed again. A `Txn` correlates the
-  SETs of one occurrence.
+  SETs of one occurrence; a publication without one gets one of the transmitter, the same for all
+  its streams, and an event about a stream, a verification for instance, is a transaction of its
+  own (SSF 1.0, section 4.1.9).
 
 ### Stream status
 

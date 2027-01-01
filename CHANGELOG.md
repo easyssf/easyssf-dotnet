@@ -466,6 +466,9 @@ prereleases follow the Java development line (`0.7.0-alpha.N` alongside `0.7.0-S
 
 ### Fixed
 
+- Experimental transmitter: a verification event, and every other event about a stream, had no
+  `txn`, which SSF 1.0, section 4.1.9 asks a transmitter to set; the conformance suite warns of
+  it. Such an event is a transaction of its own now.
 - Experimental transmitter: two nodes that looked through the outbox at the same moment each took
   a batch of the SETs of a stream and pushed them next to each other, so a receiver could get the
   SETs of its stream out of order. `ISsfOutboxStore.DueAsync` hands out the oldest SET of each

@@ -50,6 +50,25 @@ public sealed class SsfVerificationListenerTests
         Assert.Single(await transmitter.Outbox.ListAsync());
     }
 
+    /// <summary>
+    /// SSF 1.0, section 4.1.9: a transmitter should set the txn of a SET. A verification is a
+    /// transaction of its own, and so is every other event about a stream.
+    /// </summary>
+    [Fact]
+    public async Task EventAboutAStreamIsATransactionOfItsOwn()
+    {
+        using SsfSetSigner signer = SsfSetSigner.Generate();
+        await using SsfTransmitter transmitter = new(new SsfTransmitterSettings("https://idp.example") { MinVerificationInterval = TimeSpan.Zero }, signer);
+        string streamId = (await transmitter.CreateStreamAsync("receiver", SsfJson.Parse(Poll))).StreamId!;
+        JsonElement request = SsfJson.Parse("{\"stream_id\":\"" + streamId + "\"}");
+        await transmitter.VerifyAsync("receiver", request);
+        await transmitter.VerifyAsync("receiver", request);
+        string[] transactions = [.. (await transmitter.Outbox.ListAsync()).Select(entry => TransmitterFixture.Claims(entry.Set)["txn"]!.GetValue<string>())];
+        Assert.Equal(2, transactions.Length);
+        Assert.All(transactions, txn => Assert.False(string.IsNullOrWhiteSpace(txn)));
+        Assert.NotEqual(transactions[0], transactions[1]);
+    }
+
     [Fact]
     public async Task MetadataNamesTheAuthorizationSchemesOfTheSettings()
     {
