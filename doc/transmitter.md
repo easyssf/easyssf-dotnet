@@ -233,7 +233,9 @@ waits for an open transaction on which database.
 - **The outbox.** Counts, the dead letters with their last error and the cause they were given
   up for, retry and delete (`transmitter.OutboxAdministration`). `MapSsfTransmitterOutbox()` maps
   endpoints for it, and an `ISsfOutboxListener` of the application is told what becomes of the
-  entries. An application can keep entries of a kind of its own in the same outbox and deliver
+  entries. An `ISsfTransmitterAuthorizer` says who may operate the streams and the outbox, see
+  [Who may operate the transmitter](../src/EasySsf.Transmitter/README.md#who-may-operate-the-transmitter).
+  An application can keep entries of a kind of its own in the same outbox and deliver
   them with an `ISsfOutboxDeliveryHandler`, see
   [Entries of the application](../src/EasySsf.Transmitter/README.md#entries-of-the-application).
 - **Metrics** with `System.Diagnostics.Metrics`: SETs made per stream, events a stream did not get

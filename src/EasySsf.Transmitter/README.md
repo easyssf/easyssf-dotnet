@@ -519,6 +519,58 @@ puts right what waits against the streams as they are.
   query or a fragment, is refused before any URL is made of it (RFC 8414, section 2), and metadata
   of another issuer is not taken (section 3.3).
 
+## Who may operate the transmitter
+
+What a receiver may do with its stream is decided by its `ISsfReceiverAuthenticator`. What the
+application operates the transmitter with, `StreamAdministration` and `OutboxAdministration`, asks
+an `ISsfTransmitterAuthorizer` before it does or returns anything:
+
+```csharp
+public sealed class OperatorPolicies(IHttpContextAccessor http, IAuthorizationService authorization) : ISsfTransmitterAuthorizer
+{
+    public async ValueTask AuthorizeAsync(SsfTransmitterOperation operation, SsfAuthorizationContext context, CancellationToken cancellationToken = default)
+    {
+        // context: the issuer, and the receiver and the stream where the operation is about one
+        ClaimsPrincipal user = http.HttpContext?.User ?? throw new SsfAccessDeniedException("Nobody is calling");
+        if (!(await authorization.AuthorizeAsync(user, context, operation.Value())).Succeeded)   // a policy named stream:delete
+        {
+            throw new SsfAccessDeniedException("Not allowed: " + operation.Value());
+        }
+    }
+}
+
+builder.Services.AddSingleton<ISsfTransmitterAuthorizer, OperatorPolicies>();
+```
+
+| Operation | `Value()` | Asked for |
+|---|---|---|
+| `StreamRead` | `stream:read` | `GetStreamsAsync`, `FindStreamAsync` |
+| `StreamStatus` | `stream:status` | `UpdateStatusAsync` |
+| `StreamDelete` | `stream:delete` | `DeleteStreamAsync` |
+| `StreamVerify` | `stream:verify` | `SendVerificationAsync` |
+| `StreamExpire` | `stream:expire` | `ExpireInactiveStreamsAsync`, when the application calls it |
+| `OutboxRead` | `outbox:read` | `CountsAsync`, `EntriesAsync`, `DeadLettersAsync`, `EntryAsync` |
+| `OutboxRetry` | `outbox:retry` | `RetryAsync` |
+| `OutboxDelete` | `outbox:delete` | `DeleteAsync` |
+
+The authorizer is not handed the caller: a framework knows who calls, and an authorizer for it
+reads the caller from where the framework keeps it. By default everything is allowed. It is asked
+before the answer, so that whoever may not look does not learn whether a stream or an entry is
+there. The endpoints of `MapSsfTransmitterOutbox()` answer a caller it refuses with 403, on top of
+the authorization of ASP.NET Core they require, and say nothing of why.
+
+Not asked: what a receiver does through the endpoints, publishing an event, and what the
+transmitter does by itself, such as the check for receivers that went quiet. Code of the
+application that runs without a caller, a scheduled job for instance, says so:
+
+```csharp
+await SsfTransmitterAuthorizers.AsSystemAsync(() => transmitter.StreamAdministration.DeleteStreamAsync(streamId));
+```
+
+That holds for what the action does and for what it awaits or starts, and ends when it has
+returned. The stores are not behind the authorizer: whoever has the `ISsfStreamStore` or the
+`ISsfOutboxStore` reaches everything.
+
 ## Metrics and health
 
 `MeterSsfTransmitterMetrics` records what a transmitter does with `System.Diagnostics.Metrics`, on
@@ -920,9 +972,6 @@ Compared with the transmitter of easyssf for Java, this version leaves out:
   `SsfTransmitterEndpoints` take one per tenant, `AddSsfTransmitter()` and `MapSsfTransmitter()`
   are for the one of the configuration;
 - stores that several transmitters share as one object: a store is made for one issuer here;
-- an authorizer of its own for what whoever operates a transmitter does: who may operate the
-  outbox is the authorization of ASP.NET Core here, and who may operate the streams is for what
-  calls `StreamAdministration` to decide;
 - of the machinery of the outbox: the claim of a batch under a lock, by which the nodes take turns
   (here every claim is one of the oldest entry of each owner, which is what `outbox.parallel` is
   there); settings of their own for the SETs that are pushed and those that wait for a poll, which

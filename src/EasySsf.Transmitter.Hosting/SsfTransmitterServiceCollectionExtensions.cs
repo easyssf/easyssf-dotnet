@@ -134,6 +134,8 @@ public static class SsfTransmitterServiceCollectionExtensions
                 EventMapper = provider.GetService<ISsfEventMapper>() ?? SsfMappers.IdentityEvents,
                 Logger = provider.GetService<ILogger<SsfTransmitter>>(),
                 VerificationListener = provider.GetService<ISsfVerificationListener>(),
+                // who may operate the transmitter, if the application says
+                Authorizer = provider.GetService<ISsfTransmitterAuthorizer>() ?? SsfTransmitterAuthorizers.AllowAll,
                 // every listener the application registered
                 OutboxListener = SsfOutboxListeners.Composite(null, [.. provider.GetServices<ISsfOutboxListener>()]),
                 // and every handler for entries of a kind of its own, with or without settings

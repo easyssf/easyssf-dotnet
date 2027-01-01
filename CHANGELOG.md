@@ -117,6 +117,13 @@ prereleases follow the Java development line (`0.7.0-alpha.N` alongside `0.7.0-S
 
 ### Added
 
+- Experimental transmitter: **an authorizer for whoever operates the transmitter**, as in easyssf
+  for Java. `StreamAdministration` and `OutboxAdministration` ask an `ISsfTransmitterAuthorizer`
+  before they do or return anything (`SsfTransmitterParts.Authorizer`, or a service of that type
+  with the hosting package), with the operation (`SsfTransmitterOperation`, `stream:delete`) and
+  what it is done to (`SsfAuthorizationContext`). Everything is allowed by default, a receiver and
+  the transmitter itself are not asked, and `SsfTransmitterAuthorizers.AsSystemAsync` runs code of
+  the application that has no caller. The operator endpoints answer a refusal with 403.
 - Experimental transmitter: **handlers for entries of the application in the outbox**, and a
   drainer for each kind, as in easyssf for Java. An `ISsfOutboxDeliveryHandler` delivers the
   entries of a kind of the application (`SsfOutboxEntry.Of`) and says with an `SsfOutboxResult`

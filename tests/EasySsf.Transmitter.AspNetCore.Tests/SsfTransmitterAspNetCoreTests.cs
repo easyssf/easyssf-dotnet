@@ -475,6 +475,42 @@ public sealed class SsfTransmitterAspNetCoreTests : IAsyncLifetime
         Assert.Equal(HttpStatusCode.OK, (await OutboxAsync(HttpMethod.Get, origin + "/operators/outbox", "ssf-operator")).Status);
     }
 
+    /// <summary>
+    /// The authorizer of the application is asked on top of the authorization of the endpoints:
+    /// an operator who may look and not change is answered with 403 for a change, and told
+    /// nothing of why.
+    /// </summary>
+    [Fact]
+    public async Task OperatorTheAuthorizerRefusesIsAnsweredWithForbidden()
+    {
+        WithOperators();
+        Action<IServiceCollection> operators = _services!;
+        _services = services =>
+        {
+            operators(services);
+            services.AddSingleton<EasySsf.Transmitter.Auth.ISsfTransmitterAuthorizer>(new LooksOnly());
+        };
+        (_, string issuer) = await StartAsync();
+        string outbox = new Uri(issuer).GetLeftPart(UriPartial.Authority) + "/operators/outbox";
+
+        Assert.Equal(HttpStatusCode.OK, (await OutboxAsync(HttpMethod.Get, outbox, "ssf-operator")).Status);
+        Assert.Equal(HttpStatusCode.NotFound, (await OutboxAsync(HttpMethod.Get, outbox + "/s/j", "ssf-operator")).Status);
+        (HttpStatusCode status, JsonElement? body) = await OutboxAsync(HttpMethod.Delete, outbox + "/s/j", "ssf-operator");
+        Assert.Equal(HttpStatusCode.Forbidden, status);
+        Assert.Null(body);
+        Assert.Equal(HttpStatusCode.Forbidden, (await OutboxAsync(HttpMethod.Post, outbox + "/s/j/retry", "ssf-operator")).Status);
+    }
+
+    private sealed class LooksOnly : EasySsf.Transmitter.Auth.ISsfTransmitterAuthorizer
+    {
+        public ValueTask AuthorizeAsync(EasySsf.Transmitter.Auth.SsfTransmitterOperation operation, EasySsf.Transmitter.Auth.SsfAuthorizationContext context,
+            CancellationToken cancellationToken = default)
+        {
+            return EasySsf.Transmitter.Auth.SsfTransmitterOperations.IsRead(operation) ? ValueTask.CompletedTask
+                : throw new EasySsf.Transmitter.Auth.SsfAccessDeniedException("s3cr3t reason of " + context.Issuer);
+        }
+    }
+
     [Fact]
     public async Task OperatorSeesWhatWasGivenUpWithoutTheSetsAndHasItTriedAgainOrRemoved()
     {

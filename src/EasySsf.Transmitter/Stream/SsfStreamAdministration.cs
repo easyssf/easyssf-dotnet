@@ -1,4 +1,5 @@
 using EasySsf.Core.Stream;
+using EasySsf.Transmitter.Auth;
 
 namespace EasySsf.Transmitter.Stream;
 
@@ -24,17 +25,39 @@ public sealed class SsfStreamAdministration
 {
     private readonly SsfTransmitter _transmitter;
 
-    internal SsfStreamAdministration(SsfTransmitter transmitter)
+    private readonly ISsfTransmitterAuthorizer _authorizer;
+
+    internal SsfStreamAdministration(SsfTransmitter transmitter, ISsfTransmitterAuthorizer authorizer)
     {
         _transmitter = transmitter;
+        _authorizer = authorizer;
+    }
+
+    private ValueTask CheckAsync(SsfTransmitterOperation operation, CancellationToken cancellationToken)
+    {
+        return _authorizer.CheckAsync(operation, new SsfAuthorizationContext(_transmitter.Settings.Issuer), cancellationToken);
+    }
+
+    /// <summary>
+    /// Asks whether the caller may do something to a stream, with its receiver if the stream is
+    /// there: before anything is done, and before the answer, so that whoever may not look does
+    /// not learn whether the stream is there.
+    /// </summary>
+    private async ValueTask<SsfEventStream?> CheckAsync(SsfTransmitterOperation operation, string streamId, CancellationToken cancellationToken)
+    {
+        SsfEventStream? stream = await _transmitter.FindStreamAsync(streamId, cancellationToken).ConfigureAwait(false);
+        await _authorizer.CheckAsync(operation, new SsfAuthorizationContext(_transmitter.Settings.Issuer, stream?.Receiver, streamId), cancellationToken)
+            .ConfigureAwait(false);
+        return stream;
     }
 
     /// <summary>
     /// All streams of the transmitter, of every receiver.
     /// </summary>
-    public ValueTask<IReadOnlyList<SsfEventStream>> GetStreamsAsync(CancellationToken cancellationToken = default)
+    public async ValueTask<IReadOnlyList<SsfEventStream>> GetStreamsAsync(CancellationToken cancellationToken = default)
     {
-        return _transmitter.AllStreamsAsync(cancellationToken);
+        await CheckAsync(SsfTransmitterOperation.StreamRead, cancellationToken).ConfigureAwait(false);
+        return await _transmitter.AllStreamsAsync(cancellationToken).ConfigureAwait(false);
     }
 
     /// <summary>
@@ -43,7 +66,7 @@ public sealed class SsfStreamAdministration
     public ValueTask<SsfEventStream?> FindStreamAsync(string streamId, CancellationToken cancellationToken = default)
     {
         ArgumentNullException.ThrowIfNull(streamId);
-        return _transmitter.FindStreamAsync(streamId, cancellationToken);
+        return CheckAsync(SsfTransmitterOperation.StreamRead, streamId, cancellationToken);
     }
 
     /// <summary>
@@ -60,10 +83,11 @@ public sealed class SsfStreamAdministration
     /// <param name="cancellationToken">cancels the call</param>
     /// <returns>the status of the stream now</returns>
     /// <exception cref="SsfTransmitterException">404 if there is no such stream</exception>
-    public Task<SsfStreamStatus> UpdateStatusAsync(string streamId, SsfStreamState state, string? reason = null, CancellationToken cancellationToken = default)
+    public async Task<SsfStreamStatus> UpdateStatusAsync(string streamId, SsfStreamState state, string? reason = null, CancellationToken cancellationToken = default)
     {
         ArgumentNullException.ThrowIfNull(streamId);
-        return _transmitter.SetStreamStatusAsync(streamId, state, reason, cancellationToken);
+        await CheckAsync(SsfTransmitterOperation.StreamStatus, streamId, cancellationToken).ConfigureAwait(false);
+        return await _transmitter.SetStreamStatusAsync(streamId, state, reason, cancellationToken).ConfigureAwait(false);
     }
 
     /// <summary>
@@ -74,7 +98,7 @@ public sealed class SsfStreamAdministration
     public async Task DeleteStreamAsync(string streamId, CancellationToken cancellationToken = default)
     {
         ArgumentNullException.ThrowIfNull(streamId);
-        SsfEventStream stream = await _transmitter.FindStreamAsync(streamId, cancellationToken).ConfigureAwait(false)
+        SsfEventStream stream = await CheckAsync(SsfTransmitterOperation.StreamDelete, streamId, cancellationToken).ConfigureAwait(false)
             ?? throw new SsfTransmitterException(404, "There is no such stream");
         await _transmitter.DeleteStreamAsync(stream.Receiver, stream.StreamId, cancellationToken).ConfigureAwait(false);
     }
@@ -88,9 +112,10 @@ public sealed class SsfStreamAdministration
     /// decides itself when to look.
     /// </summary>
     /// <returns>the streams that expired, as they were before</returns>
-    public Task<IReadOnlyList<SsfEventStream>> ExpireInactiveStreamsAsync(CancellationToken cancellationToken = default)
+    public async Task<IReadOnlyList<SsfEventStream>> ExpireInactiveStreamsAsync(CancellationToken cancellationToken = default)
     {
-        return _transmitter.ExpireInactiveStreamsAsync(cancellationToken);
+        await CheckAsync(SsfTransmitterOperation.StreamExpire, cancellationToken).ConfigureAwait(false);
+        return await _transmitter.ExpireInactiveStreamsAsync(cancellationToken).ConfigureAwait(false);
     }
 
     /// <summary>
@@ -102,9 +127,10 @@ public sealed class SsfStreamAdministration
     /// </summary>
     /// <returns>whether an event was queued</returns>
     /// <exception cref="SsfTransmitterException">404 if there is no such stream</exception>
-    public Task<bool> SendVerificationAsync(string streamId, CancellationToken cancellationToken = default)
+    public async Task<bool> SendVerificationAsync(string streamId, CancellationToken cancellationToken = default)
     {
         ArgumentNullException.ThrowIfNull(streamId);
-        return _transmitter.SendVerificationAsync(streamId, cancellationToken);
+        await CheckAsync(SsfTransmitterOperation.StreamVerify, streamId, cancellationToken).ConfigureAwait(false);
+        return await _transmitter.SendVerificationAsync(streamId, cancellationToken).ConfigureAwait(false);
     }
 }

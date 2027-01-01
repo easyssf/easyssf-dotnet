@@ -10,6 +10,7 @@ using EasySsf.Core.Event;
 using EasySsf.Core.Metadata;
 using EasySsf.Core.Stream;
 using EasySsf.Core.Support;
+using EasySsf.Transmitter.Auth;
 using EasySsf.Transmitter.Delivery;
 using EasySsf.Transmitter.Metrics;
 using EasySsf.Transmitter.Outbox;
@@ -84,6 +85,14 @@ public sealed class SsfTransmitterParts
     /// with the stream, in clear text.
     /// </summary>
     public ISsfSecretStore SecretStore { get; init; } = SsfSecretStores.Plain;
+
+    /// <summary>
+    /// Says whether whoever calls may do what the application operates the transmitter with:
+    /// asked by <see cref="SsfTransmitter.StreamAdministration"/> and
+    /// <see cref="SsfTransmitter.OutboxAdministration"/> before anything is done or returned.
+    /// Everything is allowed by default.
+    /// </summary>
+    public ISsfTransmitterAuthorizer Authorizer { get; init; } = SsfTransmitterAuthorizers.AllowAll;
 
     /// <summary>
     /// Is told what becomes of the SETs in the outbox: delivered, tried again, given up, and what
@@ -177,6 +186,8 @@ public sealed class SsfTransmitter : IAsyncDisposable
 
     private readonly ISsfOutboxListener _outboxListener;
 
+    private readonly ISsfTransmitterAuthorizer _authorizer;
+
     private readonly SsfOutboxDrainer _pushDrainer;
 
     private readonly SsfOutboxDrainer _pollDrainer;
@@ -227,6 +238,7 @@ public sealed class SsfTransmitter : IAsyncDisposable
         _verificationListener = parts.VerificationListener;
         _metrics = parts.Metrics;
         _outbox = parts.OutboxStore;
+        _authorizer = parts.Authorizer ?? SsfTransmitterAuthorizers.AllowAll;
         _pusher = parts.Pusher;
         _lock = parts.Lock;
         _secrets = parts.SecretStore;
@@ -346,7 +358,7 @@ public sealed class SsfTransmitter : IAsyncDisposable
     /// The streams as whoever operates the transmitter sees them: all of them, of every receiver,
     /// to pause, disable, enable, delete or verify one.
     /// </summary>
-    public SsfStreamAdministration StreamAdministration => new(this);
+    public SsfStreamAdministration StreamAdministration => new(this, _authorizer);
 
     /// <summary>
     /// All streams of the transmitter, for <see cref="SsfStreamAdministration"/>.
@@ -508,7 +520,7 @@ public sealed class SsfTransmitter : IAsyncDisposable
     /// The outbox as whoever operates the transmitter sees it: what waits, what was given up, and
     /// what to do about it. An entry that is queued anew is delivered at once.
     /// </summary>
-    public SsfOutboxAdministration OutboxAdministration => new(_outbox, WakeUp, Settings.TimeProvider);
+    public SsfOutboxAdministration OutboxAdministration => new(_outbox, _authorizer, Settings.Issuer, WakeUp, Settings.TimeProvider);
 
     private DateTimeOffset Now => Settings.TimeProvider.GetUtcNow();
 

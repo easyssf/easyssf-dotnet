@@ -1,3 +1,5 @@
+using EasySsf.Transmitter.Auth;
+
 namespace EasySsf.Transmitter.Outbox;
 
 /// <summary>
@@ -7,7 +9,8 @@ namespace EasySsf.Transmitter.Outbox;
 /// An entry is a signed SET, which may hold personal data: <see cref="SsfOutboxEntry.ToString"/>
 /// leaves the SET out, and so should whatever shows entries to people. Who may look and who may
 /// change is for what calls this to decide: in an ASP.NET Core application the authorization of
-/// the endpoints that are mapped for it.
+/// the endpoints that are mapped for it, and the <see cref="ISsfTransmitterAuthorizer"/> of the
+/// transmitter, which is asked before anything is done or returned.
 /// </para>
 /// </summary>
 public sealed class SsfOutboxAdministration
@@ -18,27 +21,62 @@ public sealed class SsfOutboxAdministration
 
     private readonly TimeProvider _timeProvider;
 
-    /// <param name="outbox">the outbox of the transmitter</param>
+    private readonly ISsfTransmitterAuthorizer _authorizer;
+
+    private readonly string _issuer;
+
+    /// <summary>
+    /// The outbox of a transmitter, with nobody asked who may operate it.
+    /// </summary>
+    /// <param name="outbox">the outbox</param>
     /// <param name="requeued">
     /// is run when an entry was queued anew, to have it delivered at once and not when the outbox
     /// is next looked through; nothing if <see langword="null"/>
     /// </param>
-    /// <param name="timeProvider">the clock, the system clock if <see langword="null"/></param>
+    /// <param name="timeProvider">the clock, the one of the system by default</param>
     public SsfOutboxAdministration(ISsfOutboxStore outbox, Action? requeued = null, TimeProvider? timeProvider = null)
+        : this(outbox, SsfTransmitterAuthorizers.AllowAll, "", requeued, timeProvider)
+    {
+    }
+
+    /// <summary>
+    /// The outbox of a transmitter, with an authorizer that is asked before anything is done or
+    /// returned.
+    /// </summary>
+    /// <param name="outbox">the outbox</param>
+    /// <param name="authorizer">says whether the caller may do an operation</param>
+    /// <param name="issuer">the issuer of the transmitter, which the authorizer is told</param>
+    /// <param name="requeued">
+    /// is run when an entry was queued anew, to have it delivered at once and not when the outbox
+    /// is next looked through; nothing if <see langword="null"/>
+    /// </param>
+    /// <param name="timeProvider">the clock, the one of the system by default</param>
+    public SsfOutboxAdministration(ISsfOutboxStore outbox, ISsfTransmitterAuthorizer authorizer, string issuer, Action? requeued = null,
+            TimeProvider? timeProvider = null)
     {
         ArgumentNullException.ThrowIfNull(outbox);
+        ArgumentNullException.ThrowIfNull(authorizer);
+        ArgumentNullException.ThrowIfNull(issuer);
         _outbox = outbox;
+        _authorizer = authorizer;
+        _issuer = issuer;
         _requeued = requeued ?? (() => { });
         _timeProvider = timeProvider ?? TimeProvider.System;
+    }
+
+    private ValueTask CheckAsync(SsfTransmitterOperation operation, string? streamId, CancellationToken cancellationToken)
+    {
+        return _authorizer.CheckAsync(operation, new SsfAuthorizationContext(_issuer, null, streamId), cancellationToken);
     }
 
     /// <summary>
     /// How many entries the transmitter has of each kind of delivery in each status; a status
     /// without entries is missing.
     /// </summary>
-    public ValueTask<IReadOnlyDictionary<(bool Pushed, SsfOutboxStatus Status), long>> CountsAsync(CancellationToken cancellationToken = default)
+    public async ValueTask<IReadOnlyDictionary<(bool Pushed, SsfOutboxStatus Status), long>> CountsAsync(CancellationToken cancellationToken = default)
     {
-        return _outbox.CountAsync(cancellationToken);
+        await CheckAsync(SsfTransmitterOperation.OutboxRead, null, cancellationToken).ConfigureAwait(false);
+        return await _outbox.CountAsync(cancellationToken).ConfigureAwait(false);
     }
 
     /// <summary>
@@ -57,20 +95,23 @@ public sealed class SsfOutboxAdministration
     /// <param name="status">the status of the entries</param>
     /// <param name="limit">how many entries to return at most</param>
     /// <param name="cancellationToken">cancels the call</param>
-    public ValueTask<IReadOnlyList<SsfOutboxEntry>> EntriesAsync(SsfOutboxStatus status, int limit, CancellationToken cancellationToken = default)
+    public async ValueTask<IReadOnlyList<SsfOutboxEntry>> EntriesAsync(SsfOutboxStatus status, int limit, CancellationToken cancellationToken = default)
     {
         ArgumentOutOfRangeException.ThrowIfLessThan(limit, 1);
-        return _outbox.FindByStatusAsync(status, limit, cancellationToken);
+        await CheckAsync(SsfTransmitterOperation.OutboxRead, null, cancellationToken).ConfigureAwait(false);
+        return await _outbox.FindByStatusAsync(status, limit, cancellationToken).ConfigureAwait(false);
     }
 
     /// <summary>
     /// The entry of a stream with a <c>jti</c>, <see langword="null"/> if the transmitter has none.
     /// </summary>
-    public ValueTask<SsfOutboxEntry?> EntryAsync(string streamId, string jti, CancellationToken cancellationToken = default)
+    public async ValueTask<SsfOutboxEntry?> EntryAsync(string streamId, string jti, CancellationToken cancellationToken = default)
     {
         ArgumentNullException.ThrowIfNull(streamId);
         ArgumentNullException.ThrowIfNull(jti);
-        return _outbox.FindAsync(streamId, jti, cancellationToken);
+        // before the answer: whoever may not look does not learn whether it is there
+        await CheckAsync(SsfTransmitterOperation.OutboxRead, streamId, cancellationToken).ConfigureAwait(false);
+        return await _outbox.FindAsync(streamId, jti, cancellationToken).ConfigureAwait(false);
     }
 
     /// <summary>
@@ -84,6 +125,7 @@ public sealed class SsfOutboxAdministration
     {
         ArgumentNullException.ThrowIfNull(streamId);
         ArgumentNullException.ThrowIfNull(jti);
+        await CheckAsync(SsfTransmitterOperation.OutboxRetry, streamId, cancellationToken).ConfigureAwait(false);
         if (await _outbox.FindAsync(streamId, jti, cancellationToken).ConfigureAwait(false) is not { Status: SsfOutboxStatus.Dead or SsfOutboxStatus.Delivered } entry)
         {
             return false;
@@ -109,6 +151,7 @@ public sealed class SsfOutboxAdministration
     {
         ArgumentNullException.ThrowIfNull(streamId);
         ArgumentNullException.ThrowIfNull(jti);
+        await CheckAsync(SsfTransmitterOperation.OutboxDelete, streamId, cancellationToken).ConfigureAwait(false);
         if (await _outbox.FindAsync(streamId, jti, cancellationToken).ConfigureAwait(false) is null)
         {
             return false;

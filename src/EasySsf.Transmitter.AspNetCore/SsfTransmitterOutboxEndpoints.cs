@@ -49,16 +49,37 @@ public static class SsfTransmitterOutboxEndpoints
         ArgumentException.ThrowIfNullOrWhiteSpace(pattern);
         RouteGroupBuilder group = endpoints.MapGroup(pattern);
         group.RequireAuthorization();
-        group.MapGet("", (RequestDelegate)OverviewAsync).WithDisplayName("SSF transmitter outbox");
-        group.MapGet("/{streamId}/{jti}", (RequestDelegate)EntryAsync).WithDisplayName("SSF transmitter outbox entry");
-        group.MapPost("/{streamId}/{jti}/retry", (RequestDelegate)RetryAsync).WithDisplayName("SSF transmitter outbox retry");
-        group.MapDelete("/{streamId}/{jti}", (RequestDelegate)DeleteAsync).WithDisplayName("SSF transmitter outbox delete");
+        group.MapGet("", Guarded(OverviewAsync)).WithDisplayName("SSF transmitter outbox");
+        group.MapGet("/{streamId}/{jti}", Guarded(EntryAsync)).WithDisplayName("SSF transmitter outbox entry");
+        group.MapPost("/{streamId}/{jti}/retry", Guarded(RetryAsync)).WithDisplayName("SSF transmitter outbox retry");
+        group.MapDelete("/{streamId}/{jti}", Guarded(DeleteAsync)).WithDisplayName("SSF transmitter outbox delete");
         return group;
     }
 
     private static SsfTransmitter Transmitter(HttpContext context)
     {
         return context.RequestServices.GetRequiredService<SsfTransmitter>();
+    }
+
+    /// <summary>
+    /// Answers a caller the authorizer of the transmitter does not let operate the outbox with 403
+    /// (<c>SsfTransmitterParts.Authorizer</c>), on top of the authorization of ASP.NET Core these
+    /// endpoints require.
+    /// </summary>
+    private static RequestDelegate Guarded(RequestDelegate handler)
+    {
+        return async context =>
+        {
+            try
+            {
+                await handler(context).ConfigureAwait(false);
+            }
+            catch (EasySsf.Transmitter.Auth.SsfAccessDeniedException) when (!context.Response.HasStarted)
+            {
+                // nothing of why: that is the authorizer's to log
+                await WriteAsync(context, StatusCodes.Status403Forbidden, null).ConfigureAwait(false);
+            }
+        };
     }
 
     private static (string StreamId, string Jti) Key(HttpContext context)
