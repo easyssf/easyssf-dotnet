@@ -231,6 +231,14 @@ public class SsfStreamRequestTests
         // the transmitter does not say which header it sends
         Assert.False(stream.Satisfies(SsfStreamRequest.Push(PushEndpoint, "Bearer secret", ["CaepSessionRevoked"], null)));
         Assert.False(new SsfStreamConfiguration(J("{}")).Satisfies(SsfStreamRequest.Poll([], null)));
+        // or sends another one than the receiver asks for, of the same length or not
+        SsfStreamConfiguration authorized = new(J("{\"delivery\":{\"method\":\"urn:ietf:rfc:8935\",\"endpoint_url\":\"" + PushEndpoint
+            + "\",\"authorization_header\":\"Bearer secret\"},\"events_requested\":[\"" + SsfEventTypes.CaepSessionRevoked + "\"]}"));
+        foreach (string other in new[] { "Bearer secreT", "Bearer secret2", "Bearer", "Bearer s\u00e9cret" })
+        {
+            Assert.False(authorized.Satisfies(SsfStreamRequest.Push(PushEndpoint, other, ["CaepSessionRevoked"], null)), other);
+        }
+        Assert.True(authorized.Satisfies(SsfStreamRequest.Push(PushEndpoint, "Bearer secret", ["CaepSessionRevoked"], null)));
     }
 
     [Fact]

@@ -162,6 +162,12 @@ public sealed record SsfStreamConfiguration
     /// </summary>
     public SsfStreamRequest Request => SsfStreamRequest.From(Claims);
 
+    private static bool SameSecret(string expected, string? actual)
+    {
+        return actual is not null && System.Security.Cryptography.CryptographicOperations.FixedTimeEquals(
+            System.Text.Encoding.UTF8.GetBytes(expected), System.Text.Encoding.UTF8.GetBytes(actual));
+    }
+
     /// <summary>
     /// Whether the stream is what a receiver asks for: the delivery goes the same way to the same
     /// place, with the <c>Authorization</c> header that is asked for, if one is; the events
@@ -182,7 +188,8 @@ public sealed record SsfStreamConfiguration
             {
                 return false;
             }
-            if (requested.AuthorizationHeader is { } header && header != delivery!.AuthorizationHeader)
+            // a secret: compared without saying how much of it is the same by the time it takes
+            if (requested.AuthorizationHeader is { } header && !SameSecret(header, delivery!.AuthorizationHeader))
             {
                 return false;
             }

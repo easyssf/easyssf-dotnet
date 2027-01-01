@@ -19,6 +19,10 @@ prereleases follow the Java development line (`0.7.0-alpha.N` alongside `0.7.0-S
 
 ### Security
 
+- `SsfStreamConfiguration.Satisfies` compares the `authorization_header` of a push delivery in
+  constant time, as the push endpoint does with the header of a request. The receiver asks it
+  whether the stream a transmitter returned is the one it wants, with the header it expects.
+  Found in the JavaScript port of the library.
 - **MySQL and MariaDB can treat distinct event IDs as duplicates.** Their default collations match
   `order-A` and `order-a`, so the receiver acknowledged the second SET without running its
   handlers, and a revocation could apply to another session. The database stores now check how
