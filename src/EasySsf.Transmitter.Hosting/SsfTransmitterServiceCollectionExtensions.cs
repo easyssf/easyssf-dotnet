@@ -138,6 +138,8 @@ public static class SsfTransmitterServiceCollectionExtensions
                 Logger = provider.GetService<ILogger<SsfTransmitter>>(),
                 VerificationListener = provider.GetService<ISsfVerificationListener>(),
                 EventFilter = provider.GetService<ISsfStreamEventFilter>(),
+                // where the endpoints are, if the application serves them itself
+                MetadataProvider = provider.GetService<ISsfTransmitterMetadataProvider>(),
                 // who may operate the transmitter, if the application says
                 Authorizer = provider.GetService<ISsfTransmitterAuthorizer>() ?? SsfTransmitterAuthorizers.AllowAll,
                 // every listener the application registered

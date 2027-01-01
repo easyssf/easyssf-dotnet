@@ -117,6 +117,13 @@ prereleases follow the Java development line (`0.7.0-alpha.N` alongside `0.7.0-S
 
 ### Added
 
+- Experimental transmitter: **where the endpoints are is a part an application replaces**, as in
+  easyssf for Java. An `ISsfTransmitterMetadataProvider` (`SsfTransmitterParts.MetadataProvider`,
+  or a service of that type) makes the metadata a transmitter publishes and names the poll
+  endpoint of a stream, for an application that serves the endpoints itself at paths of its own;
+  `DefaultSsfTransmitterMetadataProvider` and `SsfTransmitterEndpointPaths` are the paths
+  `SsfTransmitterEndpoints` serves. Metadata of another issuer than the one of the settings is
+  refused.
 - Experimental transmitter: **an authorizer for the pushes**, as in easyssf for Java. An
   `ISsfPushAuthorizer` sends the request of a push in the way its receiver takes it for
   authorized, with a token the transmitter gets for itself or a proof with a nonce for instance,

@@ -12,6 +12,7 @@ using EasySsf.Core.Stream;
 using EasySsf.Core.Support;
 using EasySsf.Transmitter.Auth;
 using EasySsf.Transmitter.Delivery;
+using EasySsf.Transmitter.Http;
 using EasySsf.Transmitter.Metrics;
 using EasySsf.Transmitter.Outbox;
 using EasySsf.Transmitter.Registration;
@@ -85,6 +86,14 @@ public sealed class SsfTransmitterParts
     /// with the stream, in clear text.
     /// </summary>
     public ISsfSecretStore SecretStore { get; init; } = SsfSecretStores.Plain;
+
+    /// <summary>
+    /// Makes the metadata the transmitter publishes and says where a stream is polled: what
+    /// serves the endpoints at paths of its own replaces it. By default the paths
+    /// <see cref="SsfTransmitterEndpoints"/> serves
+    /// (<see cref="DefaultSsfTransmitterMetadataProvider"/>).
+    /// </summary>
+    public ISsfTransmitterMetadataProvider? MetadataProvider { get; init; }
 
     /// <summary>
     /// Decides whether an event about a subject is one for a stream at all, on top of what its
@@ -166,12 +175,12 @@ public sealed class SsfTransmitter : IAsyncDisposable
     /// <summary>
     /// The endpoint to add a subject (SSF 1.0, section 8.1.3.2), below the issuer.
     /// </summary>
-    public const string AddSubjectPath = "/subjects/add";
+    public const string AddSubjectPath = SsfTransmitterEndpointPaths.AddSubject;
 
     /// <summary>
     /// The endpoint to remove a subject (SSF 1.0, section 8.1.3.3), below the issuer.
     /// </summary>
-    public const string RemoveSubjectPath = "/subjects/remove";
+    public const string RemoveSubjectPath = SsfTransmitterEndpointPaths.RemoveSubject;
 
     private readonly ISsfStreamStore _streams;
 
@@ -196,6 +205,8 @@ public sealed class SsfTransmitter : IAsyncDisposable
     private readonly ISsfTransmitterAuthorizer _authorizer;
 
     private readonly ISsfStreamEventFilter? _eventFilter;
+
+    private readonly ISsfTransmitterMetadataProvider _metadataProvider;
 
     private readonly SsfOutboxDrainer _pushDrainer;
 
@@ -280,25 +291,13 @@ public sealed class SsfTransmitter : IAsyncDisposable
         _applicationDrainers = drainers;
         // an alias, a URI, or the name of an event family for all its event types
         EventsSupported = SsfEventTypes.ResolveAll(settings.EventsSupported);
-        SsfTransmitterMetadata.Builder metadata = SsfTransmitterMetadata.CreateBuilder(settings.Issuer)
-            .SpecVersion(SsfVersion.Ssf10)
-            .JwksUri(Endpoint("/jwks"))
-            .DeliveryMethodsSupported(settings.DeliveryMethods)
-            .ConfigurationEndpoint(Endpoint("/streams"))
-            .StatusEndpoint(Endpoint("/status"))
-            .VerificationEndpoint(Endpoint("/verify"))
-            // how a receiver is authorized: a bearer token (RFC 6750) unless the settings say otherwise
-            .AuthorizationSchemes(settings.AuthorizationSchemes)
-            .DefaultSubjects(settings.DefaultSubjects);
-        if (settings.SubjectManagementEnabled)
+        _metadataProvider = parts.MetadataProvider ?? DefaultSsfTransmitterMetadataProvider.Instance;
+        Metadata = _metadataProvider.GetMetadata(settings) ?? throw new ArgumentException("The metadata provider made no metadata", nameof(parts));
+        if (!string.Equals(Metadata.Issuer, settings.Issuer, StringComparison.Ordinal))
         {
-            // both are optional (SSF 1.0, section 7.1): a transmitter whose receivers do not manage
-            // subjects names neither. The specification does not say where they are, a receiver
-            // has them from here; its examples have a colon in the path (/subjects:add), which
-            // some HTTP clients and proxies send percent-encoded, so these have none
-            metadata.AddSubjectEndpoint(Endpoint(AddSubjectPath)).RemoveSubjectEndpoint(Endpoint(RemoveSubjectPath));
+            // a receiver holds the issuer of the metadata against the one it asked for (SSF 1.0, section 7.2.3)
+            throw new ArgumentException("The metadata provider made metadata of another issuer than the one of the settings", nameof(parts));
         }
-        Metadata = metadata.Build();
         if (settings.Profiles.Contains(SsfProfile.SseCaep))
         {
             // the metadata of SSF 1.0 without what the drafts did not have, and with the
@@ -534,9 +533,17 @@ public sealed class SsfTransmitter : IAsyncDisposable
 
     private DateTimeOffset Now => Settings.TimeProvider.GetUtcNow();
 
-    private Uri Endpoint(string path)
+    /// <summary>
+    /// Where a receiver polls a stream, as whatever serves the endpoints says.
+    /// </summary>
+    private Uri PollEndpoint(string streamId)
     {
-        return new Uri(Settings.Issuer + path);
+        Uri endpoint = _metadataProvider.GetPollEndpoint(Settings, streamId);
+        if (endpoint is null || !endpoint.IsAbsoluteUri)
+        {
+            throw new InvalidOperationException("The metadata provider named no poll endpoint for a stream");
+        }
+        return endpoint;
     }
 
     // ---- lifecycle
@@ -1232,7 +1239,7 @@ public sealed class SsfTransmitter : IAsyncDisposable
     private SsfStreamConfiguration Configuration(SsfEventStream stream, SsfReceiverRegistration? registration)
     {
         // the poll endpoint is the transmitter's to say
-        SsfStreamDelivery delivery = stream.Delivery.IsPoll ? stream.Delivery.WithEndpointUrl(Endpoint("/poll/" + stream.StreamId)) : stream.Delivery;
+        SsfStreamDelivery delivery = stream.Delivery.IsPoll ? stream.Delivery.WithEndpointUrl(PollEndpoint(stream.StreamId)) : stream.Delivery;
         return SsfStreamConfiguration.CreateBuilder(stream.Request)
             .StreamId(stream.StreamId)
             .Issuer(Settings.Issuer)

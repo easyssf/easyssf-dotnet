@@ -61,6 +61,25 @@ an endpoint at all, without looking anything up.
 which is how the tests run the receiver of this repository against it
 (`SsfTransmitterReceiverTests`).
 
+### Endpoints at paths of its own
+
+The transmitter itself knows nothing of HTTP paths. Where its endpoints are is said by an
+`ISsfTransmitterMetadataProvider`, which makes the metadata it publishes and names the poll
+endpoint a receiver finds in the `delivery` of its stream. By default that is
+`DefaultSsfTransmitterMetadataProvider`, with the paths `SsfTransmitterEndpoints` serves
+(`SsfTransmitterEndpointPaths`: `/jwks`, `/streams`, `/status`, `/subjects/add`,
+`/subjects/remove`, `/verify`, `/poll/{stream_id}`). An application that serves the endpoints
+itself, and calls the transmitter for each (`CreateStreamAsync`, `PollAsync`, ...), replaces it:
+
+```csharp
+new SsfTransmitter(settings, signer, new SsfTransmitterParts { MetadataProvider = new PathsOfThisApplication() });
+```
+
+The provider has to go with what serves the endpoints: `SsfTransmitterEndpoints`,
+`MapSsfTransmitter()` and `UseSsfTransmitters()` serve the default paths whatever the metadata
+says. Metadata of another issuer than the one of the settings is refused, as a receiver holds the
+issuer of the metadata against the one it asked for (SSF 1.0, section 7.2.3).
+
 ### Several transmitters, one per tenant
 
 A transmitter is one issuer. An application with tenants has a transmitter for each, with its own
@@ -1068,7 +1087,7 @@ Compared with the transmitter of easyssf for Java, this version leaves out:
   identifier; and the counts and lists of the entries of the application for whoever operates
   the transmitter;
 - parts an application replaces there: the delivery of SETs as a whole, the poll service (long
-  polling), the paths of the endpoints, the threads;
+  polling), the threads;
 - rotation of the signing key beyond `SsfSetSigner.Retiring`, and an interface for a tracer of
   its own (`SsfTransmitterObservations` there): the activities of .NET are what a tracer listens
   to here;

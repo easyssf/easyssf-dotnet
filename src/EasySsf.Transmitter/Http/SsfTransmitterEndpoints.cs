@@ -110,9 +110,10 @@ public sealed class SsfTransmitterEndpoints
     /// The endpoints below an issuer, but for the poll endpoint, which ends with the identifier
     /// of a stream.
     /// </summary>
-    private static readonly string[] Endpoints = ["/jwks", "/streams", "/status", SsfTransmitter.AddSubjectPath, SsfTransmitter.RemoveSubjectPath, "/verify"];
+    private static readonly string[] Endpoints = [SsfTransmitterEndpointPaths.Jwks, SsfTransmitterEndpointPaths.Configuration, SsfTransmitterEndpointPaths.Status, SsfTransmitterEndpointPaths.AddSubject,
+        SsfTransmitterEndpointPaths.RemoveSubject, SsfTransmitterEndpointPaths.Verification];
 
-    private const string PollPath = "/poll";
+    private const string PollPath = SsfTransmitterEndpointPaths.Poll;
 
     private readonly ISsfTransmitterResolver _transmitters;
 
@@ -215,7 +216,7 @@ public sealed class SsfTransmitterEndpoints
     /// <param name="Legacy">whether it is the metadata of the legacy profile</param>
     private sealed record Target(SsfTransmitter Transmitter, string? Endpoint, bool Legacy)
     {
-        internal bool IsPublic => Endpoint is null or "/jwks";
+        internal bool IsPublic => Endpoint is null or SsfTransmitterEndpointPaths.Jwks;
     }
 
     /// <summary>
@@ -398,7 +399,7 @@ public sealed class SsfTransmitterEndpoints
         {
             return PublicDocument(request, method, () => JsonObject.Create(transmitter.Metadata.Claims)!);
         }
-        if (endpoint == "/jwks")
+        if (endpoint == SsfTransmitterEndpointPaths.Jwks)
         {
             return PublicDocument(request, method, () => transmitter.JwkSet);
         }
@@ -446,7 +447,7 @@ public sealed class SsfTransmitterEndpoints
         string? streamId = Query(request.Url, "stream_id");
         switch (endpoint)
         {
-            case "/streams":
+            case SsfTransmitterEndpointPaths.Configuration:
                 switch (method)
                 {
                     case "GET":
@@ -478,7 +479,7 @@ public sealed class SsfTransmitterEndpoints
                     default:
                         return NotAllowed("GET, POST, PATCH, PUT, DELETE");
                 }
-            case "/status":
+            case SsfTransmitterEndpointPaths.Status:
                 if (method == "GET")
                 {
                     return Json(200, (await transmitter.GetStatusAsync(name, streamId ?? throw new SsfTransmitterException(400, "stream_id is required"),
@@ -491,7 +492,7 @@ public sealed class SsfTransmitterEndpoints
                 return !manage ? Forbidden() : Json(200, (await transmitter.UpdateStatusAsync(name, Body(request), cancellationToken).ConfigureAwait(false)).ToJsonObject());
             case SsfTransmitter.AddSubjectPath:
             case SsfTransmitter.RemoveSubjectPath:
-            case "/verify":
+            case SsfTransmitterEndpointPaths.Verification:
                 if (method != "POST")
                 {
                     return NotAllowed("POST");
@@ -500,7 +501,7 @@ public sealed class SsfTransmitterEndpoints
                 {
                     return Forbidden();
                 }
-                if (endpoint == "/verify")
+                if (endpoint == SsfTransmitterEndpointPaths.Verification)
                 {
                     await transmitter.VerifyAsync(name, Body(request), cancellationToken).ConfigureAwait(false);
                     return SsfEndpointResponse.Empty(204);
@@ -513,10 +514,10 @@ public sealed class SsfTransmitterEndpoints
                 await transmitter.RemoveSubjectAsync(name, Body(request), cancellationToken).ConfigureAwait(false);
                 return SsfEndpointResponse.Empty(204);
             default:
-                if (endpoint.StartsWith("/poll/", StringComparison.Ordinal) && endpoint.Length > "/poll/".Length)
+                if (endpoint.StartsWith((PollPath + "/"), StringComparison.Ordinal) && endpoint.Length > (PollPath + "/").Length)
                 {
                     return (method != "POST") ? NotAllowed("POST")
-                        : Json(200, await transmitter.PollAsync(name, Uri.UnescapeDataString(endpoint["/poll/".Length..]), Body(request), cancellationToken)
+                        : Json(200, await transmitter.PollAsync(name, Uri.UnescapeDataString(endpoint[(PollPath + "/").Length..]), Body(request), cancellationToken)
                             .ConfigureAwait(false));
                 }
                 return SsfEndpointResponse.Empty(404);
