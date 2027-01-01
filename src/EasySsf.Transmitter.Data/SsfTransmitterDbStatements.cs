@@ -167,10 +167,15 @@ public class SsfTransmitterDbStatements
     /// <summary>
     /// Takes one entry for a node if it is still due and unclaimed; of two that try, one changes a
     /// row.
-    /// <para>Parameters: CLAIM_TOKEN, CLAIMED_UNTIL, ID, STATUS, now.</para>
+    /// <para>
+    /// The kind, as the entry was found before and may have gone the way of its stream since: a
+    /// look that pushes would hold an entry that is to be fetched, which nothing moves while it
+    /// is held.
+    /// </para>
+    /// <para>Parameters: CLAIM_TOKEN, CLAIMED_UNTIL, ID, KIND, STATUS, now.</para>
     /// </summary>
     public virtual string OutboxClaim => "UPDATE " + OutboxTable
-        + " SET CLAIM_TOKEN = ?, CLAIMED_UNTIL = ? WHERE ID = ? AND STATUS = ? AND (CLAIMED_UNTIL IS NULL OR CLAIMED_UNTIL <= ?)";
+        + " SET CLAIM_TOKEN = ?, CLAIMED_UNTIL = ? WHERE ID = ? AND KIND = ? AND STATUS = ? AND (CLAIMED_UNTIL IS NULL OR CLAIMED_UNTIL <= ?)";
 
     /// <summary>
     /// The identifiers of the oldest due entry of each stream that has nothing under way, the

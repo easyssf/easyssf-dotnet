@@ -1758,24 +1758,8 @@ public sealed class SsfTransmitter : IAsyncDisposable
         }
         if (!stream.Delivery.IsPush)
         {
-            // queued by a publisher that read the stream before it was polled: not given up, as it
-            // is one of the stream still. Nobody's again, and handed over with what else waits
-            // for the stream, under the lock streams are changed under and for the stream as it
-            // is then, which may be pushed to again by now
-            await _outbox.UpdateAsync(entry, cancellationToken).ConfigureAwait(false);
-            try
-            {
-                await ReconcileAsync(entry.StreamId, cancellationToken).ConfigureAwait(false);
-            }
-            catch (Exception ex) when (ex is not OperationCanceledException)
-            {
-                // a store that is away for a moment, or a lock that is not to be had: that is no
-                // attempt to push, so none is counted, and the SET is looked at again with the
-                // next look. The other streams of this look go on
-                _logger.LogWarning("Could not hand a SET of stream {StreamId} over to the poll, it is looked at again: {Reason}", entry.StreamId, SsfUris.ReasonOf(ex));
-                return SsfOutboxResult.Defer();
-            }
-            return SsfOutboxResult.Released;
+            // queued by a publisher that read the stream before it was polled
+            return await HandOverAsync(entry, cancellationToken).ConfigureAwait(false);
         }
         if (!entry.AboutStream && stream.Status == SsfStreamState.Paused)
         {
@@ -1843,6 +1827,15 @@ public sealed class SsfTransmitter : IAsyncDisposable
             _metrics.Pushed(Settings.Issuer, stream.Receiver, SsfPushMetricOutcome.Refused, took);
             _metrics.DeadLettered(Settings.Issuer, stream.Receiver, true, "refused");
         }
+        else if (await PolledNowAsync(entry, cancellationToken).ConfigureAwait(false) is { } handedOver)
+        {
+            // the push failed, and its stream became a polled one while it was under way: a
+            // change of a stream leaves the SET of such a push to the node that pushes. The rules
+            // of a push, the last attempt and the patience of the receiver, are not for it
+            outcome = handedOver;
+            tag = "handed_over";
+            _metrics.Pushed(Settings.Issuer, stream.Receiver, SsfPushMetricOutcome.Retry, took);
+        }
         else
         {
             // tried again after the next step of the backoff, or when the receiver said to come
@@ -1865,6 +1858,57 @@ public sealed class SsfTransmitter : IAsyncDisposable
             delivering?.SetStatus(ActivityStatusCode.Error);
         }
         return outcome;
+    }
+
+    /// <summary>
+    /// Hands a SET that waits to be pushed over to the poll, for a stream that is polled by now:
+    /// not given up, as it is one of the stream still. Nobody's again, and handed over with what
+    /// else waits for the stream, under the lock streams are changed under and for the stream as
+    /// it is then, which may be pushed to again by now.
+    /// </summary>
+    private async ValueTask<SsfOutboxResult> HandOverAsync(SsfOutboxEntry entry, CancellationToken cancellationToken)
+    {
+        await _outbox.UpdateAsync(entry, cancellationToken).ConfigureAwait(false);
+        try
+        {
+            await ReconcileAsync(entry.StreamId, cancellationToken).ConfigureAwait(false);
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException)
+        {
+            // a store that is away for a moment, or a lock that is not to be had: that is no
+            // attempt to push, so none is counted, and the SET is looked at again with the
+            // next look. The other streams of this look go on
+            _logger.LogWarning("Could not hand a SET of stream {StreamId} over to the poll, it is looked at again: {Reason}", entry.StreamId, SsfUris.ReasonOf(ex));
+            return SsfOutboxResult.Defer();
+        }
+        return SsfOutboxResult.Released;
+    }
+
+    /// <summary>
+    /// After a push that failed: the stream is looked at once more, and if it is polled by now the
+    /// SET is handed over, without an attempt counted. A SET the receiver refused is not asked
+    /// for: the receiver has seen it (RFC 8935, section 2.3).
+    /// </summary>
+    /// <returns>
+    /// what became of the SET if the failure is not one of a push any more; <see langword="null"/>
+    /// if the stream is pushed to still, or gone, and the push has failed as a push does
+    /// </returns>
+    private async ValueTask<SsfOutboxResult?> PolledNowAsync(SsfOutboxEntry entry, CancellationToken cancellationToken)
+    {
+        SsfEventStream? current;
+        try
+        {
+            current = await _streams.FindAsync(entry.StreamId, cancellationToken).ConfigureAwait(false);
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException)
+        {
+            // not known: put off without an attempt counted, as the attempt that would be
+            // counted may be the last one of a SET that is to be fetched
+            _logger.LogWarning("A push for stream {StreamId} failed and the stream could not be read, the SET is looked at again: {Reason}",
+                entry.StreamId, SsfUris.ReasonOf(ex));
+            return SsfOutboxResult.Defer();
+        }
+        return (current is not null && !current.Delivery.IsPush) ? await HandOverAsync(entry, cancellationToken).ConfigureAwait(false) : null;
     }
 
     /// <summary>

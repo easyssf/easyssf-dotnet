@@ -540,6 +540,14 @@ prereleases follow the Java development line (`0.7.0-alpha.N` alongside `0.7.0-S
 
 ### Fixed
 
+- Experimental transmitter: a push that failed for a stream that became a polled one while the
+  push was under way was treated by the rules of a push, given up after the last attempt or put
+  off for as long as the receiver asked, and the SET was never there to be fetched. The look
+  reads the stream once more after a push that failed and hands the SET over, without an attempt
+  counted; a SET the receiver refused is given up as before.
+- Experimental transmitter, on a database: a look that claims the entries it found one by one
+  claimed an entry that had gone to the poll with its stream in between, and held it as one to
+  push. `SsfTransmitterDbStatements.OutboxClaim` asks for the kind and has one parameter more.
 - Experimental transmitter: an `Authorization` header of a stream with a line break or another
   control character was taken for a header value by the pusher. Such a push is not sent and
   fails with "The Authorization header of the stream is no header value", as for every other

@@ -334,6 +334,64 @@ public sealed class DbSsfTransmitterStoresTests
     }
 
     /// <summary>
+    /// A look that claims the entries it found one by one claims an entry only while it is of the
+    /// kind it delivers: one that went to the poll with its stream between being found and being
+    /// claimed is not held by a look that pushes, which nothing would move while it is held.
+    /// </summary>
+    [Theory]
+    [MemberData(nameof(Databases))]
+    public async Task EntryThatChangedItsKindSinceItWasFoundIsNotClaimed(string kind)
+    {
+        await using TestDatabase database = await OpenAsync(kind);
+        DbSsfOutboxStore other = new(database.Db, Issuer, timeProvider: new Clock());
+        SsfTransmitterDbStatements statements = await SsfTransmitterDbStatements.OfAsync(database.Db, DbSsfTransmitterSchema.DefaultTablePrefix);
+        Assert.Contains(" AND KIND = ?", statements.OutboxClaim);
+        BeforeStatement db = new(database.Db, statements.OutboxClaim, () => other.RetargetAsync("stream-1", false).AsTask());
+        DbSsfOutboxStore outbox = new(db, Issuer, timeProvider: new Clock());
+        await outbox.AddAsync(Entry("stream-1", "moved"));
+
+        // every entry there is: a database that claims in one statement does not come by here
+        IReadOnlyList<SsfOutboxEntry> claimed = await outbox.DueAsync(T0, int.MaxValue);
+        Assert.True(db.Ran);
+        Assert.Empty(claimed);
+        Assert.False((await outbox.FindAsync("stream-1", "moved"))!.Pushed);
+        // nobody holds it: it is handed out to a poll, and goes with its stream again
+        Assert.Equal(["moved"], (await outbox.PendingAsync("stream-1", 10)).Select(entry => entry.Jti));
+        await outbox.RetargetAsync("stream-1", true);
+        Assert.Equal(["moved"], (await other.DueAsync(T0, int.MaxValue)).Select(entry => entry.Jti));
+    }
+
+    /// <summary>
+    /// A database that has something run right before a statement, once.
+    /// </summary>
+    private sealed class BeforeStatement(ISsfDbOperations db, string statement, Func<Task> before) : ISsfDbOperations
+    {
+        public bool Ran { get; private set; }
+
+        public async ValueTask<int> UpdateAsync(string sql, object?[] args, CancellationToken cancellationToken = default)
+        {
+            if (!Ran && sql == statement)
+            {
+                Ran = true;
+                await before();
+            }
+            return await db.UpdateAsync(sql, args, cancellationToken);
+        }
+
+        public ValueTask<IReadOnlyList<T>> QueryAsync<T>(string sql, int maxRows, Func<System.Data.Common.DbDataReader, T> mapper, object?[] args,
+                CancellationToken cancellationToken = default) => db.QueryAsync(sql, maxRows, mapper, args, cancellationToken);
+
+        public ValueTask<IReadOnlyList<T>> QueryAsync<T>(string sql, Func<System.Data.Common.DbDataReader, T> mapper, object?[] args,
+                CancellationToken cancellationToken = default) => db.QueryAsync(sql, mapper, args, cancellationToken);
+
+        public ValueTask ExecuteAsync(string sql, CancellationToken cancellationToken = default) => db.ExecuteAsync(sql, cancellationToken);
+
+        public ValueTask<bool> TableExistsAsync(string table, CancellationToken cancellationToken = default) => db.TableExistsAsync(table, cancellationToken);
+
+        public ValueTask<string?> DatabaseProductNameAsync(CancellationToken cancellationToken = default) => db.DatabaseProductNameAsync(cancellationToken);
+    }
+
+    /// <summary>
     /// Ends the statements that begin with a text the way a database ends one to break a
     /// deadlock, a number of times.
     /// </summary>

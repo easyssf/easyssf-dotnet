@@ -440,8 +440,10 @@ A SET is signed when its event is published and goes into the outbox. From there
   changed under and for the stream as it is then. If that fails, the SET is looked at again with
   the next look, and no attempt is counted. A push that is under way when its stream becomes a
   polled one is finished first, on a database: if the receiver takes the SET it is delivered and
-  not offered to the poll as well, and if the push fails the SET is handed over with the next look
-  at it.
+  not offered to the poll as well, and if the push fails the look reads the stream once more and
+  hands the SET over, without an attempt counted, so that the last attempt of a push does not
+  give up a SET that is to be fetched. A SET the receiver refused is given up all the same: the
+  receiver has seen it.
 - **A SET nobody takes** is given up after `PendingMaxAge`, three days, pushed or polled: without
   that the outbox of a stream whose receiver never comes back grows for good. It is kept as a
   dead letter like any other, and can be tried again, see

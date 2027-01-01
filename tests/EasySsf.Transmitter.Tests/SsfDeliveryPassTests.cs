@@ -167,6 +167,73 @@ public sealed class SsfDeliveryPassTests
         Assert.Contains(pusher.Pushed, push => push.Set == "a.b.c");
     }
 
+    /// <summary>
+    /// A pusher that does something while a push is under way, and answers as a test says.
+    /// </summary>
+    private sealed class WhilePushing : ISsfSetPusher
+    {
+        public Func<Task>? Then { get; set; }
+
+        public SsfPushResult Answer { get; set; } = new(SsfPushOutcome.Failed, "The receiver answered with status 503", TimeSpan.FromDays(30));
+
+        public int Pushes { get; private set; }
+
+        public async Task<SsfPushResult> PushAsync(Uri endpoint, string? authorizationHeader, string set, CancellationToken cancellationToken = default)
+        {
+            Pushes++;
+            if (Then is { } then)
+            {
+                Then = null;
+                await then();
+            }
+            return Answer;
+        }
+    }
+
+    /// <summary>
+    /// A push fails, and its stream became a polled one while it was under way. The rules of a
+    /// push are not for that SET: with a single attempt allowed, and a receiver that asks for more
+    /// patience than a SET may wait, it would be given up and never be there to be fetched. It is
+    /// handed over, and no attempt is counted. A SET the receiver refused is given up all the
+    /// same: the receiver has seen it.
+    /// </summary>
+    [Fact]
+    public async Task PushThatFailsForAStreamThatBecamePolledMeanwhileHandsTheSetOverAndCostsNoAttempt()
+    {
+        using SsfSetSigner signer = SsfSetSigner.Generate();
+        TestClock clock = new();
+        foreach (bool refused in new[] { true, false })
+        {
+            WhilePushing pusher = new();
+            await using SsfTransmitter transmitter = await StartAsync(signer, pusher, clock, new SsfOutboxSettings { Backoff = [] }, "receiver");
+            string streamId = (await transmitter.StreamAdministration.GetStreamsAsync())[0].StreamId;
+            await transmitter.DeliverDueAsync();
+            await PublishAsync(transmitter, clock, 1);
+            pusher.Then = () => transmitter.UpdateStreamAsync("receiver",
+                SsfJson.Parse("{\"stream_id\":\"" + streamId + "\",\"delivery\":{\"method\":\"urn:ietf:rfc:8936\"}}"), false);
+            if (refused)
+            {
+                pusher.Answer = new SsfPushResult(SsfPushOutcome.Rejected, "The receiver refused the SET with invalid_key", null);
+            }
+
+            Assert.Equal(0, await transmitter.DeliverDueAsync());
+            Assert.Null(pusher.Then);
+            SsfOutboxEntry set = Assert.Single(await transmitter.Outbox.ListAsync(), entry => entry.EventType == SsfEventTypes.CaepSessionRevoked);
+            if (refused)
+            {
+                Assert.Equal((SsfOutboxStatus.Dead, 1, SsfOutboxDeadLetterCause.Handler), (set.Status, set.Attempts, set.DeadLetterCause!.Value));
+                continue;
+            }
+            Assert.Equal((SsfOutboxStatus.Pending, 0, false), (set.Status, set.Attempts, set.Pushed));
+            System.Text.Json.Nodes.JsonObject polled = await transmitter.PollAsync("receiver", streamId, SsfJson.Parse("{\"returnImmediately\":true}"));
+            Assert.Contains(set.Jti, polled["sets"]!.AsObject().Select(handedOut => handedOut.Key));
+            // and nothing pushes it any more
+            int pushes = pusher.Pushes;
+            await transmitter.DeliverDueAsync();
+            Assert.Equal(pushes, pusher.Pushes);
+        }
+    }
+
     // ---- several receivers
 
     [Fact]

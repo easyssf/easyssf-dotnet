@@ -171,7 +171,7 @@ public sealed class DbSsfOutboxStore : ISsfOutboxStore
             foreach (string id in candidates)
             {
                 // one node gets the row: the others find it claimed
-                claimed += await UpdateAsync(statements.OutboxClaim, [token, until, id, pending, clock], cancellationToken).ConfigureAwait(false);
+                claimed += await UpdateAsync(statements.OutboxClaim, [token, until, id, kind, pending, clock], cancellationToken).ConfigureAwait(false);
             }
             if (claimed == 0)
             {
