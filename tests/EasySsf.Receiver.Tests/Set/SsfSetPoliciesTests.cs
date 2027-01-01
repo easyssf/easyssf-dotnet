@@ -112,6 +112,16 @@ public sealed class SsfSetPoliciesTests : IDisposable
         // a family that is not registered is none
         Assert.Throws<ArgumentException>(() => SsfSetMaxAgePolicy.CreateBuilder().MaxAgeOf("not-registered", TimeSpan.FromMinutes(5)));
         Assert.Throws<ArgumentException>(() => SsfSetMaxAgePolicy.CreateBuilder().MaxAge("NoSuchAlias", TimeSpan.FromMinutes(5)));
+        // nor is what ends like a namespace and is the start of no URI
+        foreach (string noNamespace in new[] { "foo/", "/", ":", "caep events:", "1abc:" })
+        {
+            ArgumentException refused = Assert.Throws<ArgumentException>(() => SsfSetMaxAgePolicy.CreateBuilder().MaxAgeOf(noNamespace, TimeSpan.FromMinutes(5)));
+            Assert.Contains(noNamespace, refused.Message);
+            Assert.Throws<ArgumentException>(() => SsfSetMaxAgePolicy.CreateBuilder().MaxAgeOfNamespace(noNamespace, TimeSpan.FromMinutes(5)));
+        }
+        Assert.Throws<ArgumentException>(() => SsfSetMaxAgePolicy.CreateBuilder().MaxAgeOfNamespace("schemas.openid.net/secevent/", TimeSpan.FromMinutes(5)));
+        // what starts with a scheme is the start of URIs
+        Assert.False(SsfSetMaxAgePolicy.CreateBuilder().MaxAgeOf("urn:example:events:", TimeSpan.FromMinutes(5)).Build().IsEmpty);
         Assert.Throws<ArgumentOutOfRangeException>(() => SsfSetMaxAgePolicy.Of(TimeSpan.Zero));
         Assert.Throws<ArgumentOutOfRangeException>(() => SsfSetMaxAgePolicy.CreateBuilder().MaxAgeOf("Caep", TimeSpan.FromSeconds(-1)));
     }

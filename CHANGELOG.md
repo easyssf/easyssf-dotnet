@@ -283,7 +283,8 @@ prereleases follow the Java development line (`0.7.0-alpha.N` alongside `0.7.0-S
   what the URIs of the event types of an application start with, the longest first, and by event
   type; of several events in a SET the shortest limit holds, and no clock skew is added. Its
   builder reads the names a configuration has with `MaxAgeOf(name, maxAge)` and refuses a name
-  that is no event type, family or start of URIs, so that a limit is never one for nothing. Two
+  that is no event type, family or start of URIs, so that a limit is never one for nothing; what
+  URIs start with begins with a scheme, so `foo/` is refused as well, also by `MaxAgeOfNamespace`. Two
   policies with the same limits are equal. Nothing is refused by default: RFC 8417 does not limit
   the age of a SET, and a transmitter delivers one again with the `iat` it had.
 - `EasySsf:Receiver:SetValidation:MaxAge` and `SetValidation:EventMaxAge:<event or family>`, also

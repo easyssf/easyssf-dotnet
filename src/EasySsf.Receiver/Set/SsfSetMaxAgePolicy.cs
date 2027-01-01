@@ -234,6 +234,31 @@ public sealed class SsfSetMaxAgePolicy : ISsfSetPolicy, IEquatable<SsfSetMaxAgeP
         }
 
         /// <summary>
+        /// Whether a text starts with the scheme an absolute URI starts with (RFC 3986, section
+        /// 3.1): a letter, then letters, digits, <c>+</c>, <c>.</c> or <c>-</c>, then a colon.
+        /// </summary>
+        private static bool StartsWithAScheme(string text)
+        {
+            if (text.Length == 0 || !char.IsAsciiLetter(text[0]))
+            {
+                return false;
+            }
+            for (int i = 1; i < text.Length; i++)
+            {
+                char character = text[i];
+                if (character == ':')
+                {
+                    return true;
+                }
+                if (!char.IsAsciiLetterOrDigit(character) && character is not ('+' or '.' or '-'))
+                {
+                    return false;
+                }
+            }
+            return false;
+        }
+
+        /// <summary>
         /// How old a SET with an event may be whose type starts with a namespace.
         /// </summary>
         /// <param name="eventNamespace">
@@ -241,9 +266,21 @@ public sealed class SsfSetMaxAgePolicy : ISsfSetPolicy, IEquatable<SsfSetMaxAgeP
         /// application, <c>https://schemas.openid.net/secevent/wise/event-type/</c> for instance
         /// </param>
         /// <param name="maxAge">the age</param>
+        /// <exception cref="ArgumentException">
+        /// for a namespace that does not start with the scheme of a URI, <c>foo/</c> for instance,
+        /// as it is the start of no event type
+        /// </exception>
         public Builder MaxAgeOfNamespace(string eventNamespace, TimeSpan maxAge)
         {
             ArgumentException.ThrowIfNullOrWhiteSpace(eventNamespace);
+            // an event type is an absolute URI (RFC 8417, section 2.2), which starts with a
+            // scheme (RFC 3986, section 3.1): what starts otherwise is the start of no event
+            // type, and would be a limit for nothing
+            if (!StartsWithAScheme(eventNamespace))
+            {
+                throw new ArgumentException("The namespace must be what absolute URIs start with, a scheme at least: '" + eventNamespace + "'",
+                    nameof(eventNamespace));
+            }
             ByNamespace[eventNamespace] = Positive(maxAge);
             return this;
         }
