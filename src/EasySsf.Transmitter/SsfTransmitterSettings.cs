@@ -71,6 +71,24 @@ public sealed class SsfTransmitterSettings
     public IReadOnlyList<SsfDeliveryMethod> DeliveryMethods { get; init; } = [SsfDeliveryMethod.Push, SsfDeliveryMethod.Poll];
 
     /// <summary>
+    /// The <c>spec_urn</c>s of the <c>authorization_schemes</c> in the metadata (SSF 1.0, section
+    /// 7.1.1): how a receiver gets authorized to call the transmitter. A bearer token by default,
+    /// <c>urn:ietf:rfc:6750</c>; <c>urn:ietf:rfc:6749</c> for a transmitter whose receivers are
+    /// OAuth 2.0 clients, which the CAEP Interoperability Profile 1.0 asks for (section 2.3.7).
+    /// It is what the metadata says, and changes nothing about who is let in.
+    /// </summary>
+    /// <exception cref="ArgumentException">if one of them is empty</exception>
+    public IReadOnlyList<string> AuthorizationSchemes
+    {
+        get;
+        init
+        {
+            ArgumentNullException.ThrowIfNull(value);
+            field = value.Any(string.IsNullOrWhiteSpace) ? throw new ArgumentException("An authorization scheme is a URN", nameof(value)) : [.. value];
+        }
+    } = ["urn:ietf:rfc:6750"];
+
+    /// <summary>
     /// The versions of the protocol the transmitter speaks, SSF 1.0 by default. With
     /// <see cref="SsfProfile.SseCaep"/> it publishes the legacy metadata as well, at
     /// <c>/.well-known/sse-configuration</c>, and the receivers that are registered with that

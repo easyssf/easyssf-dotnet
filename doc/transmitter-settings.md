@@ -39,6 +39,7 @@ What it is and what it offers; this is what its metadata is made of.
 | `EventsSupported` | CAEP, RISC, SCIM | The event types the transmitter can send: aliases, URIs, or the name of an event family for all its event types. |
 | `DeliveryMethods` | `Push`, `Poll` | The delivery methods it offers. |
 | `Profiles` | `Ssf10` | The versions of the protocol it speaks. With `SseCaep` next to `Ssf10` it publishes the metadata of the legacy profile as well, and the receivers with that `Profile` get streams and SETs in the shape of the drafts, see [Receivers of the drafts](../src/EasySsf.Transmitter/README.md#receivers-of-the-drafts). |
+| `AuthorizationSchemes` | `urn:ietf:rfc:6750` | The `spec_urn`s of the `authorization_schemes` in the metadata (SSF 1.0, section 7.1.1): how a receiver gets authorized. `urn:ietf:rfc:6749` for a transmitter whose receivers are OAuth 2.0 clients, which the CAEP Interoperability Profile 1.0 asks for (section 2.3.7). It is what the metadata says and changes nothing about who is let in. |
 | `DefaultSubjects` | `ALL` | Whether a new stream has all subjects or none (`NONE`). |
 | `SubjectManagementEnabled` | `true` | Whether receivers add subjects to their streams and remove them. `false`: the transmitter has no Add Subject and no Remove Subject Endpoint (404) and its metadata names none, which SSF 1.0, section 7.1 allows. With `DefaultSubjects` `NONE` a stream then gets the events of the subjects the application registers for it itself only, which is warned of at the start. |
 

@@ -105,6 +105,12 @@ public sealed class SsfTransmitterParts
     /// Logs what the transmitter does; nothing if <see langword="null"/>.
     /// </summary>
     public ILogger<SsfTransmitter>? Logger { get; init; }
+
+    /// <summary>
+    /// Is told when a receiver asked for a verification event, after the event was queued;
+    /// nobody if <see langword="null"/>.
+    /// </summary>
+    public ISsfVerificationListener? VerificationListener { get; init; }
 }
 
 /// <summary>
@@ -195,6 +201,7 @@ public sealed class SsfTransmitter : IAsyncDisposable
         _subjects = parts.SubjectStore;
         _subjectMatcher = parts.SubjectMatcher;
         _registrations = parts.Registrations;
+        _verificationListener = parts.VerificationListener;
         _metrics = parts.Metrics;
         _outbox = parts.OutboxStore;
         _pusher = parts.Pusher;
@@ -212,8 +219,8 @@ public sealed class SsfTransmitter : IAsyncDisposable
             .ConfigurationEndpoint(Endpoint("/streams"))
             .StatusEndpoint(Endpoint("/status"))
             .VerificationEndpoint(Endpoint("/verify"))
-            // how a receiver is authorized: a bearer token (RFC 6750)
-            .AuthorizationSchemes(["urn:ietf:rfc:6750"])
+            // how a receiver is authorized: a bearer token (RFC 6750) unless the settings say otherwise
+            .AuthorizationSchemes(settings.AuthorizationSchemes)
             .DefaultSubjects(settings.DefaultSubjects);
         if (settings.SubjectManagementEnabled)
         {
@@ -241,6 +248,8 @@ public sealed class SsfTransmitter : IAsyncDisposable
     private static readonly string[] MembersOfSsf10 = ["spec_version", "status_endpoint", "authorization_schemes", "default_subjects"];
 
     private readonly JsonObject? _sseMetadata;
+
+    private readonly ISsfVerificationListener? _verificationListener;
 
     /// <summary>
     /// The transmitter metadata of the legacy profile, which is published at
@@ -1019,6 +1028,19 @@ public sealed class SsfTransmitter : IAsyncDisposable
             .ConfigureAwait(false);
         _metrics.VerificationRequested(Settings.Issuer, stream.Receiver);
         WakeUp();
+        if (_verificationListener is { } listener)
+        {
+            try
+            {
+                await listener.VerificationRequestedAsync(stream, cancellationToken).ConfigureAwait(false);
+            }
+            catch (Exception ex) when (ex is not OperationCanceledException || !cancellationToken.IsCancellationRequested)
+            {
+                // the event of the receiver is queued: what the application does about the
+                // request is its own. By its type, as what it throws are its words
+                _logger.LogWarning("The listener failed on the verification request for stream {StreamId}: {Reason}", stream.StreamId, ex.GetType().FullName);
+            }
+        }
     }
 
     /// <summary>

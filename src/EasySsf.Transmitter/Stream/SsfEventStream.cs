@@ -176,3 +176,18 @@ public sealed class InMemorySsfStreamStore : ISsfStreamStore
         }
     }
 }
+
+/// <summary>
+/// Is told when a receiver asked for a verification event (SSF 1.0, section 8.1.4.2), after the
+/// event was queued: for an application that does something of its own then. What it throws is
+/// logged by its type and does not fail the request of the receiver.
+/// </summary>
+public interface ISsfVerificationListener
+{
+    /// <summary>
+    /// A receiver asked for a verification event for its stream, and the event is queued.
+    /// </summary>
+    /// <param name="stream">the stream</param>
+    /// <param name="cancellationToken">cancels the call</param>
+    ValueTask VerificationRequestedAsync(SsfEventStream stream, CancellationToken cancellationToken = default);
+}

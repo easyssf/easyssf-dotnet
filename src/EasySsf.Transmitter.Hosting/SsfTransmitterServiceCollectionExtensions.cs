@@ -133,6 +133,7 @@ public static class SsfTransmitterServiceCollectionExtensions
                 SubjectMapper = provider.GetService<ISsfSubjectMapper>() ?? SsfMappers.IdentitySubjects,
                 EventMapper = provider.GetService<ISsfEventMapper>() ?? SsfMappers.IdentityEvents,
                 Logger = provider.GetService<ILogger<SsfTransmitter>>(),
+                VerificationListener = provider.GetService<ISsfVerificationListener>(),
             }));
         services.TryAddSingleton(provider =>
         {

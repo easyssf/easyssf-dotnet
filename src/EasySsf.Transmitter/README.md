@@ -371,6 +371,11 @@ pushed `VerifyStreamAfterCreationDelay` later, a second and a half, when the rec
 answer that tells it the stream; a stream that is polled has it with its first poll. A stream that
 starts disabled gets none.
 
+An application that does something of its own when a receiver asks for a verification event is
+told of it by an `ISsfVerificationListener` (`SsfTransmitterParts.VerificationListener`, or a
+service of that type), after the event was queued. What the listener throws is logged by its type
+and does not fail the request of the receiver.
+
 ### Streams whose receiver went quiet
 
 With an `InactivityTimeout`, of the transmitter or of the registration of a receiver, a stream

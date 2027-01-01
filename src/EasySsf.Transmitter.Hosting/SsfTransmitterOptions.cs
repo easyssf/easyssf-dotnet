@@ -39,6 +39,12 @@ public sealed class SsfTransmitterOptions
     public List<SsfDeliveryMethod> DeliveryMethods { get; } = [];
 
     /// <summary>
+    /// The <c>spec_urn</c>s of the <c>authorization_schemes</c> in the metadata. Empty, the
+    /// default, means a bearer token, <c>urn:ietf:rfc:6750</c>.
+    /// </summary>
+    public List<string> AuthorizationSchemes { get; } = [];
+
+    /// <summary>
     /// The versions of the protocol the transmitter speaks. Empty, the default, means SSF 1.0
     /// alone. With <c>SseCaep</c> next to <c>Ssf10</c> it publishes the metadata of the legacy
     /// profile as well, and the receivers with that <c>Profile</c> get streams and SETs in the
@@ -153,6 +159,7 @@ public sealed class SsfTransmitterOptions
             EventsSupported = (EventsSupported.Count > 0) ? [.. EventsSupported] : defaults.EventsSupported,
             DeliveryMethods = EffectiveDeliveryMethods,
             Profiles = EffectiveProfiles,
+            AuthorizationSchemes = (AuthorizationSchemes.Count > 0) ? [.. AuthorizationSchemes] : defaults.AuthorizationSchemes,
             DefaultSubjects = DefaultSubjects,
             SubjectManagementEnabled = SubjectManagementEnabled,
             MaxStreamsPerReceiver = MaxStreamsPerReceiver,

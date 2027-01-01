@@ -117,6 +117,11 @@ prereleases follow the Java development line (`0.7.0-alpha.N` alongside `0.7.0-S
 
 ### Added
 
+- Experimental transmitter: `SsfTransmitterSettings.AuthorizationSchemes`
+  (`EasySsf:Transmitter:AuthorizationSchemes`) says what the metadata names as the way a receiver
+  gets authorized, a bearer token by default and `urn:ietf:rfc:6749` for the CAEP
+  Interoperability Profile; and an `ISsfVerificationListener` is told when a receiver asked for a
+  verification event, after the event was queued.
 - Experimental transmitter: the legacy profile of the drafts that were published as the Shared
   Signals and Events Framework (`SsfProfile.SseCaep`), for receivers that never moved on, Apple
   Business Manager and Apple School Manager for instance. A transmitter that speaks it
