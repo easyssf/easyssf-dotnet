@@ -475,6 +475,12 @@ prereleases follow the Java development line (`0.7.0-alpha.N` alongside `0.7.0-S
 - Experimental transmitter: a verification event, and every other event about a stream, had no
   `txn`, which SSF 1.0, section 4.1.9 asks a transmitter to set; the conformance suite warns of
   it. Such an event is a transaction of its own now.
+- Experimental transmitter: a SET that waited to be pushed for a stream that is polled by now was
+  handed over to the poll for the stream as the look had read it, outside the lock streams are
+  changed under: a stream that was pushed to again in that moment was left with a SET for a poll
+  nobody makes. The hand-over happens under the lock now, for the stream as it is then. A
+  hand-over that failed, a store that is away for a moment, ended the whole look; it is logged by
+  the type of what was thrown, costs no attempt, and the other streams of the look go on.
 - Experimental transmitter: two nodes that looked through the outbox at the same moment each took
   a batch of the SETs of a stream and pushed them next to each other, so a receiver could get the
   SETs of its stream out of order. `ISsfOutboxStore.DueAsync` hands out the oldest SET of each

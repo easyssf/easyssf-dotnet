@@ -331,7 +331,11 @@ A SET is signed when its event is published and goes into the outbox. From there
   queued after it and is due goes out. With `DeliveryConcurrency` above one, several streams are
   pushed to at the same time, so that a receiver that is slow does not hold up the others. A look
   that used up its `TickBudget` takes no more and hands back what it did not get to; the first SET
-  is pushed whatever the budget.
+  is pushed whatever the budget. A SET that waits to be pushed for a stream that is polled by now,
+  queued in a transaction that committed after the stream was changed, is not given up: the look
+  hands it over to the poll with whatever else waits for that stream, under the lock streams are
+  changed under and for the stream as it is then. If that fails, the SET is looked at again with
+  the next look, and no attempt is counted.
 - **A SET nobody takes** is given up after `PendingMaxAge`, three days, pushed or polled: without
   that the outbox of a stream whose receiver never comes back grows for good. It is kept as a
   dead letter like any other, and can be tried again, see

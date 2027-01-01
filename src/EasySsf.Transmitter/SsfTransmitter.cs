@@ -1780,10 +1780,23 @@ public sealed class SsfTransmitter : IAsyncDisposable
         }
         if (!stream.Delivery.IsPush)
         {
-            // queued by a publisher that read the stream before it was polled: nobody's again, and
-            // with what else waits for the stream no work for the delivery any more
+            // queued by a publisher that read the stream before it was polled: not given up, as it
+            // is one of the stream still. Nobody's again, and handed over with what else waits
+            // for the stream, under the lock streams are changed under and for the stream as it
+            // is then, which may be pushed to again by now
             await _outbox.UpdateAsync(entry, cancellationToken).ConfigureAwait(false);
-            await _outbox.RetargetAsync(entry.StreamId, false, cancellationToken).ConfigureAwait(false);
+            try
+            {
+                await ReconcileAsync(entry.StreamId, cancellationToken).ConfigureAwait(false);
+            }
+            catch (Exception ex) when (ex is not OperationCanceledException)
+            {
+                // a store that is away for a moment, or a lock that is not to be had: that is no
+                // attempt to push, so none is counted, and the SET is looked at again with the
+                // next look. The other streams of this look go on
+                _logger.LogWarning("Could not hand a SET of stream {StreamId} over to the poll, it is looked at again: {Reason}", entry.StreamId, SsfUris.ReasonOf(ex));
+                return Delivery.Left;
+            }
             return Delivery.Settled;
         }
         if (!entry.AboutStream && stream.Status == SsfStreamState.Paused)

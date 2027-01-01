@@ -271,6 +271,93 @@ public sealed class SsfPublishAndDeliveryTests : IAsyncLifetime
         Assert.DoesNotContain(await outbox.ListAsync(), entry => !entry.AboutStream);
     }
 
+    private const string ToPoll = "{\"delivery\":{\"method\":\"urn:ietf:rfc:8936\"}}";
+
+    private const string ToPush = "{\"delivery\":{\"method\":\"urn:ietf:rfc:8935\",\"endpoint_url\":\"https://receiver.example/push\"}}";
+
+    /// <summary>
+    /// A transmitter with one pushed stream and a SET that waits to be pushed for it though the
+    /// stream is polled by now, as a SET that was queued in a transaction which committed after
+    /// the change of the stream: the change did not see it.
+    /// </summary>
+    private async Task<(SsfTransmitter Transmitter, string StreamId, string Jti)> WithASetToPushForAStreamThatIsPolledAsync(ChangingOutbox outbox,
+        RecordingPusher pusher)
+    {
+        SsfTransmitter transmitter = new(
+            new SsfTransmitterSettings(TransmitterFixture.Issuer)
+            {
+                EventsSupported = ["CaepSessionRevoked"],
+                // a single attempt: one that is counted gives the SET up
+                Outbox = new SsfOutboxSettings { Backoff = [] },
+            },
+            _fixture.Signer, new SsfTransmitterParts { OutboxStore = outbox, Pusher = pusher });
+        string streamId = (await transmitter.CreateStreamAsync("receiver", EasySsf.Core.Support.SsfJson.Parse(ToPush))).StreamId!;
+        await transmitter.UpdateStreamAsync("receiver", WithStreamId(ToPoll, streamId), false);
+        await transmitter.DeliverDueAsync();
+        pusher.Pushes.Clear();
+        DateTimeOffset now = DateTimeOffset.UtcNow;
+        await outbox.AddAsync(new SsfOutboxEntry(streamId, "late", "a.b.c", EasySsf.Core.Event.SsfEventTypes.CaepSessionRevoked, false, 0,
+            SsfOutboxStatus.Pending, 0, now, null, now, null, true));
+        return (transmitter, streamId, "late");
+    }
+
+    private static JsonElement WithStreamId(string request, string streamId)
+    {
+        return EasySsf.Core.Support.SsfJson.Parse("{\"stream_id\":\"" + streamId + "\"," + request[1..]);
+    }
+
+    /// <summary>
+    /// The hand-over to the poll may fail, a store that is away for a moment. That is no attempt
+    /// to push: with a single attempt allowed the SET would be given up without ever having been
+    /// pushed, and nothing would move it to the poll afterwards. The look goes on, and what it
+    /// logs quotes no text of the store.
+    /// </summary>
+    [Fact]
+    public async Task HandOverToThePollThatFailsCostsNoAttemptAndGivesNoSetUp()
+    {
+        ChangingOutbox outbox = new();
+        RecordingPusher pusher = new();
+        (SsfTransmitter transmitter, string streamId, string jti) = await WithASetToPushForAStreamThatIsPolledAsync(outbox, pusher);
+        await using SsfTransmitter disposed = transmitter;
+
+        outbox.FailNextRetarget = true;
+        Assert.Equal(0, await transmitter.DeliverDueAsync());
+        Assert.False(outbox.FailNextRetarget);
+        SsfOutboxEntry waiting = (await outbox.FindAsync(streamId, jti))!;
+        Assert.Equal(SsfOutboxStatus.Pending, waiting.Status);
+        Assert.Equal(0, waiting.Attempts);
+        Assert.Empty(pusher.Pushes);
+
+        // the store is back: the next look hands the SET over, and a poll has it
+        Assert.Equal(0, await transmitter.DeliverDueAsync());
+        Assert.Empty(pusher.Pushes);
+        JsonObject polled = await transmitter.PollAsync("receiver", streamId, EasySsf.Core.Support.SsfJson.Parse("{\"returnImmediately\":true}"));
+        Assert.Equal([jti], polled["sets"]!.AsObject().Select(set => set.Key));
+    }
+
+    /// <summary>
+    /// The SET is handed over for the stream as it is under the lock of the streams, not as the
+    /// look read it: a stream that is pushed to again by then keeps its SET to push, and no SET
+    /// waits for a poll nobody makes.
+    /// </summary>
+    [Fact]
+    public async Task SetIsHandedOverForTheStreamAsItIsThenAndNotAsTheLookReadIt()
+    {
+        ChangingOutbox outbox = new();
+        RecordingPusher pusher = new();
+        (SsfTransmitter transmitter, string streamId, string jti) = await WithASetToPushForAStreamThatIsPolledAsync(outbox, pusher);
+        await using SsfTransmitter disposed = transmitter;
+
+        // after the look read the stream as polled and let go of the SET, before it hands it over
+        outbox.AfterNextUpdate = async () => await transmitter.UpdateStreamAsync("receiver", WithStreamId(ToPush, streamId), false);
+        await transmitter.DeliverDueAsync();
+        Assert.Null(outbox.AfterNextUpdate);
+        SsfOutboxEntry waiting = (await outbox.FindAsync(streamId, jti))!;
+        Assert.True(waiting.Pushed || waiting.Status == SsfOutboxStatus.Delivered);
+        await transmitter.DeliverDueAsync();
+        Assert.Contains(pusher.Pushes, push => push.Set == "a.b.c");
+    }
+
     /// <summary>
     /// An outbox that lets a test do something right after one of its reads, and counts what a
     /// poll read of it.
@@ -350,11 +437,38 @@ public sealed class SsfPublishAndDeliveryTests : IAsyncLifetime
 
         public ValueTask<IReadOnlyList<SsfOutboxEntry>> DueAsync(DateTimeOffset now, int limit, IReadOnlyCollection<string>? exceptStreams = null, CancellationToken cancellationToken = default) => _store.DueAsync(now, limit, exceptStreams, cancellationToken);
 
-        public ValueTask<bool> UpdateAsync(SsfOutboxEntry entry, CancellationToken cancellationToken = default) => _store.UpdateAsync(entry, cancellationToken);
+        /// <summary>
+        /// Does something once, right after the next entry was written back.
+        /// </summary>
+        public Func<Task>? AfterNextUpdate { get; set; }
+
+        public async ValueTask<bool> UpdateAsync(SsfOutboxEntry entry, CancellationToken cancellationToken = default)
+        {
+            bool updated = await _store.UpdateAsync(entry, cancellationToken);
+            if (AfterNextUpdate is { } then)
+            {
+                AfterNextUpdate = null;
+                await then();
+            }
+            return updated;
+        }
 
         public ValueTask RemoveAsync(string streamId, string jti, CancellationToken cancellationToken = default) => _store.RemoveAsync(streamId, jti, cancellationToken);
 
-        public ValueTask RetargetAsync(string streamId, bool pushed, CancellationToken cancellationToken = default) => _store.RetargetAsync(streamId, pushed, cancellationToken);
+        /// <summary>
+        /// Whether the next move of what waits for a stream fails, as with a store that is away.
+        /// </summary>
+        public bool FailNextRetarget { get; set; }
+
+        public ValueTask RetargetAsync(string streamId, bool pushed, CancellationToken cancellationToken = default)
+        {
+            if (FailNextRetarget)
+            {
+                FailNextRetarget = false;
+                throw new InvalidOperationException("Host=db.internal;Database=outbox is away");
+            }
+            return _store.RetargetAsync(streamId, pushed, cancellationToken);
+        }
 
         public ValueTask HoldAsync(string streamId, CancellationToken cancellationToken = default) => _store.HoldAsync(streamId, cancellationToken);
 
