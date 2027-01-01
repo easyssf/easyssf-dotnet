@@ -46,6 +46,21 @@ public sealed class DbSsfTransmitterStoresTests
             status, 0, when, null, when, null, pushed);
     }
 
+    /// <summary>
+    /// Gives up the SETs that waited too long, the ones that are pushed and the ones that wait for a poll.
+    /// </summary>
+    private static async Task<IReadOnlyList<SsfOutboxEntry>> GiveUpAsync(ISsfOutboxStore outbox, DateTimeOffset createdBefore, DateTimeOffset now, string reason)
+    {
+        return [.. await outbox.GiveUpWaitingAsync(SsfOutboxKinds.Push, createdBefore, now, reason),
+            .. await outbox.GiveUpWaitingAsync(SsfOutboxKinds.Poll, createdBefore, now, reason)];
+    }
+
+    private static async Task PurgeAsync(ISsfOutboxStore outbox, DateTimeOffset deliveredBefore, DateTimeOffset deadBefore)
+    {
+        await outbox.PurgeAsync(SsfOutboxKinds.Push, deliveredBefore, deadBefore);
+        await outbox.PurgeAsync(SsfOutboxKinds.Poll, deliveredBefore, deadBefore);
+    }
+
     private sealed class Clock : TimeProvider
     {
         public DateTimeOffset Now { get; set; } = T0;
@@ -88,6 +103,124 @@ public sealed class DbSsfTransmitterStoresTests
     /// An installation that has the tables of version 2 gets the indexes of versions 3 and 4 and
     /// nothing else, and what is in its outbox stays.
     /// </summary>
+    private const string Webhooks = "orders-webhook";
+
+    /// <summary>
+    /// An entry of the application is none of the SETs: what is asked about the SETs of a stream,
+    /// and what changes them, passes it over, also where its owner has the name of a stream. A
+    /// receiver is never handed the payload of the application, and a paused stream holds nothing
+    /// of it.
+    /// </summary>
+    [Theory]
+    [MemberData(nameof(Databases))]
+    public async Task EntryOfTheApplicationIsNoneOfTheSetsOfAStream(string kind)
+    {
+        await using TestDatabase database = await OpenAsync(kind);
+        foreach (ISsfOutboxStore outbox in new ISsfOutboxStore[] { new InMemorySsfOutboxStore(), new DbSsfOutboxStore(database.Db, Issuer, timeProvider: new Clock()) })
+        {
+            await outbox.DiscardAsync("stream-1", true);
+            await outbox.RemoveAsync("stream-1", "order-1");
+            // the owner has the name of a stream, which nothing keeps an application from
+            Assert.True(await outbox.AddAsync(SsfOutboxEntry.Of(Webhooks, "stream-1", "order-1", "order.created", "{\"order\":1}", T0, "{\"tenant\":\"acme\"}")));
+            Assert.True(await outbox.AddAsync(Entry("stream-1", "jti-1", pushed: false)));
+
+            Assert.Equal(["jti-1"], (await outbox.WaitingAsync("stream-1", 10)).Select(entry => entry.Jti));
+            Assert.Equal(["jti-1"], (await outbox.PendingAsync("stream-1", 10)).Select(entry => entry.Jti));
+            Assert.Empty(await outbox.DueAsync(T0, 10));
+            SsfOutboxEntry set = Assert.Single(await outbox.ClaimDueAsync(SsfOutboxKinds.Poll, T0.AddDays(1), 10));
+            Assert.Equal("jti-1", set.Jti);
+            Assert.True(await outbox.UpdateAsync(set));
+
+            await outbox.HoldAsync("stream-1");
+            Assert.Equal(["stream-1"], await outbox.HeldStreamsAsync());
+            Assert.Equal(SsfOutboxStatus.Pending, (await outbox.FindAsync("stream-1", "order-1"))!.Status);
+            await outbox.ReleaseAsync("stream-1");
+            await outbox.RetargetAsync("stream-1", true);
+            Assert.Equal(Webhooks, (await outbox.FindAsync("stream-1", "order-1"))!.Kind);
+            Assert.True((await outbox.FindAsync("stream-1", "jti-1"))!.Pushed);
+
+            Assert.DoesNotContain(await outbox.FindByStatusAsync(SsfOutboxStatus.Pending, 10), entry => !entry.IsSet);
+            Assert.Equal(1, (await outbox.CountAsync()).Values.Sum());
+            Assert.Equal(["jti-1"], (await GiveUpAsync(outbox, T0.AddDays(1), T0.AddDays(1), "too old")).Select(entry => entry.Jti));
+            await PurgeAsync(outbox, T0.AddDays(9), T0.AddDays(9));
+            Assert.Null(await outbox.FindAsync("stream-1", "jti-1"));
+
+            // the stream is deleted with everything of it: the entry of the application stays
+            await outbox.DiscardAsync("stream-1", true);
+            SsfOutboxEntry order = (await outbox.FindAsync("stream-1", "order-1"))!;
+            Assert.Equal((Webhooks, "stream-1", "order-1", "order.created", "{\"order\":1}", "{\"tenant\":\"acme\"}", SsfOutboxStatus.Pending, false),
+                (order.Kind, order.Owner, order.CorrelationId, order.Type, order.Payload, order.Metadata, order.Status, order.IsSet));
+            Assert.DoesNotContain("order\":1", order.ToString());
+            await outbox.RemoveAsync("stream-1", "order-1");
+        }
+        // an entry of the application has a kind of its own, which a column can keep
+        Assert.Throws<ArgumentException>(() => SsfOutboxEntry.Of(SsfOutboxKinds.Push, "owner", "id", "type", "payload", T0));
+        Assert.Throws<ArgumentException>(() => SsfOutboxEntry.Of(SsfOutboxKinds.Poll, "owner", "id", "type", "payload", T0));
+        Assert.Throws<ArgumentException>(() => SsfOutboxEntry.Of(new string('k', 65), "owner", "id", "type", "payload", T0));
+        Assert.Throws<ArgumentException>(() => SsfOutboxEntry.Of(" ", "owner", "id", "type", "payload", T0));
+    }
+
+    /// <summary>
+    /// The entries of a kind of the application are handed out as the SETs are: of every owner the
+    /// oldest that is due, each kind by itself, and given up and removed by their kind.
+    /// </summary>
+    [Theory]
+    [MemberData(nameof(Databases))]
+    public async Task EntriesOfAKindAreHandedOutGivenUpAndRemovedByTheirKind(string kind)
+    {
+        await using TestDatabase database = await OpenAsync(kind);
+        foreach (ISsfOutboxStore outbox in new ISsfOutboxStore[] { new InMemorySsfOutboxStore(), new DbSsfOutboxStore(database.Db, Issuer, timeProvider: new Clock()) })
+        {
+            foreach (string owner in new[] { "shop-a", "shop-b", "stream-1" })
+            {
+                await outbox.DiscardAsync(owner, true);
+                foreach (string id in new[] { "order-1", "order-2", "mail-1" })
+                {
+                    await outbox.RemoveAsync(owner, id);
+                }
+            }
+            Assert.True(await outbox.AddAsync(SsfOutboxEntry.Of(Webhooks, "shop-a", "order-1", "order.created", "1", T0)));
+            Assert.True(await outbox.AddAsync(SsfOutboxEntry.Of(Webhooks, "shop-a", "order-2", "order.created", "2", T0.AddSeconds(1))));
+            Assert.True(await outbox.AddAsync(SsfOutboxEntry.Of(Webhooks, "shop-b", "order-1", "order.created", "3", T0.AddSeconds(2))));
+            Assert.True(await outbox.AddAsync(SsfOutboxEntry.Of("mail", "shop-a", "mail-1", "welcome", "4", T0)));
+            Assert.True(await outbox.AddAsync(Entry("stream-1", "jti-1")));
+            // once under its owner and its correlation identifier, whatever the kind
+            Assert.False(await outbox.AddAsync(SsfOutboxEntry.Of("mail", "shop-a", "order-1", "welcome", "5", T0)));
+
+            // the oldest of each owner, and nothing of an owner a look has tried
+            IReadOnlyList<SsfOutboxEntry> heads = await outbox.ClaimDueAsync(Webhooks, T0.AddMinutes(1), 10);
+            Assert.Equal([("shop-a", "order-1"), ("shop-b", "order-1")], heads.Select(entry => (entry.Owner, entry.CorrelationId)));
+            Assert.All(heads, entry => Assert.Equal(Webhooks, entry.Kind));
+            foreach (SsfOutboxEntry head in heads)
+            {
+                Assert.True(await outbox.UpdateAsync(head with { Status = SsfOutboxStatus.Delivered, Attempts = 1, SettledAt = T0.AddMinutes(1) }));
+            }
+            Assert.Empty(await outbox.ClaimDueAsync(Webhooks, T0.AddMinutes(1), 10, ["shop-a"]));
+            SsfOutboxEntry next = Assert.Single(await outbox.ClaimDueAsync(Webhooks, T0.AddMinutes(1), 10));
+            Assert.Equal("order-2", next.CorrelationId);
+            Assert.True(await outbox.UpdateAsync(next));
+            // the SETs and the other kind are each their own
+            Assert.Equal(["jti-1"], (await outbox.DueAsync(T0.AddMinutes(1), 10)).Select(entry => entry.Jti));
+            Assert.Equal(["mail-1"], (await outbox.ClaimDueAsync("mail", T0.AddMinutes(1), 10)).Select(entry => entry.CorrelationId));
+
+            // given up by its kind
+            await outbox.UpdateAsync((await outbox.FindAsync("shop-a", "mail-1"))!);
+            await outbox.UpdateAsync((await outbox.FindAsync("stream-1", "jti-1"))!);
+            SsfOutboxEntry old = Assert.Single(await outbox.GiveUpWaitingAsync(Webhooks, T0.AddHours(1), T0.AddHours(1), "too old"));
+            Assert.Equal((Webhooks, "order-2", SsfOutboxDeadLetterCause.PendingMaxAge), (old.Kind, old.CorrelationId, old.DeadLetterCause!.Value));
+            Assert.Equal(SsfOutboxStatus.Pending, (await outbox.FindAsync("shop-a", "mail-1"))!.Status);
+            Assert.Equal(SsfOutboxStatus.Pending, (await outbox.FindAsync("stream-1", "jti-1"))!.Status);
+
+            // and removed by its kind
+            await outbox.PurgeAsync("mail", T0.AddDays(9), T0.AddDays(9));
+            Assert.NotNull(await outbox.FindAsync("shop-a", "order-1"));
+            await outbox.PurgeAsync(Webhooks, T0.AddDays(9), T0.AddDays(9));
+            Assert.Null(await outbox.FindAsync("shop-a", "order-1"));
+            Assert.Null(await outbox.FindAsync("shop-a", "order-2"));
+            Assert.NotNull(await outbox.FindAsync("shop-a", "mail-1"));
+        }
+    }
+
     /// <summary>
     /// Why an entry was given up is kept with it, under the names the Java library keeps it, by a
     /// store in memory as by one on a database; an entry that is queued anew has none.
@@ -114,11 +247,11 @@ public sealed class DbSsfTransmitterStoresTests
             }
 
             // given up for its age: handed back as it is then, and kept so
-            SsfOutboxEntry old = Assert.Single(await outbox.GiveUpWaitingAsync(T0.AddDays(-3), T0, "Waited too long"));
+            SsfOutboxEntry old = Assert.Single(await GiveUpAsync(outbox, T0.AddDays(-3), T0, "Waited too long"));
             Assert.Equal(("old", SsfOutboxStatus.Dead, SsfOutboxDeadLetterCause.PendingMaxAge, "Waited too long"),
                 (old.Jti, old.Status, old.DeadLetterCause!.Value, old.LastError));
             Assert.Equal(SsfOutboxDeadLetterCause.PendingMaxAge, (await outbox.FindAsync("stream-1", "old"))!.DeadLetterCause);
-            Assert.Empty(await outbox.GiveUpWaitingAsync(T0.AddDays(-3), T0, "Waited too long"));
+            Assert.Empty(await GiveUpAsync(outbox, T0.AddDays(-3), T0, "Waited too long"));
             Assert.Equal(2, (await outbox.FindByStatusAsync(SsfOutboxStatus.Dead, 10)).Count(entry => entry.DeadLetterCause is not null));
 
             // queued anew: no cause any more
@@ -264,7 +397,7 @@ public sealed class DbSsfTransmitterStoresTests
 
             // given up although the database ended the statement, four times
             db.Deadlocks = 4;
-            Assert.Single(await outbox.GiveUpWaitingAsync(T0.AddDays(-3), T0, "Waited too long"));
+            Assert.Single(await GiveUpAsync(outbox, T0.AddDays(-3), T0, "Waited too long"));
             Assert.Equal((0, 4), (db.Deadlocks, db.Ended));
             Assert.Equal(SsfOutboxStatus.Dead, (await outbox.FindAsync("stream-1", "jti-1"))!.Status);
 
@@ -486,9 +619,9 @@ public sealed class DbSsfTransmitterStoresTests
         await outbox.UpdateAsync(waiting[0] with { Status = SsfOutboxStatus.Delivered, SettledAt = T0.AddMinutes(1) });
         await outbox.DiscardAsync("stream-1", false);
         Assert.Equal(["a", "updated", "other"], (await outbox.ListAsync()).Select(entry => entry.Jti).OrderBy(jti => jti == "other").ThenBy(jti => jti));
-        await outbox.PurgeAsync(T0.AddMinutes(1), T0);
+        await PurgeAsync(outbox, T0.AddMinutes(1), T0);
         Assert.Contains(await outbox.ListAsync(), entry => entry.Jti == "a");
-        await outbox.PurgeAsync(T0.AddMinutes(2), T0);
+        await PurgeAsync(outbox, T0.AddMinutes(2), T0);
         Assert.DoesNotContain(await outbox.ListAsync(), entry => entry.Jti == "a");
         await outbox.RemoveAsync("stream-2", "other");
         await outbox.DiscardAsync("stream-1", true);
@@ -545,7 +678,7 @@ public sealed class DbSsfTransmitterStoresTests
         foreach (ISsfOutboxStore outbox in new ISsfOutboxStore[] { new InMemorySsfOutboxStore(), new DbSsfOutboxStore(database.Db, Issuer, timeProvider: clock) })
         {
             Assert.Empty(await outbox.HeldStreamsAsync());
-            Assert.Empty(await outbox.GiveUpWaitingAsync(T0, T0, "too old"));
+            Assert.Empty(await GiveUpAsync(outbox, T0, T0, "too old"));
             await outbox.AddAsync(Entry("stream-1", "old", at: T0));
             await outbox.AddAsync(Entry("stream-1", "new", at: T0.AddHours(2)));
             await outbox.AddAsync(Entry("stream-2", "held", pushed: false, status: SsfOutboxStatus.Held, at: T0));
@@ -556,8 +689,8 @@ public sealed class DbSsfTransmitterStoresTests
             Assert.Equal(["stream-2"], await outbox.HeldStreamsAsync());
 
             // what was queued before the hour, pushed or polled, and nothing that is settled
-            Assert.Equal(2, (await outbox.GiveUpWaitingAsync(T0.AddHours(1), T0.AddHours(3), "too old")).Count);
-            Assert.Empty(await outbox.GiveUpWaitingAsync(T0.AddHours(1), T0.AddHours(3), "too old"));
+            Assert.Equal(2, (await GiveUpAsync(outbox, T0.AddHours(1), T0.AddHours(3), "too old")).Count);
+            Assert.Empty(await GiveUpAsync(outbox, T0.AddHours(1), T0.AddHours(3), "too old"));
             SsfOutboxEntry givenUp = (await outbox.FindAsync("stream-1", "old"))!;
             Assert.Equal(SsfOutboxStatus.Dead, givenUp.Status);
             Assert.Equal("too old", givenUp.LastError);
@@ -572,12 +705,12 @@ public sealed class DbSsfTransmitterStoresTests
         DbSsfOutboxStore store = new(database.Db, Issuer, timeProvider: clock);
         Assert.Equal("new", Assert.Single(await store.DueAsync(T0.AddHours(3), 10)).Jti);
         // the one that is held for the other stream is given up, the one that is claimed is not
-        Assert.Single(await store.GiveUpWaitingAsync(T0.AddHours(5), T0.AddHours(5), "too old"));
+        Assert.Single(await GiveUpAsync(store, T0.AddHours(5), T0.AddHours(5), "too old"));
         Assert.Equal(SsfOutboxStatus.Dead, (await store.FindAsync("stream-2", "held-too"))!.Status);
         Assert.Equal(SsfOutboxStatus.Pending, (await store.FindAsync("stream-1", "new"))!.Status);
-        Assert.Empty(await store.GiveUpWaitingAsync(T0.AddHours(5), T0.AddHours(5), "too old"));
+        Assert.Empty(await GiveUpAsync(store, T0.AddHours(5), T0.AddHours(5), "too old"));
         clock.Now += store.ClaimLease + TimeSpan.FromSeconds(1);
-        Assert.Single(await store.GiveUpWaitingAsync(T0.AddHours(5), T0.AddHours(5), "too old"));
+        Assert.Single(await GiveUpAsync(store, T0.AddHours(5), T0.AddHours(5), "too old"));
         // of this transmitter only
         Assert.Empty(await new DbSsfOutboxStore(database.Db, "https://tx.example/tenants/other").HeldStreamsAsync());
     }

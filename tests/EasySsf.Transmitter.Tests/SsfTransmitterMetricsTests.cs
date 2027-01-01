@@ -235,9 +235,9 @@ public sealed class SsfTransmitterMetricsTests : IAsyncLifetime
             return _outbox.AddAsync(entry, cancellationToken);
         }
 
-        public ValueTask<IReadOnlyList<SsfOutboxEntry>> DueAsync(DateTimeOffset now, int limit, IReadOnlyCollection<string>? exceptStreams = null, CancellationToken cancellationToken = default)
+        public ValueTask<IReadOnlyList<SsfOutboxEntry>> ClaimDueAsync(string kind, DateTimeOffset now, int limit, IReadOnlyCollection<string>? exceptStreams = null, CancellationToken cancellationToken = default)
         {
-            return _outbox.DueAsync(now, limit, exceptStreams, cancellationToken);
+            return _outbox.ClaimDueAsync(kind, now, limit, exceptStreams, cancellationToken);
         }
 
         public ValueTask<IReadOnlyList<SsfOutboxEntry>> WaitingAsync(string streamId, int limit, CancellationToken cancellationToken = default)
@@ -275,9 +275,9 @@ public sealed class SsfTransmitterMetricsTests : IAsyncLifetime
             return _outbox.DiscardAsync(streamId, everything, cancellationToken);
         }
 
-        public ValueTask PurgeAsync(DateTimeOffset deliveredBefore, DateTimeOffset deadBefore, CancellationToken cancellationToken = default)
+        public ValueTask PurgeAsync(string kind, DateTimeOffset deliveredBefore, DateTimeOffset deadBefore, CancellationToken cancellationToken = default)
         {
-            return _outbox.PurgeAsync(deliveredBefore, deadBefore, cancellationToken);
+            return _outbox.PurgeAsync(kind, deliveredBefore, deadBefore, cancellationToken);
         }
 
         public ValueTask<IReadOnlyList<SsfOutboxEntry>> ListAsync(CancellationToken cancellationToken = default)

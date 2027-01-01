@@ -455,6 +455,12 @@ prereleases follow the Java development line (`0.7.0-alpha.N` alongside `0.7.0-S
 
 ### Changed
 
+- Experimental transmitter: **an entry of the outbox has a kind** (`SsfOutboxEntry.Kind`,
+  `SsfOutboxKinds.Push` and `Poll` for the SETs), and an application can keep entries of a kind of
+  its own in the same outbox (`SsfOutboxEntry.Of`). `ISsfOutboxStore.DueAsync` became
+  `ClaimDueAsync(kind, ...)`, with `DueAsync` as an extension for the SETs that are pushed, and
+  `GiveUpWaitingAsync` and `PurgeAsync` take the kind. What is asked about the SETs of a stream,
+  and what changes them, passes over an entry of another kind.
 - Experimental transmitter: `ISsfOutboxStore.GiveUpWaitingAsync` returns the entries it gave up,
   not their number, and `SsfTransmitterDbStatements.OutboxUpdate`, `OutboxGiveUpWaiting`,
   `OutboxSelectWaitingTooLong` and the insert have one parameter or column more for the cause. An

@@ -23,7 +23,7 @@ namespace EasySsf.Transmitter.Data;
 /// with the next look through the outbox.
 /// </para>
 /// <para>
-/// Several nodes: <see cref="DueAsync"/> hands a SET to one node at a time. A node claims the rows
+/// Several nodes: <see cref="ClaimDueAsync"/> hands a SET to one node at a time. A node claims the rows
 /// it was handed for <see cref="ClaimLease"/>; a node that dies with a claim leaves the SET to the
 /// others once the lease is over, so a SET may be pushed twice, and a receiver knows it by its
 /// <c>jti</c>.
@@ -31,9 +31,9 @@ namespace EasySsf.Transmitter.Data;
 /// </summary>
 public sealed class DbSsfOutboxStore : ISsfOutboxStore
 {
-    private const string PushKind = "SET_PUSH";
+    private const string PushKind = SsfOutboxKinds.Push;
 
-    private const string PollKind = "SET_POLL";
+    private const string PollKind = SsfOutboxKinds.Poll;
 
     private static readonly string[] Kinds = [PushKind, PollKind];
 
@@ -138,9 +138,10 @@ public sealed class DbSsfOutboxStore : ISsfOutboxStore
     public const int MaxExceptStreams = 500;
 
     /// <inheritdoc/>
-    public async ValueTask<IReadOnlyList<SsfOutboxEntry>> DueAsync(DateTimeOffset now, int limit, IReadOnlyCollection<string>? exceptStreams = null,
+    public async ValueTask<IReadOnlyList<SsfOutboxEntry>> ClaimDueAsync(string kind, DateTimeOffset now, int limit, IReadOnlyCollection<string>? exceptOwners = null,
             CancellationToken cancellationToken = default)
     {
+        ArgumentException.ThrowIfNullOrWhiteSpace(kind);
         if (limit <= 0)
         {
             return [];
@@ -151,8 +152,8 @@ public sealed class DbSsfOutboxStore : ISsfOutboxStore
         long until = clock + (long)ClaimLease.TotalMilliseconds;
         string pending = Status(SsfOutboxStatus.Pending);
         string token = Guid.NewGuid().ToString();
-        object?[] except = [.. (exceptStreams ?? []).Distinct(StringComparer.Ordinal).Take(MaxExceptStreams).Select(streamId => (object?)DbSsfKeys.OfText(streamId))];
-        object?[] heads = [PushKind, pending, due, _issuerKey, clock, .. except, clock, due];
+        object?[] except = [.. (exceptOwners ?? []).Distinct(StringComparer.Ordinal).Take(MaxExceptStreams).Select(streamId => (object?)DbSsfKeys.OfText(streamId))];
+        object?[] heads = [kind, pending, due, _issuerKey, clock, .. except, clock, due];
         SsfTransmitterDbStatements statements = await StatementsAsync(cancellationToken).ConfigureAwait(false);
         if (limit < int.MaxValue && statements.OutboxClaimHeads(except.Length, limit) is { } claimHeads)
         {
@@ -281,16 +282,14 @@ public sealed class DbSsfOutboxStore : ISsfOutboxStore
     }
 
     /// <inheritdoc/>
-    public async ValueTask PurgeAsync(DateTimeOffset deliveredBefore, DateTimeOffset deadBefore, CancellationToken cancellationToken = default)
+    public async ValueTask PurgeAsync(string kind, DateTimeOffset deliveredBefore, DateTimeOffset deadBefore, CancellationToken cancellationToken = default)
     {
+        ArgumentException.ThrowIfNullOrWhiteSpace(kind);
         SsfTransmitterDbStatements statements = await StatementsAsync(cancellationToken).ConfigureAwait(false);
-        foreach (string kind in Kinds)
-        {
-            await UpdateAsync(statements.OutboxPurge, [kind, _issuerKey, Status(SsfOutboxStatus.Delivered), deliveredBefore.ToUnixTimeMilliseconds()],
-                cancellationToken).ConfigureAwait(false);
-            await UpdateAsync(statements.OutboxPurge, [kind, _issuerKey, Status(SsfOutboxStatus.Dead), deadBefore.ToUnixTimeMilliseconds()],
-                cancellationToken).ConfigureAwait(false);
-        }
+        await UpdateAsync(statements.OutboxPurge, [kind, _issuerKey, Status(SsfOutboxStatus.Delivered), deliveredBefore.ToUnixTimeMilliseconds()],
+            cancellationToken).ConfigureAwait(false);
+        await UpdateAsync(statements.OutboxPurge, [kind, _issuerKey, Status(SsfOutboxStatus.Dead), deadBefore.ToUnixTimeMilliseconds()],
+            cancellationToken).ConfigureAwait(false);
     }
 
     /// <inheritdoc/>
@@ -315,15 +314,15 @@ public sealed class DbSsfOutboxStore : ISsfOutboxStore
     }
 
     /// <inheritdoc/>
-    public async ValueTask<IReadOnlyList<SsfOutboxEntry>> GiveUpWaitingAsync(DateTimeOffset createdBefore, DateTimeOffset now, string reason,
+    public async ValueTask<IReadOnlyList<SsfOutboxEntry>> GiveUpWaitingAsync(string kind, DateTimeOffset createdBefore, DateTimeOffset now, string reason,
         CancellationToken cancellationToken = default)
     {
+        ArgumentException.ThrowIfNullOrWhiteSpace(kind);
         SsfTransmitterDbStatements statements = await StatementsAsync(cancellationToken).ConfigureAwait(false);
         // a claim is told by the clock of the store, as it was made
         long clock = _timeProvider.GetUtcNow().ToUnixTimeMilliseconds();
         List<SsfOutboxEntry> givenUp = [];
         string cause = SsfOutboxDeadLetterCause.PendingMaxAge.Value();
-        foreach (string kind in Kinds)
         {
             foreach (SsfOutboxStatus waiting in new[] { SsfOutboxStatus.Pending, SsfOutboxStatus.Held })
             {
@@ -389,19 +388,24 @@ public sealed class DbSsfOutboxStore : ISsfOutboxStore
 
     private static SsfOutboxEntry Read(DbDataReader reader, int at)
     {
-        JsonElement metadata = reader.IsDBNull(at + 4) ? SsfJson.EmptyObject : SsfJson.Parse(reader.GetString(at + 4));
-        return new SsfOutboxEntry(reader.GetString(at), reader.GetString(at + 1), reader.GetString(at + 2), reader.GetString(at + 3),
+        string kind = reader.GetString(at + 11);
+        string? text = reader.IsDBNull(at + 4) ? null : reader.GetString(at + 4);
+        bool set = SsfOutboxKinds.IsSet(kind);
+        // of a SET the store wrote it; of an entry of the application it is the application's text
+        JsonElement metadata = (set && text is not null) ? SsfJson.Parse(text) : SsfJson.EmptyObject;
+        SsfOutboxEntry entry = new(reader.GetString(at), reader.GetString(at + 1), reader.GetString(at + 2), reader.GetString(at + 3),
             metadata.Member("about_stream") is { ValueKind: JsonValueKind.True },
             (metadata.Member("generation") is { ValueKind: JsonValueKind.Number } generation && generation.TryGetInt64(out long value)) ? value : 0,
             Status(reader.GetString(at + 5)), reader.GetInt32(at + 6), DateTimeOffset.FromUnixTimeMilliseconds(reader.GetInt64(at + 7)),
             reader.IsDBNull(at + 8) ? null : reader.GetString(at + 8), DateTimeOffset.FromUnixTimeMilliseconds(reader.GetInt64(at + 9)),
-            reader.IsDBNull(at + 10) ? null : DateTimeOffset.FromUnixTimeMilliseconds(reader.GetInt64(at + 10)), reader.GetString(at + 11) == PushKind,
+            reader.IsDBNull(at + 10) ? null : DateTimeOffset.FromUnixTimeMilliseconds(reader.GetInt64(at + 10)), kind == PushKind,
             // as the Java library keeps it: the headers a tracer handed over, of which this one reads the two of W3C Trace Context
             (metadata.Member("trace") is { ValueKind: JsonValueKind.Object } trace && trace.StringMember("traceparent") is { Length: > 0 } traceParent)
                 ? new SsfTraceContext(traceParent, trace.StringMember("tracestate")) : null)
         {
             DeadLetterCause = reader.IsDBNull(at + 12) ? null : SsfOutboxDeadLetterCauses.From(reader.GetString(at + 12)),
         };
+        return set ? entry : entry with { Kind = kind, Metadata = text };
     }
 
     /// <summary>
@@ -455,11 +459,16 @@ public sealed class DbSsfOutboxStore : ISsfOutboxStore
 
     private static string Kind(SsfOutboxEntry entry)
     {
-        return entry.Pushed ? PushKind : PollKind;
+        return entry.Kind;
     }
 
-    private static string Metadata(SsfOutboxEntry entry)
+    private static string? Metadata(SsfOutboxEntry entry)
     {
+        if (!entry.IsSet)
+        {
+            // of the application, as it is
+            return entry.Metadata;
+        }
         JsonObject metadata = new() { ["generation"] = entry.Generation, ["about_stream"] = entry.AboutStream };
         if (entry.Trace is { } trace)
         {

@@ -403,7 +403,7 @@ public sealed class SsfTransmitterAspNetCoreTests : IAsyncLifetime
 
         public ValueTask<bool> ContainsAsync(string streamId, string jti, CancellationToken cancellationToken = default) => throw Failure;
 
-        public ValueTask<IReadOnlyList<SsfOutboxEntry>> DueAsync(DateTimeOffset now, int limit, IReadOnlyCollection<string>? exceptStreams = null, CancellationToken cancellationToken = default) => throw Failure;
+        public ValueTask<IReadOnlyList<SsfOutboxEntry>> ClaimDueAsync(string kind, DateTimeOffset now, int limit, IReadOnlyCollection<string>? exceptStreams = null, CancellationToken cancellationToken = default) => throw Failure;
 
         public ValueTask<IReadOnlyList<SsfOutboxEntry>> WaitingAsync(string streamId, int limit, CancellationToken cancellationToken = default) => throw Failure;
 
@@ -419,7 +419,7 @@ public sealed class SsfTransmitterAspNetCoreTests : IAsyncLifetime
 
         public ValueTask DiscardAsync(string streamId, bool everything, CancellationToken cancellationToken = default) => throw Failure;
 
-        public ValueTask PurgeAsync(DateTimeOffset deliveredBefore, DateTimeOffset deadBefore, CancellationToken cancellationToken = default) => throw Failure;
+        public ValueTask PurgeAsync(string kind, DateTimeOffset deliveredBefore, DateTimeOffset deadBefore, CancellationToken cancellationToken = default) => throw Failure;
 
         public ValueTask<IReadOnlyList<SsfOutboxEntry>> ListAsync(CancellationToken cancellationToken = default) => throw Failure;
     }

@@ -31,7 +31,42 @@ public enum SsfOutboxStatus
 }
 
 /// <summary>
-/// A signed SET in the outbox and what became of it.
+/// The kinds of entries the transmitter writes into the outbox. A kind names who delivers an
+/// entry; an application that keeps entries of its own in the same outbox gives them a kind of
+/// its own (<see cref="SsfOutboxEntry.Of"/>), which a drainer with a handler of that kind delivers.
+/// </summary>
+public static class SsfOutboxKinds
+{
+    /// <summary>
+    /// A SET that is pushed to its receiver (RFC 8935).
+    /// </summary>
+    public const string Push = "SET_PUSH";
+
+    /// <summary>
+    /// A SET its receiver fetches (RFC 8936).
+    /// </summary>
+    public const string Poll = "SET_POLL";
+
+    /// <summary>
+    /// The longest name of a kind, which is what the column of a store on a database keeps.
+    /// </summary>
+    public const int MaxLength = 64;
+
+    /// <summary>
+    /// Whether entries of the kind are SETs of a stream, pushed or polled, and none of an
+    /// application.
+    /// </summary>
+    public static bool IsSet(string kind)
+    {
+        return kind is Push or Poll;
+    }
+}
+
+/// <summary>
+/// An entry of the outbox and what became of it: a signed SET of a stream, or an entry of a kind
+/// of the application (<see cref="Of"/>). The members are named for a SET, which is what the
+/// transmitter queues; <see cref="Kind"/>, <see cref="Owner"/>, <see cref="CorrelationId"/>,
+/// <see cref="Type"/> and <see cref="Payload"/> are what they are for an entry of any kind.
 /// </summary>
 /// <param name="StreamId">the stream the SET is for</param>
 /// <param name="Jti">the <c>jti</c> of the SET, unique for its stream</param>
@@ -62,8 +97,103 @@ public sealed record SsfOutboxEntry(string StreamId, string Jti, string Set, str
         SsfOutboxStatus Status, int Attempts, DateTimeOffset NextAttemptAt, string? LastError, DateTimeOffset CreatedAt, DateTimeOffset? SettledAt,
         bool Pushed = false, SsfTraceContext? Trace = null)
 {
+    private readonly string? _kind;
+
     /// <summary>
-    /// The claim the entry was handed out under by <see cref="ISsfOutboxStore.DueAsync"/> of a store
+    /// The kind of the entry, which names who delivers it: <see cref="SsfOutboxKinds.Push"/> or
+    /// <see cref="SsfOutboxKinds.Poll"/> for a SET, as <see cref="Pushed"/> says, or the kind of
+    /// an application.
+    /// </summary>
+    public string Kind
+    {
+        get => _kind ?? (Pushed ? SsfOutboxKinds.Push : SsfOutboxKinds.Poll);
+        init
+        {
+            ArgumentException.ThrowIfNullOrWhiteSpace(value);
+            if (value.Length > SsfOutboxKinds.MaxLength)
+            {
+                throw new ArgumentException("A kind has " + SsfOutboxKinds.MaxLength + " characters at most", nameof(value));
+            }
+            // a SET says how it is delivered with Pushed, so that the two cannot disagree
+            _kind = SsfOutboxKinds.IsSet(value) ? null : value;
+            if (value == SsfOutboxKinds.Push)
+            {
+                Pushed = true;
+            }
+            else if (value == SsfOutboxKinds.Poll)
+            {
+                Pushed = false;
+            }
+        }
+    }
+
+    /// <summary>
+    /// Whether the entry is a SET of a stream, and none of an application.
+    /// </summary>
+    public bool IsSet => _kind is null;
+
+    /// <summary>
+    /// Whose entry it is, the destination entries of its kind go to: the stream of a SET. The
+    /// entries of one owner are delivered in the order they were queued and by one node at a time.
+    /// </summary>
+    public string Owner => StreamId;
+
+    /// <summary>
+    /// What tells the entry from the others of its owner, whatever their kind: the <c>jti</c> of
+    /// a SET. An entry is queued once under it.
+    /// </summary>
+    public string CorrelationId => Jti;
+
+    /// <summary>
+    /// The type of the entry: the event type of a SET, or whatever the application tells its
+    /// entries apart by.
+    /// </summary>
+    public string Type => EventType;
+
+    /// <summary>
+    /// What is delivered: the SET, or the payload of the application. It may hold personal data
+    /// and is left out of <see cref="ToString"/>.
+    /// </summary>
+    public string Payload => Set;
+
+    /// <summary>
+    /// What an application keeps with an entry of its own besides the payload, as text;
+    /// <see langword="null"/> for none, and for a SET, which has <see cref="AboutStream"/>,
+    /// <see cref="Generation"/> and <see cref="Trace"/> instead.
+    /// </summary>
+    public string? Metadata { get; init; }
+
+    /// <summary>
+    /// An entry of a kind of the application, pending and due at once.
+    /// </summary>
+    /// <param name="kind">the kind, which a handler of the application delivers; none of <see cref="SsfOutboxKinds"/></param>
+    /// <param name="owner">whose entry it is: the destination, whose entries are delivered in the order they were queued</param>
+    /// <param name="correlationId">what tells the entry from the others of its owner; an owner has one entry under it</param>
+    /// <param name="type">the type of the entry</param>
+    /// <param name="payload">what is delivered</param>
+    /// <param name="now">when it is queued</param>
+    /// <param name="metadata">what else is kept with it, may be <see langword="null"/></param>
+    /// <exception cref="ArgumentException">for a kind of the SETs of the transmitter, which are queued by a publication only</exception>
+    public static SsfOutboxEntry Of(string kind, string owner, string correlationId, string type, string payload, DateTimeOffset now, string? metadata = null)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(kind);
+        ArgumentException.ThrowIfNullOrWhiteSpace(owner);
+        ArgumentException.ThrowIfNullOrWhiteSpace(correlationId);
+        ArgumentException.ThrowIfNullOrWhiteSpace(type);
+        ArgumentNullException.ThrowIfNull(payload);
+        if (SsfOutboxKinds.IsSet(kind))
+        {
+            throw new ArgumentException("An entry of the application has a kind of its own: " + kind + " is one of the SETs of the transmitter", nameof(kind));
+        }
+        return new SsfOutboxEntry(owner, correlationId, payload, type, false, 0, SsfOutboxStatus.Pending, 0, now, null, now, null)
+        {
+            Kind = kind,
+            Metadata = metadata,
+        };
+    }
+
+    /// <summary>
+    /// The claim the entry was handed out under by <see cref="ISsfOutboxStore.ClaimDueAsync"/> of a store
     /// that several nodes share, <see langword="null"/> for an entry nobody holds. An entry that is
     /// written back with it is written only while the claim is the one the store has for it, see
     /// <see cref="ISsfOutboxStore.UpdateAsync"/>. No secret, and of no meaning outside the store.
@@ -83,14 +213,30 @@ public sealed record SsfOutboxEntry(string StreamId, string Jti, string Set, str
     /// </summary>
     public override string ToString()
     {
+        if (!IsSet)
+        {
+            return "SsfOutboxEntry[" + Kind + ", owner " + Owner + ", " + CorrelationId + ", " + Type + ", " + Status + ", "
+                + Attempts.ToString(System.Globalization.CultureInfo.InvariantCulture) + " attempt(s)" + ((LastError is null) ? "" : ", " + LastError) + "]";
+        }
         return "SsfOutboxEntry[stream " + StreamId + ", jti " + Jti + ", " + SsfEventTypes.AliasOf(EventType) + ", " + (Pushed ? "push" : "poll") + ", " + Status
             + ", " + Attempts.ToString(System.Globalization.CultureInfo.InvariantCulture) + " attempt(s)" + ((LastError is null) ? "" : ", " + LastError) + "]";
     }
 }
 
 /// <summary>
-/// The SETs that wait for delivery and what became of them. In memory by default; a database
-/// store, a transactional outbox, is a later step.
+/// The entries that wait for delivery and what became of them: the SETs of the streams of a
+/// transmitter, and the entries of the kinds of an application. In memory by default;
+/// <c>EasySsf.Transmitter.Data</c> has a store on a database, a transactional outbox.
+/// <para>
+/// A store is one transmitter's. An entry is known by its owner and its correlation identifier,
+/// whatever its kind: the members that take a stream and a <c>jti</c> find an entry of the
+/// application by its owner and its correlation identifier as well. The members that are about
+/// what waits for a stream (<see cref="WaitingAsync"/>, <see cref="PendingAsync"/>,
+/// <see cref="RetargetAsync"/>, <see cref="HoldAsync"/>, <see cref="ReleaseAsync"/>,
+/// <see cref="DiscardAsync"/>, <see cref="HeldStreamsAsync"/>) and the ones for whoever operates
+/// the transmitter (<see cref="FindByStatusAsync"/>, <see cref="CountAsync"/>) are about SETs
+/// only, and never touch an entry of another kind.
+/// </para>
 /// </summary>
 public interface ISsfOutboxStore
 {
@@ -108,23 +254,23 @@ public interface ISsfOutboxStore
     ValueTask<bool> ContainsAsync(string streamId, string jti, CancellationToken cancellationToken = default);
 
     /// <summary>
-    /// Of every stream the oldest pending SET that is pushed and whose push is due, the oldest of
-    /// them first: the SETs of a stream go out in the order they were queued, one after another.
-    /// What waits for a poll is not among them: it would take the places of a batch and never
-    /// leave them. A SET that waits for its next attempt holds up nobody, so what was queued after
-    /// it and is due is the oldest then.
+    /// Of every owner the oldest pending entry of a kind that is due, the oldest of them first:
+    /// the entries of an owner, the SETs of a stream, go out in the order they were queued, one
+    /// after another. An entry that waits for its next attempt holds up nobody, so what was
+    /// queued after it and is due is the oldest then.
     /// <para>
-    /// A store that several nodes share hands a SET to one of them at a time, for a while, and
-    /// says so on the entry (<see cref="SsfOutboxEntry.ClaimToken"/>). It hands out nothing of a
-    /// stream of which a SET is with a node: a stream is with one node at a time, and its SETs
-    /// keep their order whichever node pushes them.
+    /// A store that several nodes share hands an entry to one of them at a time, for a while, and
+    /// says so on the entry (<see cref="SsfOutboxEntry.ClaimToken"/>). It hands out nothing of an
+    /// owner of which an entry is with a node: an owner is with one node at a time, and its
+    /// entries keep their order whichever node delivers them.
     /// </para>
     /// </summary>
-    /// <param name="now">the time a push is due by</param>
-    /// <param name="limit">how many SETs to hand out at most, each of another stream</param>
-    /// <param name="exceptStreams">streams to hand out nothing of: the ones a look through the outbox has tried in vain; none if <see langword="null"/></param>
+    /// <param name="kind">the kind of the entries, <see cref="SsfOutboxKinds.Push"/> for the SETs that are pushed</param>
+    /// <param name="now">the time a delivery is due by</param>
+    /// <param name="limit">how many entries to hand out at most, each of another owner</param>
+    /// <param name="exceptOwners">owners to hand out nothing of: the ones a look through the outbox has tried in vain; none if <see langword="null"/></param>
     /// <param name="cancellationToken">cancels the call</param>
-    ValueTask<IReadOnlyList<SsfOutboxEntry>> DueAsync(DateTimeOffset now, int limit, IReadOnlyCollection<string>? exceptStreams = null,
+    ValueTask<IReadOnlyList<SsfOutboxEntry>> ClaimDueAsync(string kind, DateTimeOffset now, int limit, IReadOnlyCollection<string>? exceptOwners = null,
         CancellationToken cancellationToken = default);
 
     /// <summary>
@@ -143,7 +289,7 @@ public interface ISsfOutboxStore
     async ValueTask<IReadOnlyList<SsfOutboxEntry>> PendingAsync(string streamId, int limit, CancellationToken cancellationToken = default)
     {
         return (await WaitingAsync(streamId, int.MaxValue, cancellationToken).ConfigureAwait(false))
-            .Where(entry => entry.Status == SsfOutboxStatus.Pending).Take(limit).ToArray();
+            .Where(entry => entry.IsSet && entry.Status == SsfOutboxStatus.Pending).Take(limit).ToArray();
     }
 
     /// <summary>
@@ -186,12 +332,17 @@ public interface ISsfOutboxStore
     ValueTask DiscardAsync(string streamId, bool everything, CancellationToken cancellationToken = default);
 
     /// <summary>
-    /// Removes what was settled longer ago than it is kept.
+    /// Removes the entries of a kind that were settled longer ago than they are kept.
     /// </summary>
-    ValueTask PurgeAsync(DateTimeOffset deliveredBefore, DateTimeOffset deadBefore, CancellationToken cancellationToken = default);
+    /// <param name="kind">the kind of the entries</param>
+    /// <param name="deliveredBefore">delivered entries that were settled before this go</param>
+    /// <param name="deadBefore">entries that were given up and settled before this go</param>
+    /// <param name="cancellationToken">cancels the call</param>
+    ValueTask PurgeAsync(string kind, DateTimeOffset deliveredBefore, DateTimeOffset deadBefore, CancellationToken cancellationToken = default);
 
     /// <summary>
-    /// All entries, for whoever operates the transmitter, and for tests.
+    /// All entries of every kind, for tests and for the members a store does not have a better
+    /// answer to.
     /// </summary>
     ValueTask<IReadOnlyList<SsfOutboxEntry>> ListAsync(CancellationToken cancellationToken = default);
 
@@ -203,27 +354,28 @@ public interface ISsfOutboxStore
     async ValueTask<IReadOnlyList<string>> HeldStreamsAsync(CancellationToken cancellationToken = default)
     {
         return (await ListAsync(cancellationToken).ConfigureAwait(false))
-            .Where(entry => entry.Status == SsfOutboxStatus.Held).Select(entry => entry.StreamId)
+            .Where(entry => entry.IsSet && entry.Status == SsfOutboxStatus.Held).Select(entry => entry.StreamId)
             .Distinct(StringComparer.Ordinal).ToArray();
     }
 
     /// <summary>
-    /// Gives up what waited too long for its receiver: pending or held, and queued before a time.
-    /// By default one entry after another; a store on a database does it in one statement, and
-    /// leaves alone what a node holds right now.
+    /// Gives up the entries of a kind that waited too long: pending or held, and queued before a
+    /// time. By default one entry after another; a store on a database leaves alone what a node
+    /// holds right now.
     /// </summary>
+    /// <param name="kind">the kind of the entries</param>
     /// <param name="createdBefore">what was queued before this is given up</param>
     /// <param name="now">when it is given up</param>
     /// <param name="reason">why, kept as the last error of each entry; no secrets</param>
     /// <param name="cancellationToken">cancels the call</param>
-    /// <returns>how many entries were given up</returns>
-    async ValueTask<IReadOnlyList<SsfOutboxEntry>> GiveUpWaitingAsync(DateTimeOffset createdBefore, DateTimeOffset now, string reason,
+    /// <returns>the entries that were given up, as they are now</returns>
+    async ValueTask<IReadOnlyList<SsfOutboxEntry>> GiveUpWaitingAsync(string kind, DateTimeOffset createdBefore, DateTimeOffset now, string reason,
         CancellationToken cancellationToken = default)
     {
         List<SsfOutboxEntry> givenUp = [];
         foreach (SsfOutboxEntry entry in await ListAsync(cancellationToken).ConfigureAwait(false))
         {
-            if (entry.Status is SsfOutboxStatus.Pending or SsfOutboxStatus.Held && entry.CreatedAt < createdBefore)
+            if (entry.Kind == kind && entry.Status is SsfOutboxStatus.Pending or SsfOutboxStatus.Held && entry.CreatedAt < createdBefore)
             {
                 SsfOutboxEntry dead = entry with
                 {
@@ -257,7 +409,7 @@ public interface ISsfOutboxStore
     /// <param name="cancellationToken">cancels the call</param>
     async ValueTask<IReadOnlyList<SsfOutboxEntry>> FindByStatusAsync(SsfOutboxStatus status, int limit, CancellationToken cancellationToken = default)
     {
-        return (await ListAsync(cancellationToken).ConfigureAwait(false)).Where(entry => entry.Status == status).Take(limit).ToArray();
+        return (await ListAsync(cancellationToken).ConfigureAwait(false)).Where(entry => entry.IsSet && entry.Status == status).Take(limit).ToArray();
     }
 
     /// <summary>
@@ -266,7 +418,30 @@ public interface ISsfOutboxStore
     /// </summary>
     async ValueTask<IReadOnlyDictionary<(bool Pushed, SsfOutboxStatus Status), long>> CountAsync(CancellationToken cancellationToken = default)
     {
-        return (await ListAsync(cancellationToken).ConfigureAwait(false)).GroupBy(entry => (entry.Pushed, entry.Status))
+        return (await ListAsync(cancellationToken).ConfigureAwait(false)).Where(entry => entry.IsSet).GroupBy(entry => (entry.Pushed, entry.Status))
             .ToDictionary(group => group.Key, group => (long)group.Count());
+    }
+}
+
+/// <summary>
+/// What is asked of an outbox in the words of the SETs.
+/// </summary>
+public static class SsfOutboxStoreExtensions
+{
+    /// <summary>
+    /// Of every stream the oldest pending SET that is pushed and whose push is due:
+    /// <see cref="ISsfOutboxStore.ClaimDueAsync"/> for <see cref="SsfOutboxKinds.Push"/>. What
+    /// waits for a poll is not among them.
+    /// </summary>
+    /// <param name="store">the outbox</param>
+    /// <param name="now">the time a push is due by</param>
+    /// <param name="limit">how many SETs to hand out at most, each of another stream</param>
+    /// <param name="exceptStreams">streams to hand out nothing of; none if <see langword="null"/></param>
+    /// <param name="cancellationToken">cancels the call</param>
+    public static ValueTask<IReadOnlyList<SsfOutboxEntry>> DueAsync(this ISsfOutboxStore store, DateTimeOffset now, int limit,
+        IReadOnlyCollection<string>? exceptStreams = null, CancellationToken cancellationToken = default)
+    {
+        ArgumentNullException.ThrowIfNull(store);
+        return store.ClaimDueAsync(SsfOutboxKinds.Push, now, limit, exceptStreams, cancellationToken);
     }
 }

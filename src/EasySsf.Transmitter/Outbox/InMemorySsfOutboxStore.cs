@@ -50,16 +50,17 @@ public sealed class InMemorySsfOutboxStore : ISsfOutboxStore
     }
 
     /// <inheritdoc/>
-    public ValueTask<IReadOnlyList<SsfOutboxEntry>> DueAsync(DateTimeOffset now, int limit, IReadOnlyCollection<string>? exceptStreams = null,
+    public ValueTask<IReadOnlyList<SsfOutboxEntry>> ClaimDueAsync(string kind, DateTimeOffset now, int limit, IReadOnlyCollection<string>? exceptOwners = null,
             CancellationToken cancellationToken = default)
     {
+        ArgumentException.ThrowIfNullOrWhiteSpace(kind);
         lock (_lock)
         {
             // the oldest of each stream: the entries are in the order they were queued. This
             // store is one process's and hands out no claims
-            HashSet<string> seen = new(exceptStreams ?? [], StringComparer.Ordinal);
+            HashSet<string> seen = new(exceptOwners ?? [], StringComparer.Ordinal);
             return ValueTask.FromResult<IReadOnlyList<SsfOutboxEntry>>(
-                _entries.Where(e => e.Pushed && e.Status == SsfOutboxStatus.Pending && e.NextAttemptAt <= now && seen.Add(e.StreamId)).Take(limit).ToArray());
+                _entries.Where(e => e.Kind == kind && e.Status == SsfOutboxStatus.Pending && e.NextAttemptAt <= now && seen.Add(e.StreamId)).Take(limit).ToArray());
         }
     }
 
@@ -69,7 +70,7 @@ public sealed class InMemorySsfOutboxStore : ISsfOutboxStore
         lock (_lock)
         {
             return ValueTask.FromResult<IReadOnlyList<SsfOutboxEntry>>(
-                _entries.Where(e => e.StreamId == streamId && e.Status is SsfOutboxStatus.Pending or SsfOutboxStatus.Held).Take(limit).ToArray());
+                _entries.Where(e => e.IsSet && e.StreamId == streamId && e.Status is SsfOutboxStatus.Pending or SsfOutboxStatus.Held).Take(limit).ToArray());
         }
     }
 
@@ -79,7 +80,7 @@ public sealed class InMemorySsfOutboxStore : ISsfOutboxStore
         lock (_lock)
         {
             return ValueTask.FromResult<IReadOnlyList<SsfOutboxEntry>>(
-                _entries.Where(e => e.StreamId == streamId && e.Status == SsfOutboxStatus.Pending).Take(limit).ToArray());
+                _entries.Where(e => e.IsSet && e.StreamId == streamId && e.Status == SsfOutboxStatus.Pending).Take(limit).ToArray());
         }
     }
 
@@ -126,7 +127,7 @@ public sealed class InMemorySsfOutboxStore : ISsfOutboxStore
             for (int i = 0; i < _entries.Count; i++)
             {
                 SsfOutboxEntry entry = _entries[i];
-                if (entry.StreamId == streamId && entry.Pushed != pushed && entry.Status is SsfOutboxStatus.Pending or SsfOutboxStatus.Held)
+                if (entry.IsSet && entry.StreamId == streamId && entry.Pushed != pushed && entry.Status is SsfOutboxStatus.Pending or SsfOutboxStatus.Held)
                 {
                     _entries[i] = entry with { Pushed = pushed };
                 }
@@ -156,7 +157,7 @@ public sealed class InMemorySsfOutboxStore : ISsfOutboxStore
             for (int i = 0; i < _entries.Count; i++)
             {
                 SsfOutboxEntry entry = _entries[i];
-                if (entry.StreamId == streamId && entry.Status == from && !entry.AboutStream)
+                if (entry.IsSet && entry.StreamId == streamId && entry.Status == from && !entry.AboutStream)
                 {
                     _entries[i] = entry with { Status = to };
                 }
@@ -169,19 +170,19 @@ public sealed class InMemorySsfOutboxStore : ISsfOutboxStore
     {
         lock (_lock)
         {
-            _entries.RemoveAll(e => e.StreamId == streamId
+            _entries.RemoveAll(e => e.IsSet && e.StreamId == streamId
                 && (everything || (!e.AboutStream && e.Status is SsfOutboxStatus.Pending or SsfOutboxStatus.Held)));
         }
         return ValueTask.CompletedTask;
     }
 
     /// <inheritdoc/>
-    public ValueTask PurgeAsync(DateTimeOffset deliveredBefore, DateTimeOffset deadBefore, CancellationToken cancellationToken = default)
+    public ValueTask PurgeAsync(string kind, DateTimeOffset deliveredBefore, DateTimeOffset deadBefore, CancellationToken cancellationToken = default)
     {
         lock (_lock)
         {
-            _entries.RemoveAll(e => (e.Status == SsfOutboxStatus.Delivered && e.SettledAt < deliveredBefore)
-                || (e.Status == SsfOutboxStatus.Dead && e.SettledAt < deadBefore));
+            _entries.RemoveAll(e => e.Kind == kind && ((e.Status == SsfOutboxStatus.Delivered && e.SettledAt < deliveredBefore)
+                || (e.Status == SsfOutboxStatus.Dead && e.SettledAt < deadBefore)));
         }
         return ValueTask.CompletedTask;
     }

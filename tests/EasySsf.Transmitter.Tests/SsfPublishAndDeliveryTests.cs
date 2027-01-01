@@ -435,7 +435,7 @@ public sealed class SsfPublishAndDeliveryTests : IAsyncLifetime
 
         public ValueTask<bool> ContainsAsync(string streamId, string jti, CancellationToken cancellationToken = default) => _store.ContainsAsync(streamId, jti, cancellationToken);
 
-        public ValueTask<IReadOnlyList<SsfOutboxEntry>> DueAsync(DateTimeOffset now, int limit, IReadOnlyCollection<string>? exceptStreams = null, CancellationToken cancellationToken = default) => _store.DueAsync(now, limit, exceptStreams, cancellationToken);
+        public ValueTask<IReadOnlyList<SsfOutboxEntry>> ClaimDueAsync(string kind, DateTimeOffset now, int limit, IReadOnlyCollection<string>? exceptStreams = null, CancellationToken cancellationToken = default) => _store.ClaimDueAsync(kind, now, limit, exceptStreams, cancellationToken);
 
         /// <summary>
         /// Does something once, right after the next entry was written back.
@@ -476,7 +476,7 @@ public sealed class SsfPublishAndDeliveryTests : IAsyncLifetime
 
         public ValueTask DiscardAsync(string streamId, bool everything, CancellationToken cancellationToken = default) => _store.DiscardAsync(streamId, everything, cancellationToken);
 
-        public ValueTask PurgeAsync(DateTimeOffset deliveredBefore, DateTimeOffset deadBefore, CancellationToken cancellationToken = default) => _store.PurgeAsync(deliveredBefore, deadBefore, cancellationToken);
+        public ValueTask PurgeAsync(string kind, DateTimeOffset deliveredBefore, DateTimeOffset deadBefore, CancellationToken cancellationToken = default) => _store.PurgeAsync(kind, deliveredBefore, deadBefore, cancellationToken);
 
         public ValueTask<IReadOnlyList<SsfOutboxEntry>> ListAsync(CancellationToken cancellationToken = default) => _store.ListAsync(cancellationToken);
     }

@@ -1535,7 +1535,7 @@ public sealed class SsfTransmitter : IAsyncDisposable
                 return;
             }
             if (await _outbox.FindAsync(streamId, jti, cancellationToken).ConfigureAwait(false) is not
-                { Status: SsfOutboxStatus.Pending or SsfOutboxStatus.Held } entry)
+                { IsSet: true, Status: SsfOutboxStatus.Pending or SsfOutboxStatus.Held } entry)
             {
                 // settled or dropped already
                 return;
@@ -1776,22 +1776,25 @@ public sealed class SsfTransmitter : IAsyncDisposable
             }
         }
         DateTimeOffset now = Now;
-        if (outbox.PendingMaxAge is { } maxAge)
+        // the SETs that are pushed and the ones that wait for a poll, each kind by itself
+        foreach (string kind in new[] { SsfOutboxKinds.Push, SsfOutboxKinds.Poll })
         {
-            IReadOnlyList<SsfOutboxEntry> expired = await _outbox.GiveUpWaitingAsync(now - maxAge, now,
-                "Waited longer than " + maxAge + " for its receiver", cancellationToken).ConfigureAwait(false);
-            int givenUp = expired.Count;
-            look.Expired = givenUp;
-            foreach (SsfOutboxEntry dead in expired)
+            if (outbox.PendingMaxAge is { } maxAge)
             {
-                _outboxListener.OnDeadLetter(dead, SsfOutboxDeadLetterCause.PendingMaxAge, dead.LastError);
+                IReadOnlyList<SsfOutboxEntry> expired = await _outbox.GiveUpWaitingAsync(kind, now - maxAge, now,
+                    "Waited longer than " + maxAge + " for its receiver", cancellationToken).ConfigureAwait(false);
+                look.Expired += expired.Count;
+                foreach (SsfOutboxEntry dead in expired)
+                {
+                    _outboxListener.OnDeadLetter(dead, SsfOutboxDeadLetterCause.PendingMaxAge, dead.LastError);
+                }
+                if (expired.Count > 0)
+                {
+                    _logger.LogWarning("Gave up {Count} SET(s) of {Issuer} that waited longer than {MaxAge} for their receiver", expired.Count, Settings.Issuer, maxAge);
+                }
             }
-            if (givenUp > 0)
-            {
-                _logger.LogWarning("Gave up {Count} SET(s) of {Issuer} that waited longer than {MaxAge} for their receiver", givenUp, Settings.Issuer, maxAge);
-            }
+            await _outbox.PurgeAsync(kind, now - outbox.DeliveredRetention, now - outbox.DeadLetterRetention, cancellationToken).ConfigureAwait(false);
         }
-        await _outbox.PurgeAsync(now - outbox.DeliveredRetention, now - outbox.DeadLetterRetention, cancellationToken).ConfigureAwait(false);
         return delivered;
     }
 
@@ -2103,7 +2106,7 @@ public sealed class SsfTransmitter : IAsyncDisposable
         foreach (string jti in acknowledged.Concat(reported.Keys))
         {
             if (!named.Add(jti) || await _outbox.FindAsync(streamId, jti, cancellationToken).ConfigureAwait(false) is not
-                { Status: SsfOutboxStatus.Pending or SsfOutboxStatus.Held } entry)
+                { IsSet: true, Status: SsfOutboxStatus.Pending or SsfOutboxStatus.Held } entry)
             {
                 // named twice, and an acknowledgement goes before an error; or nothing that waits
                 continue;
