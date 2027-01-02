@@ -382,7 +382,13 @@ into the authentication of the application:
 builder.Services.AddAuthentication(JwtBearerDefaults.AuthenticationScheme).AddJwtBearer(options => ...);
 builder.Services.AddSsfTokenRevocation();      // rejects access tokens of revoked sessions and users
 
-builder.Services.AddAuthentication(CookieAuthenticationDefaults.AuthenticationScheme).AddCookie();
+builder.Services.AddAuthentication(CookieAuthenticationDefaults.AuthenticationScheme).AddCookie(options =>
+{
+    // within Revocation:Ttl, 24 hours by default: the 14 days a cookie lives by default fail the start
+    options.ExpireTimeSpan = TimeSpan.FromHours(8);
+    // a cookie that is renewed as it is used has no bound
+    options.SlidingExpiration = false;
+});
 builder.Services.AddSsfSessionRevocation();    // signs revoked cookie sessions out on their next request
 ```
 
