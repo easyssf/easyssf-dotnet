@@ -5,17 +5,17 @@ Building blocks for the
 in .NET, with CAEP, RISC and SCIM Events, for both sides of it:
 
 - A **receiver** gets security events from a transmitter, such as an identity provider, and acts
-  on them. easyssf-dotnet has it as a library without framework dependencies, with a hosting
-  package for any .NET host, an ASP.NET Core integration and stores for a database. It is released
-  on [NuGet.org](https://www.nuget.org/profiles/easyssf).
-- A **transmitter** sends security events to its receivers. easyssf-dotnet has it as a library,
-  with a hosting package, an ASP.NET Core integration and stores for a database. It is in this
-  repository and **not released yet**: it is experimental, a proof of concept, and its API changes
-  without notice.
+  on them. It comes as a library without framework dependencies, a hosting package for any .NET
+  host, an ASP.NET Core integration and database stores, all released on
+  [NuGet.org](https://www.nuget.org/profiles/easyssf).
+- A **transmitter** sends security events to its receivers. It comes as a library, a hosting
+  package, an ASP.NET Core integration and database stores. It lives in this repository and is
+  **not released yet**: it is an experimental proof of concept, and its API changes without
+  notice.
 
-As a receiver you do not write SET verification, metadata discovery, PUSH and POLL delivery, stream
-management, replay protection or the state several instances of an application share yourself.
-You react to a security event in a handler:
+As a receiver you don't have to write SET verification, metadata discovery, push and poll
+delivery, stream management, replay protection or the state that several instances of an
+application share. You write a handler that reacts to a security event:
 
 ```csharp
 builder.AddSsfReceiver().AddEventHandler("CaepSessionRevoked", (context, cancellationToken) =>
@@ -43,14 +43,14 @@ await transmitter.PublishAsync(
 **The receiver is tested against the OpenID Foundation's conformance suite**: it passes the SSF 1.0
 and CAEP Interoperability Profile receiver test plans with push and poll delivery, and the test
 harness that runs the suite ships with the repository, see [Conformance](#conformance). The
-experimental transmitter is run against the transmitter test plans of both, with push and poll
-delivery, in which the suite is its receiver.
+experimental transmitter runs against the transmitter test plans of both, with push and poll
+delivery; there the suite plays the receiver.
 
 easyssf-dotnet is a port of [easyssf for Java](https://github.com/easyssf/easyssf), which is the
 reference for protocol behaviour; the two share their test suites, their database tables and their
 Keycloak setup.
 
-Where to read on:
+Where to go from here:
 
 | | Receiver | Transmitter |
 |---|---|---|
@@ -63,7 +63,7 @@ Where to read on:
 
 | | |
 |---|---|
-| **Status** | The receiver is experimental and feature complete relative to the Java library; on [NuGet.org](https://www.nuget.org/profiles/easyssf) since `0.9.0`, and below 1.0 a minor version may break the API. The transmitter is not published |
+| **Status** | The receiver is experimental and has every feature of the Java library. It has been on [NuGet.org](https://www.nuget.org/profiles/easyssf) since `0.9.0`; below 1.0 a minor version may break the API. The transmitter is not published |
 | **.NET** | 10, the current LTS; older runtimes leave support in November 2026 and are not targeted |
 | **Package prefix** | `EasySsf` |
 | **License** | Apache-2.0 |
@@ -140,8 +140,8 @@ The OpenID conformance suite:
   reports invalid ones on the next request, keeps acknowledgements in an `ISsfPollAckStore` until
   a request carried them, backs off on `Retry-After`, and authenticates with the client
   credentials grant, renewing the token ahead of its expiry and on a 401. An answer that is not a
-  poll response (RFC 8936, section 2.3) fails the poll instead of passing for "no SETs", and a SET
-  a store fails on does not keep the SETs that came with it from being handled.
+  poll response (RFC 8936, section 2.3) fails the poll instead of passing for "no SETs". If a
+  store fails on one SET, the other SETs of that response are still handled.
 - **Authenticates at the token endpoint** with a client secret, with a JWT it signs
   (`private_key_jwt`), with a JWT of its platform such as the service account token of a Kubernetes
   pod, or with its TLS client certificate, see
@@ -174,7 +174,7 @@ Not released, see [doc/transmitter.md](doc/transmitter.md) for the tour and the
 
 ## Getting started
 
-This is the receiver; for the transmitter see
+This section is about the receiver. For the transmitter, see
 [A first transmitter](doc/transmitter.md#a-first-transmitter-with-aspnet-core).
 
 Reference `EasySsf.Receiver.Hosting` and, for push delivery, `EasySsf.Receiver.AspNetCore`:
@@ -242,17 +242,19 @@ registration, so `ExpectedAudience` is not needed.
 - **Several instances** register under the same credentials and reuse the one stream, as the
   registrar finds it on startup. Several instances that start at the same time against a transmitter
   with no stream yet may each create one, unless the transmitter allows a single stream per receiver
-  (Keycloak does); every event is then delivered once per stream, with a `jti` of its own, which the
-  dedup store cannot tell apart. Start one instance first, or let the transmitter manage the stream.
+  (Keycloak does). Every event is then delivered once per stream, each time with a `jti` of its own,
+  so the dedup store cannot recognize them as the same event. Start one instance first, or let the
+  transmitter manage the stream.
 - **`Stream:DeleteOnShutdown` is for a single instance**: the stream is shared, so the first instance
   to stop deletes it for the others, and the next one to start creates a new stream with a new
   audience.
 
 #### Authenticating at the token endpoint
 
-`OAuth2:ClientAuthenticationMethod` says how the receiver authenticates where it obtains the access
-token for stream management and polling. `OAuth2:TokenUri` has to be `https`, or `http` on a
-loopback address, unless `AllowInsecureHttp` is set: the secret or assertion goes there.
+`OAuth2:ClientAuthenticationMethod` says how the receiver authenticates at the token endpoint,
+where it gets the access token for stream management and polling. `OAuth2:TokenUri` has to be
+`https`, or `http` on a loopback address, unless `AllowInsecureHttp` is set, because the secret or
+assertion is sent there.
 
 | Method | The receiver sends | Settings |
 |---|---|---|
@@ -271,15 +273,15 @@ loopback address, unless `AllowInsecureHttp` is set: the secret or assertion goe
 }
 ```
 
-A key of the curve P-256 signs with `ES256`, which is logged with a warning, as
+A key on the curve P-256 signs with `ES256`. The receiver logs a warning for that, because
 draft-jones-jose-update-alg-recommendations deprecates algorithms on 256-bit curves; prefer an RSA
-key of 3072 bits or more or the curve P-384. For `TlsClientAuth` the certificate belongs to the
+key of 3072 bits or more, or the curve P-384. For `TlsClientAuth` the certificate belongs to the
 HTTP clients, which also call the transmitter, so that access tokens bound to the certificate
 (RFC 8705, section 3) work at the stream management and poll endpoints, see below.
 
-An authorization server that knows the client by a certificate and finds it by its thumbprint, as
-Microsoft Entra ID does for its certificate credentials, gets the certificate with `PrivateKeyJwt`:
-either `OAuth2:PrivateKeyJwt:Certificate` next to the `PrivateKey`, in PEM format, or
+Some authorization servers know a client by a certificate and find it by its thumbprint, as
+Microsoft Entra ID does for its certificate credentials. For those, give `PrivateKeyJwt` the
+certificate: either `OAuth2:PrivateKeyJwt:Certificate` next to the `PrivateKey`, in PEM format, or
 `OAuth2:PrivateKeyJwt:CertificateStore:Thumbprint` for a certificate with its key in the
 certificate store of the operating system, whose key need not be exportable. The JWT then carries
 the SHA-256 thumbprint of the certificate as `x5t#S256` (RFC 7515, section 4.1.8), `typ` and `nbf`,
@@ -332,8 +334,8 @@ builder.AddSsfReceiver().AddTransmitterCustomizer(transmitter =>
 
 #### An endpoint per transmitter
 
-By default all transmitters push to one endpoint, `/ssf/push`, and the `iss` of a SET tells its
-transmitter. With `Push:Endpoints` set to `PerTransmitter`, `MapSsfPush()` gives every transmitter
+By default all transmitters push to one endpoint, `/ssf/push`, and the `iss` of a SET says which
+transmitter it is from. With `Push:Endpoints` set to `PerTransmitter`, `MapSsfPush()` gives every transmitter
 that delivers by push an endpoint of its own at the endpoint path followed by its name:
 `/ssf/push/default` for the one at `EasySsf:Receiver`, `/ssf/push/<name>` for the others. `Both`
 keeps the shared endpoint as well.
@@ -360,13 +362,13 @@ keeps the shared endpoint as well.
   the shared endpoint checks the header first as well.
 - A valid SET of another transmitter of the receiver is rejected with `invalid_issuer`: it came to
   the wrong endpoint.
-- A name that is not the one of a transmitter that delivers by push is answered with `404`.
+- A request to a name that belongs to no transmitter delivering by push is answered with `404`.
 - A stream the receiver manages has to name the endpoint of its transmitter in
   `Push:DeliveryEndpointUrl`; with `PerTransmitter` a URL that does not end with the path of the
   transmitter is logged with a warning on startup.
 
-What is added to the result of `MapSsfPush()`, a rate limiter for instance, applies to all push
-endpoints.
+Anything you add to the result of `MapSsfPush()`, a rate limiter for instance, applies to all
+push endpoints.
 
 Your own `ISsfJtiDedupStore`, `ISsfPollAckStore` or `ISsfReceiverMetrics` registered before
 `AddSsfReceiver()` replace the in-memory store, the in-memory acknowledgements and the
@@ -400,32 +402,35 @@ builder.Services.AddSsfSessionRevocation();    // signs revoked cookie sessions 
 | a `Revocation:UserEventTypes` event | names only a session | as `session-revoked` for that session, as the subject tells no user |
 
 The check reads `iss`, `sub`, `sid` and `iat` from the principal, by their JWT names or the claim
-types ASP.NET Core maps them to; a cookie is compared by the time it was issued. The revocations
-live in the `ISsfTokenRevocationStore`, in memory for `Revocation:Ttl` (24 hours by default; an
-expired revocation is no longer answered, and removed from memory at most once a minute), which
-must cover the longest token or cookie lifetime: a revocation that is forgotten before the token
-expires makes the token usable again. `AddSsfSessionRevocation()` therefore fails the start when the
-cookie's `ExpireTimeSpan` exceeds the TTL, and warns about sliding expiration, which has no bound.
-The [database stores](#sharing-state-between-instances) share the revocations between instances. An
-application that keeps sessions server-side registers an `ISsfSessionTerminator` instead or in
-addition; the receiver then ends the sessions of the event's subject when the event arrives, with
-`SsfSubjectClaimsMatcher` deciding which sessions belong to the subject.
+types ASP.NET Core maps them to; a cookie is compared by the time it was issued.
+
+The revocations live in the `ISsfTokenRevocationStore`, in memory for `Revocation:Ttl`, 24 hours by
+default. An expired revocation is no longer answered, and it is removed from memory at most once a
+minute. The TTL must cover the longest token or cookie lifetime: a revocation that is forgotten
+before the token expires makes the token usable again. `AddSsfSessionRevocation()` therefore fails
+the start when the cookie's `ExpireTimeSpan` exceeds the TTL, and warns about sliding expiration,
+which has no bound. The [database stores](#sharing-state-between-instances) share the revocations
+between instances.
+
+An application that keeps sessions server-side registers an `ISsfSessionTerminator` instead or in
+addition. The receiver then ends the sessions of the event's subject when the event arrives, and
+`SsfSubjectClaimsMatcher` decides which sessions belong to the subject.
 
 Each of the two calls is for one scheme, the default one or the one it names
 (`AddSsfTokenRevocation("partner")`). A JwtBearer scheme that was not given the check accepts the
 access tokens of a revoked session or user until they expire. The application warns at its start
-about such a scheme. The warning goes by whether `UseSsfTokenRevocation()` was called for the
-options of the scheme: it does not see a check you made another way, and not that the events of
-the options were replaced after the call, which takes the check away.
+about such a scheme. The warning only looks at whether `UseSsfTokenRevocation()` was called for
+the options of the scheme. It does not see a check you added another way, nor that the events of
+the options were replaced after the call, which removes the check.
 
 #### Issuers a transmitter is responsible for
 
 The signature of a SET proves who sent it, not that the sender is responsible for the subject. A
 transmitter is therefore responsible for its own issuer, the `iss` of its SETs, and for the issuers
 listed in `SubjectIssuers`, nothing else. That matters as soon as a receiver has more than one
-transmitter, the identity providers of the tenants of an application for instance: the one of a
-tenant cannot revoke the tokens or end the sessions of the users of another, whatever subject its
-event names.
+transmitter, for instance one identity provider per tenant of an application: one tenant's
+transmitter cannot revoke the tokens or end the sessions of another tenant's users, whatever
+subject its event names.
 
 - **Access tokens and cookies**: a revocation applies to the tokens of one issuer: the `iss` of the
   event's `iss_sub` identifier, for a session the issuer of the user it belongs to, else the
@@ -483,29 +488,36 @@ builder.AddSsfReceiver().AddDatabaseStores();
 builder.AddSsfReceiver().AddDatabaseStores(() => new SqliteConnection(connectionString));
 ```
 
-- **Tables**: the schema has numbered versions. In SQLite the receiver creates the tables on
-  startup and applies the migrations a database has not seen, each once, and notes them in
-  `EASYSSF_SCHEMA_VERSION`; of several instances that start together one does the work and the
+- **Tables**: the schema has numbered versions. On SQLite the receiver creates the tables on
+  startup, applies the migrations a database has not seen, each once, and notes them in
+  `EASYSSF_SCHEMA_VERSION`. When several instances start together, one does the work and the
   others wait. `Data:InitializeSchema=Always` does the same on any other database. Otherwise
   create the tables with your migration tool:
-  [`migration/`](src/EasySsf.Receiver.Data/migration) has the numbered scripts, named for Flyway
-  and plain SQL for anything else (`V1__baseline.sql` is the schema of 0.9.0, every later number
-  one change, with a variant such as `V2__exact_identifiers.mysql.sql` where the SQL of a database
-  differs; also `DbSsfSchema.MigrationScript`), and
-  [`schema.sql`](src/EasySsf.Receiver.Data/schema.sql) (`DbSsfSchema.SchemaSql`) is the current
-  schema for a fresh installation. The scripts named by a release (`V0_1_0__...` to `V0_4_0__...`)
-  lead from the first release to the baseline. If a table or a column is missing, or the version
-  table says the tables are behind this release, the host fails to start with what to run, rather
-  than on the first event. A migration that failed stays noted as started: look at what it left,
-  then remove its row from the version table. The stores use plain SQL (`VARCHAR`, `BIGINT`,
-  timestamps as milliseconds since the epoch; a result limit is applied by reading no further) and
-  are tested on SQLite, PostgreSQL, MySQL and MariaDB. They have tables for Oracle Database and
-  Microsoft SQL Server as well, see below. Every statement the stores run is a member of
-  `SsfReceiverDbStatements`: an installation that needs another one, for a hint to the optimizer
-  or a table with columns of its own, overrides the member and registers its statements as a
-  service before `AddDatabaseStores()`, or gives them to the stores it makes itself. A statement
-  keeps its parameters in their order and the conditions of its `WHERE`, which the stores tell a
-  second delivery and the more recent of two revocations by.
+
+  - [`migration/`](src/EasySsf.Receiver.Data/migration) has the numbered scripts, named for Flyway
+    and plain SQL for anything else. `V1__baseline.sql` is the schema of 0.9.0 and every later
+    number is one change, with a variant such as `V2__exact_identifiers.mysql.sql` where the SQL
+    of a database differs (also `DbSsfSchema.MigrationScript`).
+  - [`schema.sql`](src/EasySsf.Receiver.Data/schema.sql) (`DbSsfSchema.SchemaSql`) is the current
+    schema for a fresh installation.
+  - The scripts named by a release (`V0_1_0__...` to `V0_4_0__...`) lead from the first release to
+    the baseline.
+
+  If a table or a column is missing, or the version table says the tables are behind this
+  release, the host fails to start and says what to run, rather than failing on the first event. A
+  migration that failed stays noted as started: look at what it left, then remove its row from the
+  version table.
+
+  The stores use plain SQL (`VARCHAR`, `BIGINT`, timestamps as milliseconds since the epoch; a
+  result limit is applied by reading no further) and are tested on SQLite, PostgreSQL, MySQL and
+  MariaDB. They have tables for Oracle Database and Microsoft SQL Server as well, see below.
+
+  Every statement the stores run is a member of `SsfReceiverDbStatements`. An installation that
+  needs a different statement, for a hint to the optimizer or a table with columns of its own,
+  overrides the member and registers its statements as a service before `AddDatabaseStores()`, or
+  gives them to the stores it creates itself. A statement has to keep its parameters in their
+  order and the conditions of its `WHERE`: the stores rely on them to recognize a second delivery
+  and the more recent of two revocations.
 - **Oracle Database and Microsoft SQL Server** have types of their own: migration 1 has a variant
   for each (`V1__baseline.oracle.sql`, `V1__baseline.sqlserver.sql`), and
   [`schema-oracle.sql`](src/EasySsf.Receiver.Data/schema-oracle.sql) and
@@ -516,9 +528,9 @@ builder.AddSsfReceiver().AddDatabaseStores(() => new SqliteConnection(connection
   without its trailing spaces in every collation, so on it the stores keep an identifier with `|`
   behind it, which they add and take off, and the columns have a binary collation: whoever reads
   or writes these tables by other means has to do the same. The stores are tested on both, Oracle
-  Database 23ai Free and SQL Server 2022, with all the tests the other databases have, but by no
-  build and no CI job: running the databases takes accepting a license, which is for whoever
-  runs them to do.
+  Database 23ai Free and SQL Server 2022, with all the tests the other databases have. No build
+  and no CI job runs those tests, because running the databases means accepting a license, and
+  that is up to whoever runs them.
 
   ```sh
   # with a database somebody started, see the README of easyssf-transmitter-jdbc of easyssf for Java
@@ -529,39 +541,42 @@ builder.AddSsfReceiver().AddDatabaseStores(() => new SqliteConnection(connection
   ```
 
   `EASYSSF_EXTERNAL_DATABASE_TESTS=true` builds the tests with the two drivers, which no other
-  build resolves, and the other two variables say where a database is, as a user that may create
-  databases, on Oracle users. Each test creates one of its own and drops it. Whatever the database,
-  a store checks how its table compares identifiers when the host starts, and does not start on
-  one that takes two for one.
+  build resolves. The other two variables say where each database is; the user has to be allowed
+  to create databases, or on Oracle users. Each test creates its own and drops it afterwards. On
+  every database, a store checks how its table compares identifiers when the host starts, and
+  refuses to start on a table that treats two different identifiers as the same.
 - **Identifiers are compared exactly**: the issuer and `jti` of a SET, the id of a session and a
   subject are case-sensitive (RFC 7519, section 4.1.7). The default collations of MySQL and MariaDB
-  take `order-A` and `order-a` for the same, so that the second SET would be acknowledged without
-  its handlers, and a revocation would apply to another session. On them run
+  treat `order-A` and `order-a` as the same, so the second SET would be acknowledged without
+  running its handlers, and a revocation would apply to another session. On those two, run
   [`schema-mysql.sql`](src/EasySsf.Receiver.Data/schema-mysql.sql) or
   [`schema-mariadb.sql`](src/EasySsf.Receiver.Data/schema-mariadb.sql) after `schema.sql`
   (`DbSsfSchema.MySqlSchemaSql`, `MariaDbSchemaSql`, and `ExactIdentifierStatements` for another
   table prefix); migration 2 is the same statements, which rebuild the tables. Every store checks
-  its table when the host starts, with a row it inserts and removes again, and the host does not
-  start on a table that takes two identifiers for one or does not keep all of Unicode; a table
-  that exists is never rebuilt on the side, the message names the statements. A session id, a
-  subject or an issuer of a revocation that a column cannot keep (longer than 255 characters, with
-  U+0000, or not Unicode) is kept as its SHA-256, and `KIND` says so (`SESSION/ID`, `SESSION/ISS`,
-  `SESSION/ISS+ID`, the same for `SUBJECT`). The issuer of a transmitter, and the name or poll
-  endpoint a poller keeps its acknowledgements under, has 255 characters at most: the stores for
-  processed SETs and for acknowledgements keep it as it is and refuse a longer one with a message
-  that says so, without quoting it. An application whose transmitter has a longer issuer does not
-  start with these stores, and the error names the setting (`...:TransmitterIssuer`); only a store
-  that is used is asked, the one for processed SETs unless `Dedup:Enabled` is off and the one for
-  acknowledgements for a transmitter that is polled. A store of your own takes part by
-  implementing `RequireStorableIssuerAsync` of `ISsfJtiDedupStore` or `ISsfPollAckStore`, which
-  accepts everything by default.
+  its table when the host starts, with a row it inserts and removes again. The host does not start
+  on a table that treats two identifiers as one or does not keep all of Unicode. A table that
+  exists is never rebuilt on the side; the message names the statements to run.
+
+  A session id, a subject or an issuer of a revocation that a column cannot keep (longer than 255
+  characters, with U+0000, or not Unicode) is kept as its SHA-256, and `KIND` says so
+  (`SESSION/ID`, `SESSION/ISS`, `SESSION/ISS+ID`, the same for `SUBJECT`).
+
+  The issuer of a transmitter, and the name or poll endpoint a poller keeps its acknowledgements
+  under, may have 255 characters at most. The stores for processed SETs and for acknowledgements
+  keep it as it is and refuse a longer one with a message that says so without quoting it. An
+  application whose transmitter has a longer issuer does not start with these stores, and the
+  error names the setting (`...:TransmitterIssuer`). Only a store that is used is asked: the one
+  for processed SETs unless `Dedup:Enabled` is off, and the one for acknowledgements for a
+  transmitter that is polled. A store of your own takes part by implementing
+  `RequireStorableIssuerAsync` of `ISsfJtiDedupStore` or `ISsfPollAckStore`, which accepts
+  everything by default.
 - **Several instances**: a SET is claimed before its handlers run and marked processed afterwards.
   An instance that receives a SET another one is handling leaves it for the transmitter's redelivery,
   neither handling nor acknowledging it, so a handler failure on the first instance is not masked by
   an acknowledgement of the second. The claim is renewed every third of `Dedup:Lease` (60 seconds)
   while the handlers run; a claim that was not renewed for the lease counts as abandoned by a crashed
-  instance and the SET is handled again. The guarantee is therefore at-least-once processing with
-  concurrent deliveries suppressed, not exactly once: handlers stay idempotent and key their side
+  instance and the SET is handled again. So the guarantee is at-least-once processing with
+  concurrent deliveries suppressed, not exactly-once: keep handlers idempotent and key their side
   effects by `eventContext.IdempotencyKey`.
 - **Opting out**: `Data:Enabled=false` keeps the state in memory although the stores were added. An
   `ISsfJtiDedupStore`, `ISsfTokenRevocationStore` or `ISsfPollAckStore` the application registered
@@ -621,9 +636,9 @@ revocation if it is one, so the database sets the pace.
 - **Access tokens** (`AddSsfTokenRevocation()`) and **cookies** (`AddSsfSessionRevocation()`): every
   request with a token or a cookie asks the revocation store once. In memory that is a lookup or
   two in a dictionary. With the store in the database it is one `SELECT` on the primary key of the
-  table, for the session and the user together, and it runs for every request. Give the connection pool and the database the capacity for it, or
-  provide your own `ISsfTokenRevocationStore` with a cache in front if you can accept the delay of
-  the cache.
+  table, for the session and the user together, and it runs for every request. Give the connection
+  pool and the database the capacity for it, or provide your own `ISsfTokenRevocationStore` with a
+  cache in front if you can accept the delay of the cache.
 - **Server-side sessions**: nothing per request. What an event costs is up to your
   `ISsfSessionTerminator`: look sessions up by `sid` or `sub` where the subject names one, rather
   than comparing every session with `SsfSubjectClaimsMatcher`.
@@ -648,14 +663,16 @@ The settings of a transmitter, from `TransmitterIssuer` to `SetValidation`, repe
 ### Health
 
 `services.AddHealthChecks().AddSsfReceiver()` adds the check `easyssf`. It reports from what the
-receiver already knows and never calls the transmitter: `Healthy` once the transmitter was reached
-(its metadata retrieved for push, the last poll succeeded for poll) and its stream, if looked up or
-managed, is registered; `Unhealthy` when the last poll failed, was not answered with a poll
-response or fetched a SET that could not be processed (`pollError` in the data), or the stream
-cannot be used;
-`Degraded` while there was no contact yet, which is how the application starts. The data of the
-result lists transmitter, delivery, metadata, stream, registration state, last polls and pending
-acknowledgements, under the transmitter's name when there are several.
+receiver already knows and never calls the transmitter:
+
+- `Healthy` once the transmitter was reached (its metadata retrieved for push, the last poll
+  succeeded for poll) and its stream, if looked up or managed, is registered.
+- `Unhealthy` when the last poll failed, was not answered with a poll response or fetched a SET
+  that could not be processed (`pollError` in the data), or the stream cannot be used.
+- `Degraded` while there was no contact yet, which is how the application starts.
+
+The data of the result lists transmitter, delivery, metadata, stream, registration state, last
+polls and pending acknowledgements, under the transmitter's name when there are several.
 
 ### Metrics
 
@@ -712,19 +729,24 @@ The JWK Set location can also be supplied lazily, as a `Func<CancellationToken, 
 so that it is discovered from the transmitter's metadata on first use. `SsfSetVerifierOptions`
 holds the accepted algorithms, the minimum RSA key size, the clock skew, the subject compatibility
 mode (`Strict` for SSF 1.0, `Legacy` for transmitters that put the subject into the event payload)
-and the `TimeProvider`. By default a SET may be signed with `RS256`, `RS384`, `RS512`, `PS256`,
-`PS384`, `PS512`, `ES384` or `ES512` (`SsfSetVerifierOptions.DefaultAcceptedAlgorithms`), an ECDSA
-algorithm only with a key on its curve; a `jti` longer than 255 characters
-(`SsfSetVerifierOptions.MaxJtiLength`), which the database stores could not keep, is
-`invalid_request`, and the poller reports it to the transmitter from memory, so that it is not
-delivered again; so is a SET with text that is not Unicode, an escaped surrogate without its pair
-for instance, which `System.Text.Json` would only stumble over where the string is read. While the JWK Set cannot be fetched, a SET is never rejected for its key but left
-for a redelivery, and after two failed fetches in a row the next one waits for
-`JwkSetRetryInterval`, 5 seconds, so that an outage does not turn every SET into a request to the
-transmitter. For several transmitters, `IssuerRoutingSsfSetVerifier` picks the verifier by the
-`iss` claim. A verifier of your own that wraps one of the two should pass `KnowsIssuer` on: the
-`SsfSetProcessor` asks it before the issuer of a rejected SET becomes a metric tag, and counts the
-SET as `unknown` otherwise.
+and the `TimeProvider`.
+
+By default a SET may be signed with `RS256`, `RS384`, `RS512`, `PS256`, `PS384`, `PS512`, `ES384`
+or `ES512` (`SsfSetVerifierOptions.DefaultAcceptedAlgorithms`), an ECDSA algorithm only with a key
+on its curve. A `jti` longer than 255 characters (`SsfSetVerifierOptions.MaxJtiLength`), which the
+database stores could not keep, is `invalid_request`; the poller reports it to the transmitter
+from memory, so that it is not delivered again. The same goes for a SET with text that is not
+Unicode, an escaped surrogate without its pair for instance, which `System.Text.Json` would only
+notice where the string is read.
+
+While the JWK Set cannot be fetched, a SET is never rejected for its key but left for a
+redelivery. After two failed fetches in a row the next one waits for `JwkSetRetryInterval`, 5
+seconds, so that an outage does not turn every SET into a request to the transmitter.
+
+For several transmitters, `IssuerRoutingSsfSetVerifier` picks the verifier by the `iss` claim. A
+verifier of your own that wraps one of the two should pass `KnowsIssuer` on: the `SsfSetProcessor`
+asks it before the issuer of a rejected SET becomes a metric tag, and counts the SET as `unknown`
+otherwise.
 
 ### Accepting ES256
 
@@ -733,9 +755,11 @@ the receiver is told to accept it, as in the Java library: `ES256` is not among 
 algorithms, because draft-jones-jose-update-alg-recommendations deprecates the algorithms on
 256-bit elliptic curves. The rejection reads `The SET is signed with the algorithm ES256, which is
 not accepted`: a transmitter that pushes gets it as the description of the error, a receiver that
-polls logs it with a warning and reports it with its next poll. If the transmitter can sign with another key, RSA with 3072 bits or more or a key on P-384
-or P-521, that is the better way. If it cannot, list the algorithms the receiver accepts. The list
-replaces the default, so it names everything that is accepted and not only `ES256`:
+polls logs it with a warning and reports it with its next poll.
+
+If the transmitter can sign with another key, RSA with 3072 bits or more or a key on P-384 or
+P-521, that is the better way. If it cannot, list the algorithms the receiver accepts. The list
+replaces the default, so it has to name everything that is accepted, not only `ES256`:
 
 ```json
 {
@@ -797,9 +821,9 @@ app.MapPost("/ssf/push", async (HttpRequest request, CancellationToken cancellat
 });
 ```
 
-`Authenticate` is optional, `HandleAsync` checks the header as well; a SET larger than
+`Authenticate` is optional, because `HandleAsync` checks the header as well. A SET larger than
 `SsfPushHandler.MaxSetSize`, 256 KiB, is answered with `413`, so an endpoint need not read more
-than one byte beyond it. A receiver with several transmitters may give each an endpoint of its own,
+than one byte beyond that. A receiver with several transmitters may give each an endpoint of its own,
 at a path with its name for instance, and call `Authenticate(transmitterIssuer, authorizationHeader)`
 and `HandleAsync(transmitterIssuer, authorizationHeader, body)`: the header of that transmitter is
 checked before the body is read, and a SET of another transmitter is rejected with
@@ -879,20 +903,20 @@ ClientCredentialsSsfTransmitterTokenProvider certificateCredential =
 the expiry handling. A `401` from the transmitter is answered with a second request only when the
 token provider returns another token after `Invalidate()`.
 
-A poll response has to be one: a JSON object with a `sets` member that is a JSON object, empty if
-there are no SETs (RFC 8936, section 2.3). Anything else fails the poll like a failed request, and
+A poll response has to be what RFC 8936, section 2.3 defines: a JSON object with a `sets` member
+that is a JSON object, empty if there are no SETs. Anything else fails the poll like a failed request, and
 the acknowledgements the request carried stay pending; `SsfPollerOptions.AllowEmptyResponse` takes
 an empty body or a missing `sets` for "no SETs" where a transmitter answers that way. A SET that
 cannot be processed for a reason nobody expected, a store that throws for instance, does not fail
 the poll: it is logged, left unacknowledged and shown by `SsfPoller.LastPollError`.
 `StopAsync()` sends all pending acknowledgements, batch after batch, for
-`SsfPollerOptions.FlushTimeout` at most (5 seconds), which is also the most a request waits for its
-response, and stops every part of a transmitter whatever the one before did.
+`SsfPollerOptions.FlushTimeout` at most (5 seconds), which is also the longest a request waits for
+its response. It stops every part of a transmitter, even if stopping an earlier part failed.
 
 `SsfStreamVerification` validates the verification events of the stream and waits for the answer
 to a verification request for `PendingStateLifetime`, 5 minutes, and for at most 100 requests at a
-time: with several instances the answer may be pushed to another one than the instance that asked,
-and that instance would otherwise reject every later verification event as `invalid_state`. An
+time: with several instances the answer may be pushed to a different instance than the one that
+asked, and that instance would otherwise reject every later verification event as `invalid_state`. An
 answered state is accepted again for that time, as the SET that answered it is delivered again when
 a handler failed on it. The message of an `SsfStreamException` for a call the transmitter refused
 carries the error code and description of an error document (`err`, `error`, `description`,
@@ -910,8 +934,9 @@ the `SsfPushHandler` then expects. Several transmitters go into an `SsfTransmitt
 transmitter. A transmitter that is not the issuer of the tokens is told which issuers it is
 responsible for with `SsfTransmitterBuilder.SubjectIssuers`, and the processor learns them through
 `SsfSetProcessorOptions.SubjectIssuers = transmitters.SubjectIssuers`: without it a transmitter is
-responsible for its own issuer only. `SsfTransmitterFactory` in the hosting package builds all of this from an
-`SsfTransmitterOptions`, which is what `AddSsfReceiver()` does for every configured transmitter.
+responsible for its own issuer only. `SsfTransmitterFactory` in the hosting package builds all of
+this from an `SsfTransmitterOptions`, which is what `AddSsfReceiver()` does for every configured
+transmitter.
 
 ## Typed handlers
 
@@ -1014,24 +1039,24 @@ transmitter in it alike, so they are settings of their own, next to `EasySsf:Rec
 a stream asks for (`Stream:EventsRequested`, `SsfStreamRequest.CreateBuilder().EventsRequested("wise")`)
 and, on a transmitter, the ones it supports and a receiver may get. `SsfEventTypes.ResolveAll` does
 that; `caep` is every CAEP event type the library has a constant for, and a family of the
-application the ones it named. A family nobody named event types of is refused there, as it
-would be a list of nothing. What a peer sends is event types and is not read that way.
+application the ones it named. A family without any named event types is refused there, because
+it would be a list of nothing. What a peer sends is always event types and is not read that way.
 
 The families of the specifications that are final are constants, `SsfEventFamily.Ssf`, `Caep`,
 `Risc` and `Scim`. Any other is registered: the event types of an application, or of a profile
 that is still a draft and whose namespace may change, which is why the Workload Identity Shared
-Events profile (OpenID WISE) is the example here and no constant. In code that is
+Events profile (OpenID WISE) is the example here and has no constant. In code that is
 `SsfEventFamily.Register("wise", "https://schemas.openid.net/secevent/wise/event-type/").RegisterEventTypes("credential-revoked", "workload-disabled")`,
 or an `SsfSettings` with them, applied before anything resolves an event type. An event of such a
 type has no model: `SsfGenericEvent.CreateBuilder("WiseWorkloadDisabled")` builds one member by
 member, with `EventTimestamp`, `InitiatingEntity`, `ReasonAdmin` and `ReasonUser` for the members
 CAEP 1.0, section 2 has for all its events and other profiles take over.
 
-A name is a family or an alias, whatever its case, and never both: where a configuration names
-one of the two, the name has to tell which. A family is not registered under the name or the
-namespace of another, and of two namespaces of which one begins with the other the longer one is
-the family of an event type. What the library refuses fails the start with the setting that names
-it. The hosting package reads these settings from the configuration of the host
+A name is either a family or an alias, whatever its case, never both: where a configuration names
+one of the two, the name has to tell which. A family cannot be registered under the name or the
+namespace of another. If one namespace begins with another, an event type belongs to the family
+with the longer one. Anything the library refuses stops the start, with a message that names the
+setting. The hosting package reads these settings from the configuration of the host
 (`IConfiguration`); an application that hands `AddSsfReceiver()` a section and has no host
 registers them in code.
 
@@ -1061,24 +1086,31 @@ string encodedSet = transmitter.SignSet(claims);
 ```
 
 The claims are a `JsonObject`, so a test removes or changes what it wants rejected
-(`claims.Remove("jti")`). `TestTransmitter.Sign` signs with any key, algorithm and `typ`,
-`TestTransmitter.Unsigned` produces an unsecured JWT, `TestSigningKey.Generate(1024, "weak")`
-a key the receiver has to refuse, and `TestSigningKey.GenerateEc("P-384", "ec")` a key for a
-transmitter that signs with `ES384`; publish it with `transmitter.PublishJwks(key)`. The subject helpers are the static methods of
-`SsfSubjectIdentifiers`. For a polling receiver, `transmitter.QueueSet(encodedSet)` makes the SET
-available at the poll endpoint, `transmitter.Available = false` simulates an outage,
-`transmitter.AcknowledgedSets` and `transmitter.ReportedErrors` show what the receiver
-acknowledged, `transmitter.Streams` the streams it registered, and
-`transmitter.PushAuthorizationHeader(streamId)` the `Authorization` header the receiver set for a
-stream, which the stream configurations the transmitter returns do not contain. `transmitter.RequirePrivateKeyJwt(key)`
-makes the token endpoint verify the assertion of `private_key_jwt` (signature, `iss`, `sub`, `aud`,
-`exp`, a `jti` it has not seen), `RequireClientAssertion(issuer, subject, key)` one the platform
-issued for the client, which `SignClientAssertion` makes, and `ClientAuthenticationFailures` tells
-why a client was refused; `LastClientAssertion` is the assertion of the most recent token request.
-`TestTlsIdentity.Create("receiver")` makes a key with a self-signed certificate for `localhost`
-and `127.0.0.1`, for tests over TLS and with certificate credentials, and
-`TestSigningKey.FromCertificate` gives the transmitter the key of a certificate. A test with several transmitters
-gives each its own host with `TestTransmitter.WithMetadata(location, "okta.example")`.
+(`claims.Remove("jti")`). The subject helpers are the static methods of `SsfSubjectIdentifiers`.
+What else the test transmitter offers:
+
+- **Signing and keys**: `TestTransmitter.Sign` signs with any key, algorithm and `typ`, and
+  `TestTransmitter.Unsigned` produces an unsecured JWT. `TestSigningKey.Generate(1024, "weak")`
+  makes a key the receiver has to refuse, and `TestSigningKey.GenerateEc("P-384", "ec")` a key for
+  a transmitter that signs with `ES384`; publish it with `transmitter.PublishJwks(key)`.
+- **Polling**: `transmitter.QueueSet(encodedSet)` makes the SET available at the poll endpoint,
+  and `transmitter.Available = false` simulates an outage. `transmitter.AcknowledgedSets` and
+  `transmitter.ReportedErrors` show what the receiver acknowledged.
+- **Streams**: `transmitter.Streams` has the streams the receiver registered, and
+  `transmitter.PushAuthorizationHeader(streamId)` the `Authorization` header it set for a stream,
+  which the stream configurations the transmitter returns do not contain.
+- **Client authentication**: `transmitter.RequirePrivateKeyJwt(key)` makes the token endpoint
+  verify the assertion of `private_key_jwt` (signature, `iss`, `sub`, `aud`, `exp`, a `jti` it has
+  not seen). `RequireClientAssertion(issuer, subject, key)` does the same for an assertion the
+  platform issued for the client, which `SignClientAssertion` makes. `ClientAuthenticationFailures`
+  tells why a client was refused, and `LastClientAssertion` is the assertion of the most recent
+  token request.
+- **TLS and certificates**: `TestTlsIdentity.Create("receiver")` makes a key with a self-signed
+  certificate for `localhost` and `127.0.0.1`, for tests over TLS and with certificate
+  credentials, and `TestSigningKey.FromCertificate` gives the transmitter the key of a
+  certificate.
+- **Several transmitters**: a test gives each its own host with
+  `TestTransmitter.WithMetadata(location, "okta.example")`.
 
 ## Examples
 
@@ -1117,7 +1149,7 @@ suite plays the receiver: `openid-ssf-transmitter-test-plan` and
 `openid-ssf-transmitter-caep-test-plan`, each polled and pushed.
 [`tests/EasySsf.Conformance.Transmitter`](tests/EasySsf.Conformance.Transmitter) is the transmitter
 under test, and its [README](tests/EasySsf.Conformance.Transmitter/README.md) says what it adds for
-the suite and what a module may end with:
+the suite and which results a module may end with:
 
 ```sh
 EASYSSF_CONFORMANCE_TESTS=true dotnet test tests/EasySsf.Conformance.Tests --filter "FullyQualifiedName~TransmitterConformanceTests"
@@ -1133,9 +1165,10 @@ EASYSSF_DATABASE_TESTS=true dotnet test tests/EasySsf.Receiver.Data.Tests   # al
 EASYSSF_CONFORMANCE_TESTS=true dotnet test tests/EasySsf.Conformance.Tests   # the conformance plans, needs Docker
 ```
 
-.NET SDK 10.0.401 or a later feature band (`global.json`); the libraries target `net10.0` only, the
-current LTS, and build with warnings as errors and the AOT analysers on. Conventions for contributors and coding agents are in
-[AGENTS.md](AGENTS.md), the security policy in [SECURITY.md](SECURITY.md).
+You need .NET SDK 10.0.401 or a later feature band (`global.json`). The libraries target `net10.0`
+only, the current LTS, and build with warnings as errors and the AOT analysers on. Conventions
+for contributors and coding agents are in [AGENTS.md](AGENTS.md), the security policy in
+[SECURITY.md](SECURITY.md).
 
 ## Relation to the Java library
 
