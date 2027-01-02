@@ -562,6 +562,14 @@ prereleases follow the Java development line (`0.7.0-alpha.N` alongside `0.7.0-S
 
 ### Fixed
 
+- Experimental transmitter: a look through the outbox took every entry of its batch at once and
+  delivered them one after another, so that the last ones waited in the look while their claims
+  ran out. The outbox in memory then refused to record a delivery that came after the claim had
+  run out, though nobody else had taken the entry, and the SET was delivered again: 126 sends for
+  100 entries with four seconds a delivery. A look is handed no more entries than it can start to
+  deliver (`SsfOutboxSettings.DeliveryConcurrency`), and the store in memory records what the
+  look that holds an entry says as long as no other look took it, as the store on a database
+  does.
 - Experimental transmitter: a kind of the application in the outbox could be written in any
   case, and a database that compares without regard to case, MySQL, MariaDB or SQL Server by
   default, handed a look for `MAIL` the entries of `Mail`, and one for `set_push` the SETs. A kind

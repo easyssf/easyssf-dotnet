@@ -218,6 +218,113 @@ public sealed class SsfOutboxDrainerTests
         Assert.Equal(["delivered next"], _listener.Told);
     }
 
+    /// <summary>
+    /// A look with many entries takes longer than an entry may be held: each delivery takes a few
+    /// seconds, and the last of a hundred is more than five minutes after the first. What was
+    /// delivered is recorded all the same, as nobody else took it, and is not delivered again.
+    /// </summary>
+    [Fact]
+    public async Task DeliveriesOfALookThatOutlastsTheLeaseAreRecordedAndNotRepeated()
+    {
+        InMemorySsfOutboxStore outbox = new(_clock);
+        Slow handler = new(_clock, TimeSpan.FromSeconds(4));
+        SsfOutboxDrainer drainer = new(outbox, Webhooks, handler, new SsfOutboxSettings(), _clock);
+        for (int i = 0; i < 100; i++)
+        {
+            Assert.True(await outbox.AddAsync(SsfOutboxEntry.Of(Webhooks, "shop-" + i, "order-" + i, "order.created", "ok", _clock.GetUtcNow())));
+        }
+
+        await drainer.TickAsync();
+        await drainer.TickAsync();
+
+        Assert.Equal(100, handler.Sent.Count);
+        Assert.Equal(100, handler.Sent.Distinct().Count());
+        Assert.All(await outbox.ListAsync(), entry => Assert.Equal(SsfOutboxStatus.Delivered, entry.Status));
+    }
+
+    /// <summary>
+    /// A look holds no entry it cannot start to deliver: with one delivery at a time it is handed
+    /// one entry at a time, so that nothing waits in a look while its claim runs out and another
+    /// node takes it.
+    /// </summary>
+    [Fact]
+    public async Task LookIsHandedNoMoreEntriesThanItCanStartToDeliver()
+    {
+        Asked store = new();
+        foreach (int deliveries in new[] { 1, 3 })
+        {
+            store.Limits.Clear();
+            for (int i = 0; i < 7; i++)
+            {
+                await store.AddAsync(SsfOutboxEntry.Of(Webhooks, "shop-" + deliveries + "-" + i, "order-" + i, "order.created", "ok", _clock.GetUtcNow()));
+            }
+            SsfOutboxDrainer drainer = new(store, Webhooks, new Slow(_clock, TimeSpan.Zero), new SsfOutboxSettings { DeliveryConcurrency = deliveries }, _clock);
+            Assert.Equal(7, (await drainer.TickAsync()).Delivered);
+            Assert.All(store.Limits, limit => Assert.InRange(limit, 1, deliveries));
+        }
+    }
+
+    private sealed class Slow(TestClock clock, TimeSpan each) : ISsfOutboxDeliveryHandler
+    {
+        public string Kind => Webhooks;
+
+        public List<string> Sent { get; } = [];
+
+        public ValueTask<SsfOutboxResult> DeliverAsync(SsfOutboxEntry entry, CancellationToken cancellationToken = default)
+        {
+            lock (Sent)
+            {
+                Sent.Add(entry.Owner + "/" + entry.CorrelationId);
+            }
+            clock.Advance(each);
+            return ValueTask.FromResult(SsfOutboxResult.Delivered);
+        }
+    }
+
+    /// <summary>
+    /// An outbox that notes how many entries a look asks for.
+    /// </summary>
+    private sealed class Asked : ISsfOutboxStore
+    {
+        private readonly InMemorySsfOutboxStore _store = new();
+
+        public List<int> Limits { get; } = [];
+
+        public ValueTask<IReadOnlyList<SsfOutboxEntry>> ClaimDueAsync(string kind, DateTimeOffset now, int limit, IReadOnlyCollection<string>? exceptOwners = null,
+            CancellationToken cancellationToken = default)
+        {
+            lock (Limits)
+            {
+                Limits.Add(limit);
+            }
+            return _store.ClaimDueAsync(kind, now, limit, exceptOwners, cancellationToken);
+        }
+
+        public ValueTask<bool> AddAsync(SsfOutboxEntry entry, CancellationToken cancellationToken = default) => _store.AddAsync(entry, cancellationToken);
+
+        public ValueTask<bool> ContainsAsync(string streamId, string jti, CancellationToken cancellationToken = default) => _store.ContainsAsync(streamId, jti, cancellationToken);
+
+        public ValueTask<IReadOnlyList<SsfOutboxEntry>> WaitingAsync(string streamId, int limit, CancellationToken cancellationToken = default) =>
+            _store.WaitingAsync(streamId, limit, cancellationToken);
+
+        public ValueTask<bool> UpdateAsync(SsfOutboxEntry entry, CancellationToken cancellationToken = default) => _store.UpdateAsync(entry, cancellationToken);
+
+        public ValueTask RemoveAsync(string streamId, string jti, CancellationToken cancellationToken = default) => _store.RemoveAsync(streamId, jti, cancellationToken);
+
+        public ValueTask RetargetAsync(string streamId, bool pushed, CancellationToken cancellationToken = default) => _store.RetargetAsync(streamId, pushed, cancellationToken);
+
+        public ValueTask HoldAsync(string streamId, CancellationToken cancellationToken = default) => _store.HoldAsync(streamId, cancellationToken);
+
+        public ValueTask ReleaseAsync(string streamId, CancellationToken cancellationToken = default) => _store.ReleaseAsync(streamId, cancellationToken);
+
+        public ValueTask DiscardAsync(string streamId, bool everything, CancellationToken cancellationToken = default) => _store.DiscardAsync(streamId, everything, cancellationToken);
+
+        public ValueTask PurgeAsync(string kind, DateTimeOffset deliveredBefore, DateTimeOffset deadBefore, CancellationToken cancellationToken = default) =>
+            _store.PurgeAsync(kind, deliveredBefore, deadBefore, cancellationToken);
+
+        public ValueTask<IReadOnlyList<SsfOutboxEntry>> ListAsync(CancellationToken cancellationToken = default) => _store.ListAsync(cancellationToken);
+    }
+
     // ---- what a drainer does
 
     [Fact]

@@ -1055,8 +1055,9 @@ are compared exactly under every collation. Tested on SQLite, PostgreSQL, MySQL 
   hands out the oldest SET of a stream that is due, and none of a stream of which a SET is with a
   node (`OutboxSelectHeads`), so a stream is with one node at a time and its SETs keep their
   order whichever node pushes them. The nodes need no lock for that and look through the outbox at
-  the same time, each for streams of its own. The price is one claim for each SET of a stream
-  that has several waiting, where a batch would take them with one. A
+  the same time, each for streams of its own. The price is one claim for each SET: a look is
+  handed no more SETs than it can start to push at once (`DeliveryConcurrency`), so that none
+  waits in a look while its claim runs out. A
   node that dies with a claim leaves the SET, and with it the stream, to the others once the lease
   is over, so a SET may be pushed twice; a receiver knows it by its `jti`. A node whose push took longer than its lease
   finds the SET another node's: an entry carries the claim it was handed out under

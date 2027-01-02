@@ -314,10 +314,14 @@ public sealed class SsfOutboxDrainer
                     first = false;
                     running.Add(RunAsync(next));
                 }
-                if (ready.Count == 0 && lookAgain && remaining > 0 && tried.Count < MaxTriedOwners && !OverBudget())
+                // no more than can be started at once: an entry that waited in a look for the ones
+                // before it would be held while nothing is done with it, and with enough of them
+                // its claim runs out before its turn, so that another node takes it meanwhile
+                int free = Math.Min(remaining, concurrency - running.Count);
+                if (ready.Count == 0 && lookAgain && free > 0 && tried.Count < MaxTriedOwners && !OverBudget())
                 {
                     lookAgain = false;
-                    IReadOnlyList<SsfOutboxEntry> heads = await _store.ClaimDueAsync(Kind, _timeProvider.GetUtcNow(), remaining, [.. tried, .. held], cancellationToken)
+                    IReadOnlyList<SsfOutboxEntry> heads = await _store.ClaimDueAsync(Kind, _timeProvider.GetUtcNow(), free, [.. tried, .. held], cancellationToken)
                         .ConfigureAwait(false);
                     remaining -= heads.Count;
                     counters.Claimed += heads.Count;

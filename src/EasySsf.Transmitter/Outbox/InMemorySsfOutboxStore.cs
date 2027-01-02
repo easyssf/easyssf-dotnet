@@ -179,9 +179,12 @@ public sealed class InMemorySsfOutboxStore : ISsfOutboxStore
             if (entry.ClaimToken is { } token)
             {
                 // of a look that was handed it: only while it is that look's and pending still, or
-                // a look whose claim ended would undo what the next one made of the entry
+                // a look whose claim ended would undo what the next one made of the entry. A
+                // claim that has run out is the look's still as long as nobody else took the
+                // entry, whose token it would carry then: a look that took long records what it
+                // delivered, and does not deliver it again
                 if (!_claims.TryGetValue(key, out (string Token, DateTimeOffset Until) claim) || claim.Token != token
-                        || claim.Until <= _timeProvider.GetUtcNow() || _entries[index].Status != SsfOutboxStatus.Pending)
+                        || _entries[index].Status != SsfOutboxStatus.Pending)
                 {
                     return ValueTask.FromResult(false);
                 }
