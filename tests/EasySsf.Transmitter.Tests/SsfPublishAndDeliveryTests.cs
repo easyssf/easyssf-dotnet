@@ -765,18 +765,28 @@ public sealed class SsfPublishAndDeliveryTests : IAsyncLifetime
     [Fact]
     public async Task SetPublishedInATransactionIsPushedAfterTheCommitAndNotBefore()
     {
-        await _fixture.CreatePushStreamAsync();
-        Transmitter.Start();
+        // a transmitter that looks through its outbox once an hour: what pushes the SET is the
+        // commit, and not a look that happens to come by. No bound on how soon, which a machine
+        // that is busy would miss
+        await using TransmitterFixture fixture = new(settings => new SsfTransmitterSettings(settings.Issuer)
+        {
+            TimeProvider = settings.TimeProvider,
+            EventsSupported = settings.EventsSupported,
+            Outbox = new SsfOutboxSettings { Interval = TimeSpan.FromHours(1) },
+        });
+        await fixture.CreatePushStreamAsync();
+        fixture.Transmitter.Start();
         using (TransactionScope scope = new(TransactionScopeAsyncFlowOption.Enabled))
         {
-            await Transmitter.PublishAsync(SessionRevoked(), Alice);
-            await Transmitter.DeliverDueAsync();
-            await Eventually.DuringAsync(() => _fixture.Pusher.Pushes.Count == 0, TimeSpan.FromMilliseconds(200));
+            await fixture.Transmitter.PublishAsync(SessionRevoked(), Alice);
+            await fixture.Transmitter.DeliverDueAsync();
+            await Eventually.DuringAsync(() => fixture.Pusher.Pushes.Count == 0, TimeSpan.FromMilliseconds(200));
             scope.Complete();
         }
-        // right after the commit, not with the next look through the outbox five seconds later
-        await Eventually.UntilAsync(() => _fixture.Pusher.Pushes.Count == 1, TimeSpan.FromSeconds(2));
-        await Transmitter.StopAsync();
+        // after the commit, without a look of the hour
+        await Eventually.UntilAsync(() => fixture.Pusher.Pushes.Count >= 1, TimeSpan.FromSeconds(30));
+        await fixture.Transmitter.StopAsync();
+        Assert.Single(fixture.Pusher.Pushes);
     }
 
     [Fact]

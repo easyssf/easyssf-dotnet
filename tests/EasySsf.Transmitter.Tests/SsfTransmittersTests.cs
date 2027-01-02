@@ -388,11 +388,13 @@ public sealed class SsfTransmittersTests : IAsyncLifetime
     public async Task IssuerIsRegisteredOnceWhenSeveralRegisterItAtTheSameMoment()
     {
         InMemorySsfTransmitterRegistry registry = new();
-        using Barrier together = new(8);
+        // let go together, and without a thread of the pool held while they wait: a test that
+        // blocks eight of them leaves the other tests of the run without one for a while
+        TaskCompletionSource together = new(TaskCreationOptions.RunContinuationsAsynchronously);
         int registered = 0;
-        await Task.WhenAll(Enumerable.Range(0, 8).Select(_ => Task.Run(async () =>
+        Task[] registering = [.. Enumerable.Range(0, 8).Select(_ => Task.Run(async () =>
         {
-            together.SignalAndWait();
+            await together.Task;
             try
             {
                 await registry.RegisterAsync(_acme);
@@ -402,7 +404,9 @@ public sealed class SsfTransmittersTests : IAsyncLifetime
             {
                 // there already
             }
-        })));
+        }))];
+        together.SetResult();
+        await Task.WhenAll(registering);
         Assert.Equal(1, registered);
         Assert.Equal([_acme], registry.All);
     }
