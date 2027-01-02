@@ -163,8 +163,8 @@ survive a failed push or a restart.
 | `Dead` | given up: the receiver refused it, every attempt failed, or it waited too long |
 
 For a pushed stream the transmitter looks through the outbox when a SET is published and every
-five seconds, and sends one SET per request, in the order the SETs were queued. A push that fails
-is tried again after 1 s, 5 s, 30 s, 2 min, 10 min, 1 h, 6 h and 24 h, and the SET is given up
+five seconds, and sends one SET per request, in the order the SETs were queued unless a push
+failed (see below). A push that fails is tried again after 1 s, 5 s, 30 s, 2 min, 10 min, 1 h, 6 h and 24 h, and the SET is given up
 after the ninth attempt. A receiver that answers with `Retry-After` is left alone until then. A
 receiver that refuses a SET with 400 does not get it again.
 

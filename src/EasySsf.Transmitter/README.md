@@ -447,10 +447,10 @@ A SET is signed when its event is published and goes into the outbox. From there
 - **One look through the outbox** pushes up to `BatchSize` SETs that are due. It takes of every
   stream its oldest SET that is due, the oldest of them first, and the next SET of a stream once
   the one before it was pushed: the SETs of one stream go out one after another, in the order
-  they were queued. After a push to a stream failed, the look takes nothing more of that stream:
-  a receiver that is down is tried once in a look, not once for every SET, and nothing goes out
-  before what was queued first. A SET that waits for its next attempt holds up nobody: what was
-  queued after it and is due goes out. With `DeliveryConcurrency` above one, several streams are
+  they were queued unless a push failed. After a push to a stream failed, the look takes nothing
+  more of that stream: a receiver that is down is tried once in a look, not once for every SET,
+  and nothing goes out before what was queued first. But a SET that waits for its next attempt
+  holds up nobody: what was queued after it and is due goes out with a later look, before it. With `DeliveryConcurrency` above one, several streams are
   pushed to at the same time, so that a receiver that is slow does not hold up the others. A look
   that used up its `TickBudget` takes no more and hands back what it did not get to; the first SET
   is pushed whatever the budget. A SET that waits to be pushed for a stream that is polled by now,
@@ -866,7 +866,8 @@ transmitter.WakeUp();
 ```
 
 - **An entry** has an owner, the destination, whose entries are delivered in the order they were
-  queued and by one node at a time; a correlation identifier, under which its owner has one entry,
+  queued, unless a delivery failed and waits for its next attempt while later ones go out, and by
+  one node at a time; a correlation identifier, under which its owner has one entry,
   whatever the kind; a type, a payload and, if the application wants, metadata. Delivery is at
   least once, so a destination knows an entry it got before by that identifier.
 - **The result** of a handler says what becomes of the entry:
