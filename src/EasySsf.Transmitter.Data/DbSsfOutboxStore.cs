@@ -267,7 +267,11 @@ public sealed class DbSsfOutboxStore : ISsfOutboxStore
     {
         SsfTransmitterDbStatements statements = await StatementsAsync(cancellationToken).ConfigureAwait(false);
         await UpdateAsync(statements.OutboxChangeStatus,
-            [Status(to), _issuerKey, DbSsfKeys.OfText(streamId), Status(from), SsfEventTypes.SsfStreamUpdated], cancellationToken).ConfigureAwait(false);
+            [
+                Status(to), _issuerKey, DbSsfKeys.OfText(streamId), Status(from), SsfEventTypes.SsfStreamUpdated,
+                // a claim is told by the clock of the store, as it was made
+                _timeProvider.GetUtcNow().ToUnixTimeMilliseconds(),
+            ], cancellationToken).ConfigureAwait(false);
     }
 
     /// <inheritdoc/>

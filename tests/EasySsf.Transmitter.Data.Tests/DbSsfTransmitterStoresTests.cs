@@ -362,6 +362,112 @@ public sealed class DbSsfTransmitterStoresTests
     }
 
     /// <summary>
+    /// An entry a look holds is left to that look when its stream is paused, becomes a polled one
+    /// or is polled: a push is under way for it, and what the look says of it afterwards has to
+    /// count. A pause that held it would have a push that went well recorded nowhere, and the SET
+    /// pushed again once the stream is enabled; a poll that handed it out would deliver it twice.
+    /// The store in memory holds to that as the one on a database does.
+    /// </summary>
+    [Theory]
+    [MemberData(nameof(Databases))]
+    public async Task EntryALookHoldsIsLeftToThatLookWhenItsStreamIsPausedOrPolled(string kind)
+    {
+        await using TestDatabase database = await OpenAsync(kind);
+        foreach (ISsfOutboxStore outbox in new ISsfOutboxStore[] { new InMemorySsfOutboxStore(), new DbSsfOutboxStore(database.Db, Issuer, timeProvider: new Clock()) })
+        {
+            await outbox.DiscardAsync("stream-1", true);
+            await outbox.AddAsync(Entry("stream-1", "pushing"));
+            SsfOutboxEntry held = Assert.Single(await outbox.DueAsync(T0, 10));
+            Assert.NotNull(held.ClaimToken);
+            await outbox.AddAsync(Entry("stream-1", "waiting", at: T0.AddSeconds(1)));
+            // nothing more of a stream of which a SET is with a look
+            Assert.Empty(await outbox.DueAsync(T0.AddMinutes(1), 10));
+
+            // paused: what waits is held, what is being pushed is not
+            await outbox.HoldAsync("stream-1");
+            Assert.Equal(SsfOutboxStatus.Pending, (await outbox.FindAsync("stream-1", "pushing"))!.Status);
+            Assert.Equal(SsfOutboxStatus.Held, (await outbox.FindAsync("stream-1", "waiting"))!.Status);
+            // polled: what is being pushed is not handed out, and does not go to the poll
+            await outbox.ReleaseAsync("stream-1");
+            await outbox.RetargetAsync("stream-1", false);
+            Assert.Equal(["waiting"], (await outbox.PendingAsync("stream-1", 10)).Select(entry => entry.Jti));
+            Assert.True((await outbox.FindAsync("stream-1", "pushing"))!.Pushed);
+            // nor given up for its age while it is with a look
+            Assert.DoesNotContain(await GiveUpAsync(outbox, T0.AddDays(1), T0.AddDays(1), "too old"), entry => entry.Jti == "pushing");
+
+            // the push went well, and the look says so
+            Assert.True(await outbox.UpdateAsync(held with { Status = SsfOutboxStatus.Delivered, Attempts = 1, SettledAt = T0 }));
+            SsfOutboxEntry delivered = (await outbox.FindAsync("stream-1", "pushing"))!;
+            Assert.Equal((SsfOutboxStatus.Delivered, 1), (delivered.Status, delivered.Attempts));
+            Assert.Null(delivered.ClaimToken);
+            // and says it once: what a look that is not its holder any more says changes nothing
+            Assert.False(await outbox.UpdateAsync(held with { Status = SsfOutboxStatus.Pending, Attempts = 7 }));
+            Assert.Equal(1, (await outbox.FindAsync("stream-1", "pushing"))!.Attempts);
+        }
+    }
+
+    /// <summary>
+    /// A stream is paused while a SET is pushed to it, and the receiver takes the push. The SET
+    /// is delivered, and not pushed again when the stream is enabled.
+    /// </summary>
+    [Theory]
+    [MemberData(nameof(Databases))]
+    public async Task SetThatWasPushedWhileItsStreamWasPausedIsNotPushedAgainWhenTheStreamIsEnabled(string kind)
+    {
+        await using TestDatabase database = await OpenAsync(kind);
+        using SsfSetSigner signer = SsfSetSigner.Generate();
+        foreach (bool inMemory in new[] { true, false })
+        {
+            PausingPusher pusher = new();
+            string issuer = "https://tx.example/paused-" + kind + "-" + inMemory;
+            Clock clock = new();
+            await using SsfTransmitter transmitter = new(new SsfTransmitterSettings(issuer) { EventsSupported = ["CaepSessionRevoked"], TimeProvider = clock }, signer,
+                new SsfTransmitterParts
+                {
+                    Pusher = pusher,
+                    OutboxStore = inMemory ? new InMemorySsfOutboxStore() : new DbSsfOutboxStore(database.Db, issuer, timeProvider: clock),
+                    StreamStore = inMemory ? new InMemorySsfStreamStore() : new DbSsfStreamStore(database.Db, issuer),
+                });
+            string streamId = (await transmitter.CreateStreamAsync("receiver", SsfJson.Parse(
+                "{\"delivery\":{\"method\":\"urn:ietf:rfc:8935\",\"endpoint_url\":\"https://receiver.example/push\"}}"))).StreamId!;
+            await transmitter.DeliverDueAsync();
+            await transmitter.PublishAsync(EasySsf.Core.Caep.SsfCaepEvent.Of("CaepSessionRevoked", null)!, SsfSubject.ForIssSub("https://idp.example", "alice"));
+            pusher.Sets.Clear();
+            pusher.WhilePushing = () => transmitter.StreamAdministration.UpdateStatusAsync(streamId, SsfStreamState.Paused);
+
+            await transmitter.DeliverDueAsync();
+            SsfOutboxEntry entry = Assert.Single(await transmitter.Outbox.ListAsync(), queued => queued.EventType == SsfEventTypes.CaepSessionRevoked);
+            string set = entry.Set;
+            Assert.Equal(1, pusher.Sets.Count(pushed => pushed == set));
+            Assert.Equal(SsfOutboxStatus.Delivered, entry.Status);
+
+            await transmitter.StreamAdministration.UpdateStatusAsync(streamId, SsfStreamState.Enabled);
+            // past the time a look may hold an entry
+            clock.Now = clock.Now.AddMinutes(6);
+            await transmitter.DeliverDueAsync();
+            Assert.Equal(1, pusher.Sets.Count(pushed => pushed == set));
+        }
+    }
+
+    private sealed class PausingPusher : ISsfSetPusher
+    {
+        public List<string> Sets { get; } = [];
+
+        public Func<Task>? WhilePushing { get; set; }
+
+        public async Task<SsfPushResult> PushAsync(Uri endpoint, string? authorizationHeader, string set, CancellationToken cancellationToken = default)
+        {
+            Sets.Add(set);
+            if (WhilePushing is { } then)
+            {
+                WhilePushing = null;
+                await then();
+            }
+            return new SsfPushResult(SsfPushOutcome.Delivered, null, null);
+        }
+    }
+
+    /// <summary>
     /// A look that claims the entries it found one by one claims an entry only while it is due
     /// still: another node may have taken it in between, recorded a push that failed and put it
     /// off, and a look that held it now would push before the receiver is to be asked again.

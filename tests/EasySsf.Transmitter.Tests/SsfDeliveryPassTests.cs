@@ -234,6 +234,39 @@ public sealed class SsfDeliveryPassTests
         }
     }
 
+    /// <summary>
+    /// A push is under way, its stream becomes a polled one and its receiver polls before the
+    /// push is answered. The poll does not hand out the SET that is being pushed: the receiver
+    /// takes the push, and would have the SET a second time.
+    /// </summary>
+    [Fact]
+    public async Task PollDoesNotHandOutASetWhosePushIsUnderWay()
+    {
+        using SsfSetSigner signer = SsfSetSigner.Generate();
+        TestClock clock = new();
+        WhilePushing pusher = new() { Answer = new SsfPushResult(SsfPushOutcome.Delivered, null, null) };
+        await using SsfTransmitter transmitter = await StartAsync(signer, pusher, clock, new SsfOutboxSettings(), "receiver");
+        string streamId = (await transmitter.StreamAdministration.GetStreamsAsync())[0].StreamId;
+        await transmitter.DeliverDueAsync();
+        await PublishAsync(transmitter, clock, 1);
+        string jti = Assert.Single(await transmitter.Outbox.ListAsync(), entry => entry.EventType == SsfEventTypes.CaepSessionRevoked).Jti;
+        List<string> polledMeanwhile = [];
+        pusher.Then = async () =>
+        {
+            await transmitter.UpdateStreamAsync("receiver", SsfJson.Parse("{\"stream_id\":\"" + streamId + "\",\"delivery\":{\"method\":\"urn:ietf:rfc:8936\"}}"), false);
+            System.Text.Json.Nodes.JsonObject polled = await transmitter.PollAsync("receiver", streamId, SsfJson.Parse("{\"returnImmediately\":true}"));
+            polledMeanwhile.AddRange(polled["sets"]!.AsObject().Select(set => set.Key));
+        };
+
+        Assert.Equal(1, await transmitter.DeliverDueAsync());
+        Assert.Null(pusher.Then);
+        Assert.DoesNotContain(jti, polledMeanwhile);
+        Assert.Equal(SsfOutboxStatus.Delivered, (await transmitter.Outbox.FindAsync(streamId, jti))!.Status);
+        // and not afterwards either
+        System.Text.Json.Nodes.JsonObject later = await transmitter.PollAsync("receiver", streamId, SsfJson.Parse("{\"returnImmediately\":true}"));
+        Assert.DoesNotContain(jti, later["sets"]!.AsObject().Select(set => set.Key));
+    }
+
     // ---- several receivers
 
     [Fact]

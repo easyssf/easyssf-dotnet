@@ -289,11 +289,16 @@ public class SsfTransmitterDbStatements
         + " AND (CLAIM_TOKEN IS NULL OR CLAIMED_UNTIL <= ?)";
 
     /// <summary>
-    /// Holds what waits for a stream, or lets it go again, but for the events of one type.
-    /// <para>Parameters: the new STATUS, ISSUER_KEY, OWNER_KEY, the STATUS it has, the ENTRY_TYPE that is left alone.</para>
+    /// Holds what waits for a stream, or lets it go again, but for the events of one type, and but
+    /// for what a node holds right now: a push that is under way is recorded when it is over. One
+    /// that went well is delivered, and a SET that was held meanwhile would have that recorded
+    /// nowhere and be pushed again once its stream is enabled. One that failed leaves the SET
+    /// pending, and the look that finds it for a paused stream holds it then.
+    /// <para>Parameters: the new STATUS, ISSUER_KEY, OWNER_KEY, the STATUS it has, the ENTRY_TYPE that is left alone, now.</para>
     /// </summary>
     public virtual string OutboxChangeStatus => "UPDATE " + OutboxTable + " SET STATUS = ? WHERE KIND IN " + OutboxKinds
-        + " AND ISSUER_KEY = " + Key + " AND OWNER_KEY = " + Key + " AND STATUS = ? AND ENTRY_TYPE <> ?";
+        + " AND ISSUER_KEY = " + Key + " AND OWNER_KEY = " + Key + " AND STATUS = ? AND ENTRY_TYPE <> ?"
+        + " AND (CLAIM_TOKEN IS NULL OR CLAIMED_UNTIL <= ?)";
 
     /// <summary>
     /// Removes every entry of a stream.

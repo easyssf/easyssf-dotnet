@@ -562,6 +562,16 @@ prereleases follow the Java development line (`0.7.0-alpha.N` alongside `0.7.0-S
 
 ### Fixed
 
+- Experimental transmitter: a stream that was paused while a SET was pushed to it held that SET
+  as well, so that a push the receiver took was recorded nowhere and the SET was pushed again
+  when the stream was enabled. What a look holds is left to that look: a push that went well is
+  delivered, one that failed leaves the SET to be held with the next look
+  (`SsfTransmitterDbStatements.OutboxChangeStatus`, which has one parameter more, the time).
+- Experimental transmitter: the outbox in memory handed out no claims, so a poll could hand out a
+  SET whose push was under way, and a stream that became a polled one took it along.
+  `InMemorySsfOutboxStore` holds an entry for the look it handed it to, as the store on a database
+  does, for `ClaimLease` at most, and a poll, a pause, a change of the delivery and the age limit
+  leave it to that look.
 - Experimental transmitter, on a database: a look that claims the entries it found one by one
   claimed an entry another node had taken, put off after a push that failed and let go of in
   between, and pushed before the backoff or the `Retry-After` of the receiver was over.
