@@ -891,7 +891,12 @@ transmitter.WakeUp();
   `SsfTransmitterParts.OutboxHandlers`. An application can also make a drainer itself, for an
   outbox and a kind, and call `TickAsync` when it wants.
 - **The SETs and the entries of the application are each their own.** A kind of the application
-  is none of `SsfOutboxKinds`, and a handler for one of those is refused. What is asked about the
+  is none of `SsfOutboxKinds`, and a handler for one of those is refused. It is written in one
+  way only: lower case letters of ASCII, digits, `.`, `_` and `-`, 64 at most
+  (`SsfOutboxKinds.IsApplicationKind`). A database may compare the column of the kind without
+  regard to case, accents or trailing spaces, as MySQL, MariaDB and SQL Server do by default, and
+  a look for `MAIL` would be handed the entries of `Mail` there; so neither store takes or hands
+  out a kind that a database could take for another. What is asked about the
   SETs of a stream, a poll, a stream that is paused, disabled or deleted, passes over the entries
   of the application, also where an owner has the name of a stream: a receiver is never handed
   the payload of an application and cannot acknowledge it. `OutboxAdministration` and the

@@ -101,6 +101,8 @@ public sealed class DbSsfOutboxStore : ISsfOutboxStore
     public async ValueTask<bool> AddAsync(SsfOutboxEntry entry, CancellationToken cancellationToken = default)
     {
         ArgumentNullException.ThrowIfNull(entry);
+        // as every store: a kind the database may take for another is not kept
+        SsfOutboxKinds.Require(entry.Kind, nameof(entry));
         long created = entry.CreatedAt.ToUnixTimeMilliseconds();
         // ordered by the time and, within a millisecond, by the order of this node
         string id = created.ToString("x12", CultureInfo.InvariantCulture) + "-" + (Interlocked.Increment(ref _sequence) & 0xFFFFFFFF).ToString("x8", CultureInfo.InvariantCulture)
@@ -141,7 +143,7 @@ public sealed class DbSsfOutboxStore : ISsfOutboxStore
     public async ValueTask<IReadOnlyList<SsfOutboxEntry>> ClaimDueAsync(string kind, DateTimeOffset now, int limit, IReadOnlyCollection<string>? exceptOwners = null,
             CancellationToken cancellationToken = default)
     {
-        ArgumentException.ThrowIfNullOrWhiteSpace(kind);
+        SsfOutboxKinds.Require(kind, nameof(kind));
         if (limit <= 0)
         {
             return [];
@@ -292,7 +294,7 @@ public sealed class DbSsfOutboxStore : ISsfOutboxStore
     /// <inheritdoc/>
     public async ValueTask PurgeAsync(string kind, DateTimeOffset deliveredBefore, DateTimeOffset deadBefore, CancellationToken cancellationToken = default)
     {
-        ArgumentException.ThrowIfNullOrWhiteSpace(kind);
+        SsfOutboxKinds.Require(kind, nameof(kind));
         SsfTransmitterDbStatements statements = await StatementsAsync(cancellationToken).ConfigureAwait(false);
         await UpdateAsync(statements.OutboxPurge, [kind, _issuerKey, Status(SsfOutboxStatus.Delivered), deliveredBefore.ToUnixTimeMilliseconds()],
             cancellationToken).ConfigureAwait(false);
@@ -325,7 +327,7 @@ public sealed class DbSsfOutboxStore : ISsfOutboxStore
     public async ValueTask<IReadOnlyList<SsfOutboxEntry>> GiveUpWaitingAsync(string kind, DateTimeOffset createdBefore, DateTimeOffset now, string reason,
         CancellationToken cancellationToken = default)
     {
-        ArgumentException.ThrowIfNullOrWhiteSpace(kind);
+        SsfOutboxKinds.Require(kind, nameof(kind));
         SsfTransmitterDbStatements statements = await StatementsAsync(cancellationToken).ConfigureAwait(false);
         // a claim is told by the clock of the store, as it was made
         long clock = _timeProvider.GetUtcNow().ToUnixTimeMilliseconds();

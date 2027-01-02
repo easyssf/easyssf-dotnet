@@ -76,6 +76,7 @@ public sealed class InMemorySsfOutboxStore : ISsfOutboxStore
     public ValueTask<bool> AddAsync(SsfOutboxEntry entry, CancellationToken cancellationToken = default)
     {
         ArgumentNullException.ThrowIfNull(entry);
+        SsfOutboxKinds.Require(entry.Kind, nameof(entry));
         Transaction? transaction = Transaction.Current;
         lock (_lock)
         {
@@ -107,7 +108,7 @@ public sealed class InMemorySsfOutboxStore : ISsfOutboxStore
     public ValueTask<IReadOnlyList<SsfOutboxEntry>> ClaimDueAsync(string kind, DateTimeOffset now, int limit, IReadOnlyCollection<string>? exceptOwners = null,
             CancellationToken cancellationToken = default)
     {
-        ArgumentException.ThrowIfNullOrWhiteSpace(kind);
+        SsfOutboxKinds.Require(kind, nameof(kind));
         DateTimeOffset clock = _timeProvider.GetUtcNow();
         lock (_lock)
         {
@@ -268,6 +269,7 @@ public sealed class InMemorySsfOutboxStore : ISsfOutboxStore
     /// <inheritdoc/>
     public ValueTask PurgeAsync(string kind, DateTimeOffset deliveredBefore, DateTimeOffset deadBefore, CancellationToken cancellationToken = default)
     {
+        SsfOutboxKinds.Require(kind, nameof(kind));
         lock (_lock)
         {
             _entries.RemoveAll(e => e.Kind == kind && ((e.Status == SsfOutboxStatus.Delivered && e.SettledAt < deliveredBefore)
@@ -290,6 +292,7 @@ public sealed class InMemorySsfOutboxStore : ISsfOutboxStore
     public ValueTask<IReadOnlyList<SsfOutboxEntry>> GiveUpWaitingAsync(string kind, DateTimeOffset createdBefore, DateTimeOffset now, string reason,
         CancellationToken cancellationToken = default)
     {
+        SsfOutboxKinds.Require(kind, nameof(kind));
         DateTimeOffset clock = _timeProvider.GetUtcNow();
         List<SsfOutboxEntry> givenUp = [];
         lock (_lock)

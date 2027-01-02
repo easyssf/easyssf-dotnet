@@ -161,6 +161,52 @@ public sealed class DbSsfTransmitterStoresTests
     }
 
     /// <summary>
+    /// A kind of the application is written in one way only: lower case letters of ASCII, digits
+    /// and <c>. _ -</c>. A database may compare the column of the kind without regard to case,
+    /// accents or trailing spaces (MySQL, MariaDB and SQL Server do by default), so that a look
+    /// for <c>MAIL</c> would be handed the entries of <c>Mail</c>, and one for <c>set_push</c>
+    /// the SETs of the transmitter. No two kinds that are taken differ in what a database may
+    /// overlook, and neither store takes or hands out another.
+    /// </summary>
+    [Theory]
+    [MemberData(nameof(Databases))]
+    public async Task KindThatADatabaseMayTakeForAnotherIsRefused(string kind)
+    {
+        await using TestDatabase database = await OpenAsync(kind);
+        string[] refused = ["Mail", "MAIL", "set_push", "Set_Poll", "mail ", " mail", "m\u00e4il", "orders webhook", "orders/webhook", "orders:webhook"];
+        foreach (string written in refused)
+        {
+            Assert.Throws<ArgumentException>(() => SsfOutboxEntry.Of(written, "owner", "id", "type", "payload", T0));
+            Assert.Throws<ArgumentException>(() => new SsfOutboxDrainer(new InMemorySsfOutboxStore(), written, null, new SsfOutboxSettings()));
+            Assert.False(SsfOutboxKinds.IsApplicationKind(written), written);
+        }
+        foreach (ISsfOutboxStore outbox in new ISsfOutboxStore[] { new InMemorySsfOutboxStore(), new DbSsfOutboxStore(database.Db, Issuer, timeProvider: new Clock()) })
+        {
+            await outbox.RemoveAsync("shop-a", "mail-1");
+            Assert.True(await outbox.AddAsync(SsfOutboxEntry.Of("mail", "shop-a", "mail-1", "welcome", "1", T0)));
+            foreach (string written in refused)
+            {
+                // however the entry was made
+                SsfOutboxEntry entry = SsfOutboxEntry.Of("mail", "shop-a", "other-" + written, "welcome", "2", T0) with { Kind = written };
+                await Assert.ThrowsAsync<ArgumentException>(async () => await outbox.AddAsync(entry));
+                await Assert.ThrowsAsync<ArgumentException>(async () => await outbox.ClaimDueAsync(written, T0.AddMinutes(1), 10));
+                await Assert.ThrowsAsync<ArgumentException>(async () => await outbox.GiveUpWaitingAsync(written, T0.AddDays(1), T0.AddDays(1), "too old"));
+                await Assert.ThrowsAsync<ArgumentException>(async () => await outbox.PurgeAsync(written, T0.AddDays(9), T0.AddDays(9)));
+            }
+            // what is there is nobody else's
+            Assert.Equal(SsfOutboxStatus.Pending, (await outbox.FindAsync("shop-a", "mail-1"))!.Status);
+            Assert.Equal(["mail-1"], (await outbox.ClaimDueAsync("mail", T0.AddMinutes(1), 10)).Select(entry => entry.CorrelationId));
+            await outbox.RemoveAsync("shop-a", "mail-1");
+        }
+        foreach (string taken in new[] { "mail", "orders-webhook", "orders.webhook_v2", "a", new string('k', 64) })
+        {
+            Assert.True(SsfOutboxKinds.IsApplicationKind(taken), taken);
+            Assert.Equal(taken, SsfOutboxEntry.Of(taken, "owner", "id", "type", "payload", T0).Kind);
+        }
+        Assert.False(SsfOutboxKinds.IsApplicationKind(SsfOutboxKinds.Push));
+    }
+
+    /// <summary>
     /// The entries of a kind of the application are handed out as the SETs are: of every owner the
     /// oldest that is due, each kind by itself, and given up and removed by their kind.
     /// </summary>

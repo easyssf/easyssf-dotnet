@@ -197,7 +197,7 @@ public sealed class SsfOutboxDrainer
             TimeProvider? timeProvider = null, ISsfOutboxListener? listener = null, ILogger? logger = null)
     {
         ArgumentNullException.ThrowIfNull(store);
-        ArgumentException.ThrowIfNullOrWhiteSpace(kind);
+        SsfOutboxKinds.Require(kind, nameof(kind));
         ArgumentNullException.ThrowIfNull(settings);
         if (handler is not null && handler.Kind != kind)
         {
