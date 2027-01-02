@@ -80,11 +80,22 @@ public sealed partial record SsfTransmitterUriPolicy(bool AllowInsecureHttp)
 
     private static Uri Parse(string? value, string description)
     {
-        if (value is null || !Uri.TryCreate(value, UriKind.Absolute, out Uri? uri))
+        if (value is null)
         {
             throw Refused(description + " is not a valid URI");
         }
-        if (!AbsoluteWithAuthority().IsMatch(value) || string.IsNullOrEmpty(uri.Host))
+        // asked of the text first: what a path such as /poll is depends on the operating system
+        // for Uri, an absolute file URI on Unix and no URI at all on Windows, and the same URL
+        // is refused with the same words on both
+        if (!AbsoluteWithAuthority().IsMatch(value))
+        {
+            throw Refused(description + " must be an absolute URI with a host");
+        }
+        if (!Uri.TryCreate(value, UriKind.Absolute, out Uri? uri))
+        {
+            throw Refused(description + " is not a valid URI");
+        }
+        if (string.IsNullOrEmpty(uri.Host))
         {
             throw Refused(description + " must be an absolute URI with a host");
         }
