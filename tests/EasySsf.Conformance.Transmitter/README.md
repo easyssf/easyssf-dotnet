@@ -20,8 +20,8 @@ receiver. Three projects take part, as for the
 Two things the suite needs and an application would not have:
 
 - **Trust in the certificate of the suite** for the pushes: the HTTP client that pushes
-  (`EasySsf.Transmitter.Push`) accepts the certificate of the suite (`Cts:Suite:CertificateFile`),
-  or any certificate (`Cts:Suite:TrustAllCertificates`) for a suite that runs locally.
+  (`EasySsf.Transmitter.Push`) accepts the certificate of the suite (`CtsTransmitter:Suite:CertificateFile`),
+  or any certificate (`CtsTransmitter:Suite:TrustAllCertificates`) for a suite that runs locally.
 - **CAEP events nobody triggers.** The module of the CAEP Interoperability Profile asks for a
   verification event and then waits for somebody to trigger events at the transmitter. Nobody is
   there, so the verification request does: an `ISsfVerificationListener` publishes one

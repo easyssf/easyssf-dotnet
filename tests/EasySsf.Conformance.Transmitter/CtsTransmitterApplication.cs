@@ -28,10 +28,10 @@ public static class CtsTransmitterApplication
     /// The configuration section of what is the application's own: where it listens, and the
     /// certificate of the suite.
     /// </summary>
-    public const string ConfigurationSection = "Cts";
+    public const string ConfigurationSection = "CtsTransmitter";
 
     /// <summary>
-    /// Where the application listens by default (<c>Cts:Server:Url</c>); the suite only calls
+    /// Where the application listens by default (<c>CtsTransmitter:Server:Url</c>); the suite only calls
     /// <c>https</c> issuers.
     /// </summary>
     public const string DefaultServerUrl = "https://localhost:9445";
@@ -169,7 +169,7 @@ public static class CtsTransmitterApplication
     }
 
     /// <summary>
-    /// Listens where <c>Cts:Server:Url</c> says, with TLS from the configured PEM files for an
+    /// Listens where <c>CtsTransmitter:Server:Url</c> says, with TLS from the configured PEM files for an
     /// <c>https</c> URL.
     /// </summary>
     private static void ConfigureServer(WebApplicationBuilder builder)

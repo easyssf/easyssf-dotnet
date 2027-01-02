@@ -103,6 +103,11 @@ public sealed class TransmitterConformanceLocalTests
             Dictionary<string, string?> settings = new(CtsTransmitterApplication.TransmitterSettings(), StringComparer.Ordinal)
             {
                 [CtsTransmitterApplication.ConfigurationSection + ":Server:Url"] = "https://127.0.0.1:0",
+                // the settings of the receiver under test, which are next to the tests in a clean
+                // build (its appsettings.json): they are none of the transmitter's, whose section
+                // is its own. Files that are not there, as on a machine nobody made them on
+                ["Cts:Server:CertificateFile"] = "certs/no-such-certificate.pem",
+                ["Cts:Server:KeyFile"] = "certs/no-such-key.pem",
                 [SsfTransmitterOptions.ConfigurationSection + ":Issuer"] = issuer,
                 [SsfTransmitterOptions.ConfigurationSection + ":Receivers:" + CtsTransmitterApplication.SuiteReceiver + ":AccessToken"] = "token-1",
             };
