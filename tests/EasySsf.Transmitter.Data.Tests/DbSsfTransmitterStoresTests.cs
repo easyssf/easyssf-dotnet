@@ -362,6 +362,35 @@ public sealed class DbSsfTransmitterStoresTests
     }
 
     /// <summary>
+    /// A look that claims the entries it found one by one claims an entry only while it is due
+    /// still: another node may have taken it in between, recorded a push that failed and put it
+    /// off, and a look that held it now would push before the receiver is to be asked again.
+    /// </summary>
+    [Theory]
+    [MemberData(nameof(Databases))]
+    public async Task EntryThatWasPutOffSinceItWasFoundIsNotClaimedBeforeItIsDue(string kind)
+    {
+        await using TestDatabase database = await OpenAsync(kind);
+        DbSsfOutboxStore other = new(database.Db, Issuer, timeProvider: new Clock());
+        SsfTransmitterDbStatements statements = await SsfTransmitterDbStatements.OfAsync(database.Db, DbSsfTransmitterSchema.DefaultTablePrefix);
+        BeforeStatement db = new(database.Db, statements.OutboxClaim, async () =>
+        {
+            // the other node: takes it, fails, and puts it off for an hour
+            SsfOutboxEntry taken = Assert.Single(await other.DueAsync(T0, int.MaxValue));
+            Assert.True(await other.UpdateAsync(taken with { Attempts = 1, NextAttemptAt = T0.AddHours(1), LastError = "503" }));
+        });
+        DbSsfOutboxStore outbox = new(db, Issuer, timeProvider: new Clock());
+        await outbox.AddAsync(Entry("stream-1", "put-off"));
+
+        IReadOnlyList<SsfOutboxEntry> claimed = await outbox.DueAsync(T0, int.MaxValue);
+        Assert.True(db.Ran);
+        Assert.Empty(claimed);
+        Assert.Empty(await outbox.DueAsync(T0.AddMinutes(59), int.MaxValue));
+        SsfOutboxEntry due = Assert.Single(await outbox.DueAsync(T0.AddHours(1), int.MaxValue));
+        Assert.Equal(("put-off", 1), (due.Jti, due.Attempts));
+    }
+
+    /// <summary>
     /// A database that has something run right before a statement, once.
     /// </summary>
     private sealed class BeforeStatement(ISsfDbOperations db, string statement, Func<Task> before) : ISsfDbOperations

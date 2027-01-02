@@ -562,6 +562,11 @@ prereleases follow the Java development line (`0.7.0-alpha.N` alongside `0.7.0-S
 
 ### Fixed
 
+- Experimental transmitter, on a database: a look that claims the entries it found one by one
+  claimed an entry another node had taken, put off after a push that failed and let go of in
+  between, and pushed before the backoff or the `Retry-After` of the receiver was over.
+  `SsfTransmitterDbStatements.OutboxClaim` asks whether the entry is due still and has one
+  parameter more.
 - Experimental transmitter: a push that failed for a stream that became a polled one while the
   push was under way was treated by the rules of a push, given up after the last attempt or put
   off for as long as the receiver asked, and the SET was never there to be fetched. The look

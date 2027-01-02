@@ -172,10 +172,16 @@ public class SsfTransmitterDbStatements
     /// look that pushes would hold an entry that is to be fetched, which nothing moves while it
     /// is held.
     /// </para>
-    /// <para>Parameters: CLAIM_TOKEN, CLAIMED_UNTIL, ID, KIND, STATUS, now.</para>
+    /// <para>
+    /// And while it is due still: another node may have taken the entry since it was found,
+    /// recorded an attempt that failed and put it off, and let go of it. Whoever claimed it then
+    /// would deliver before the backoff, or the patience its destination asked for, is over.
+    /// </para>
+    /// <para>Parameters: CLAIM_TOKEN, CLAIMED_UNTIL, ID, KIND, STATUS, the time it is due by, now.</para>
     /// </summary>
     public virtual string OutboxClaim => "UPDATE " + OutboxTable
-        + " SET CLAIM_TOKEN = ?, CLAIMED_UNTIL = ? WHERE ID = ? AND KIND = ? AND STATUS = ? AND (CLAIMED_UNTIL IS NULL OR CLAIMED_UNTIL <= ?)";
+        + " SET CLAIM_TOKEN = ?, CLAIMED_UNTIL = ? WHERE ID = ? AND KIND = ? AND STATUS = ? AND NEXT_ATTEMPT_AT <= ?"
+        + " AND (CLAIMED_UNTIL IS NULL OR CLAIMED_UNTIL <= ?)";
 
     /// <summary>
     /// The identifiers of the oldest due entry of each stream that has nothing under way, the
