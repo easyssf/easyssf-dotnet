@@ -590,7 +590,8 @@ prereleases follow the Java development line (`0.7.0-alpha.N` alongside `0.7.0-S
 - Experimental transmitter: a stream that was paused while a SET was pushed to it held that SET
   as well, so that a push the receiver took was recorded nowhere and the SET was pushed again
   when the stream was enabled. What a look holds is left to that look: a push that went well is
-  delivered, one that failed leaves the SET to be held with the next look
+  delivered, one that failed counts as any other attempt and leaves the SET to be held with the
+  next look, or given up if that was its last attempt
   (`SsfTransmitterDbStatements.OutboxChangeStatus`, which has one parameter more, the time).
 - Experimental transmitter: the outbox in memory handed out no claims, so a poll could hand out a
   SET whose push was under way, and a stream that became a polled one took it along.

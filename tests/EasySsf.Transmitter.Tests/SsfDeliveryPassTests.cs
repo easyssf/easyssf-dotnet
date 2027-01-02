@@ -235,6 +235,50 @@ public sealed class SsfDeliveryPassTests
     }
 
     /// <summary>
+    /// A push fails while its stream is paused. The push was made while the stream was enabled, so
+    /// it counts as any other attempt: the SET is held with the next look and tried again when the
+    /// stream is enabled, or given up if that was its last attempt, as it would have been without
+    /// the pause.
+    /// </summary>
+    [Fact]
+    public async Task PushThatFailsWhileItsStreamIsPausedCountsAsAnAttempt()
+    {
+        using SsfSetSigner signer = SsfSetSigner.Generate();
+        TestClock clock = new();
+        foreach (bool lastAttempt in new[] { true, false })
+        {
+            WhilePushing pusher = new() { Answer = new SsfPushResult(SsfPushOutcome.Failed, "The receiver answered with status 503", null) };
+            await using SsfTransmitter transmitter = await StartAsync(signer, pusher, clock,
+                new SsfOutboxSettings { Backoff = lastAttempt ? [] : [TimeSpan.FromSeconds(1)] }, "receiver");
+            string streamId = (await transmitter.StreamAdministration.GetStreamsAsync())[0].StreamId;
+            await transmitter.DeliverDueAsync();
+            await PublishAsync(transmitter, clock, 1);
+            pusher.Then = () => transmitter.StreamAdministration.UpdateStatusAsync(streamId, EasySsf.Core.Stream.SsfStreamState.Paused);
+
+            await transmitter.DeliverDueAsync();
+            Assert.Null(pusher.Then);
+            SsfOutboxEntry set = Assert.Single(await transmitter.Outbox.ListAsync(), entry => entry.EventType == SsfEventTypes.CaepSessionRevoked);
+            if (lastAttempt)
+            {
+                Assert.Equal((SsfOutboxStatus.Dead, 1, SsfOutboxDeadLetterCause.AttemptsExhausted), (set.Status, set.Attempts, set.DeadLetterCause!.Value));
+                continue;
+            }
+            Assert.Equal((SsfOutboxStatus.Pending, 1), (set.Status, set.Attempts));
+            // the look that finds it for a paused stream holds it, and pushes nothing
+            clock.Advance(TimeSpan.FromSeconds(2));
+            await transmitter.DeliverDueAsync();
+            SsfOutboxEntry held = (await transmitter.Outbox.FindAsync(streamId, set.Jti))!;
+            Assert.Equal((SsfOutboxStatus.Held, 1), (held.Status, held.Attempts));
+            // and it goes out when the stream is enabled
+            pusher.Answer = new SsfPushResult(SsfPushOutcome.Delivered, null, null);
+            await transmitter.StreamAdministration.UpdateStatusAsync(streamId, EasySsf.Core.Stream.SsfStreamState.Enabled);
+            await transmitter.DeliverDueAsync();
+            SsfOutboxEntry delivered = (await transmitter.Outbox.FindAsync(streamId, set.Jti))!;
+            Assert.Equal((SsfOutboxStatus.Delivered, 2), (delivered.Status, delivered.Attempts));
+        }
+    }
+
+    /// <summary>
     /// A push is under way, its stream becomes a polled one and its receiver polls before the
     /// push is answered. The poll does not hand out the SET that is being pushed: the receiver
     /// takes the push, and would have the SET a second time.

@@ -310,8 +310,10 @@ public class SsfTransmitterDbStatements
     /// Holds what waits for a stream, or lets it go again, but for the events of one type, and but
     /// for what a node holds right now: a push that is under way is recorded when it is over. One
     /// that went well is delivered, and a SET that was held meanwhile would have that recorded
-    /// nowhere and be pushed again once its stream is enabled. One that failed leaves the SET
-    /// pending, and the look that finds it for a paused stream holds it then.
+    /// nowhere and be pushed again once its stream is enabled. One that failed counts as any other
+    /// attempt, as the push was made while the stream was enabled: the SET stays pending, and the
+    /// look that finds it for a paused stream holds it then, or it is given up if that was its
+    /// last attempt.
     /// <para>Parameters: the new STATUS, ISSUER_KEY, OWNER_KEY, the STATUS it has, the ENTRY_TYPE that is left alone, now.</para>
     /// </summary>
     public virtual string OutboxChangeStatus => "UPDATE " + OutboxTable + " SET STATUS = ? WHERE KIND IN " + OutboxKinds

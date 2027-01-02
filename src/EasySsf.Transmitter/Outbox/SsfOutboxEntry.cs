@@ -365,6 +365,11 @@ public interface ISsfOutboxStore
 
     /// <summary>
     /// Holds what is pending for a stream that was paused, but for the events about the stream.
+    /// An entry a look holds stays pending and that look's, as for <see cref="RetargetAsync"/>:
+    /// a push that is under way is recorded when it is over, and the SET is not pushed again when
+    /// the stream is enabled. If the push fails, the attempt counts as any other: the SET is held
+    /// with the next look at it, for as long as the stream is paused, or given up if that was its
+    /// last attempt.
     /// </summary>
     ValueTask HoldAsync(string streamId, CancellationToken cancellationToken = default);
 
