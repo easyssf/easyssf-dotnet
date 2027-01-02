@@ -562,6 +562,9 @@ prereleases follow the Java development line (`0.7.0-alpha.N` alongside `0.7.0-S
 
 ### Fixed
 
+- Experimental transmitter: `SsfTransmitter.StopAsync` returned while what follows a publication
+  in the background, putting the queued SET right against its stream, still read and wrote the
+  stores. A transmitter that was stopped or disposed is done with its stores now.
 - Experimental transmitter: the stores refused a kind of the application that a database may take
   for another when an entry was queued, and took it when an entry was written back
   (`ISsfOutboxStore.UpdateAsync`), so that an entry could become one of the kind `Mail` after

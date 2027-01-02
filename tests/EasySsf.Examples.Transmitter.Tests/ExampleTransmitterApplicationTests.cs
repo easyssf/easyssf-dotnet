@@ -39,10 +39,26 @@ public sealed class ExampleTransmitterApplicationTests : IAsyncLifetime
             await app.DisposeAsync();
         }
         _http.Dispose();
-        SqliteConnection.ClearAllPools();
-        if (Directory.Exists(_data))
+        // Windows removes no file that is open, and SQLite keeps the file of a connection open
+        // for as long as the connection is in its pool: a statement that was just finishing when
+        // the applications stopped puts its connection back after the pools were cleared. So
+        // the pools are cleared again until the directory can go; what cannot go after that is
+        // held by a connection nobody gave back, and the test says so
+        for (int attempt = 1; Directory.Exists(_data); attempt++)
         {
-            Directory.Delete(_data, true);
+            SqliteConnection.ClearAllPools();
+            try
+            {
+                Directory.Delete(_data, true);
+            }
+            catch (IOException) when (attempt < 50)
+            {
+                await Task.Delay(100);
+            }
+            catch (UnauthorizedAccessException) when (attempt < 50)
+            {
+                await Task.Delay(100);
+            }
         }
     }
 

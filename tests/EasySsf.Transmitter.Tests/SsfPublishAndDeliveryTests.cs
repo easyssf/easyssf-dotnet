@@ -407,8 +407,18 @@ public sealed class SsfPublishAndDeliveryTests : IAsyncLifetime
             return pending;
         }
 
+        /// <summary>
+        /// Does something once, before the next entry is looked up.
+        /// </summary>
+        public Func<Task>? BeforeNextFind { get; set; }
+
         public async ValueTask<SsfOutboxEntry?> FindAsync(string streamId, string jti, CancellationToken cancellationToken = default)
         {
+            if (BeforeNextFind is { } first)
+            {
+                BeforeNextFind = null;
+                await first();
+            }
             SsfOutboxEntry? entry = await _store.FindAsync(streamId, jti, cancellationToken);
             EntriesRead += (entry is null) ? 0 : 1;
             return entry;
@@ -787,6 +797,39 @@ public sealed class SsfPublishAndDeliveryTests : IAsyncLifetime
         await Eventually.UntilAsync(() => fixture.Pusher.Pushes.Count >= 1, TimeSpan.FromSeconds(30));
         await fixture.Transmitter.StopAsync();
         Assert.Single(fixture.Pusher.Pushes);
+    }
+
+    /// <summary>
+    /// A transmitter that was stopped is done with its stores: what it does in the background
+    /// after a publication, putting the SET right against its stream, is over when
+    /// <c>StopAsync</c> returns, and no statement of it runs against a database that is being
+    /// closed or a file that is being removed.
+    /// </summary>
+    [Fact]
+    public async Task TransmitterThatWasStoppedIsDoneWithWhatFollowsAPublication()
+    {
+        ChangingOutbox outbox = new();
+        SsfTransmitter transmitter = new(new SsfTransmitterSettings(TransmitterFixture.Issuer) { EventsSupported = ["CaepSessionRevoked"] },
+            _fixture.Signer, new SsfTransmitterParts { OutboxStore = outbox });
+        await transmitter.CreateStreamAsync("receiver", EasySsf.Core.Support.SsfJson.Parse("{}"));
+        TaskCompletionSource reading = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        TaskCompletionSource mayGoOn = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        // what follows the publication reads the SET it queued, and is held up there
+        outbox.BeforeNextFind = async () =>
+        {
+            reading.SetResult();
+            await mayGoOn.Task;
+        };
+        await transmitter.PublishAsync(SessionRevoked(), Alice);
+        await reading.Task.WaitAsync(TimeSpan.FromSeconds(30));
+
+        foreach (Task stopping in new[] { transmitter.StopAsync(), transmitter.DisposeAsync().AsTask() })
+        {
+            await Task.Delay(100);
+            Assert.False(stopping.IsCompleted);
+        }
+        mayGoOn.SetResult();
+        await transmitter.StopAsync().WaitAsync(TimeSpan.FromSeconds(30));
     }
 
     [Fact]

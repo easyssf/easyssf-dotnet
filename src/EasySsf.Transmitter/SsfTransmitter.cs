@@ -637,10 +637,14 @@ public sealed class SsfTransmitter : IAsyncDisposable
     }
 
     /// <summary>
-    /// Stops the delivery in the background; what waits in the outbox stays there.
+    /// Stops the delivery in the background; what waits in the outbox stays there. When this
+    /// returns the transmitter is done with its stores: the look that was under way is over, and
+    /// so is what followed the publications in the background.
     /// </summary>
     public async Task StopAsync()
     {
+        // also of a transmitter that was never started: it publishes all the same
+        await BackgroundIsOverAsync().ConfigureAwait(false);
         Task? delivery = _delivery;
         if (delivery is null)
         {
@@ -657,6 +661,8 @@ public sealed class SsfTransmitter : IAsyncDisposable
         _stopping.Dispose();
         _metrics.TransmitterStopped(Settings.Issuer);
         _stopping = null;
+        // what a publication started while the delivery was being stopped
+        await BackgroundIsOverAsync().ConfigureAwait(false);
     }
 
     /// <inheritdoc/>
@@ -1595,16 +1601,46 @@ public sealed class SsfTransmitter : IAsyncDisposable
         Transaction? transaction = Transaction.Current;
         if (transaction is null)
         {
-            _ = RunAsync();
+            InBackground(RunAsync());
             return;
         }
         transaction.TransactionCompleted += (_, completed) =>
         {
             if (completed.Transaction?.TransactionInformation.Status == TransactionStatus.Committed)
             {
-                _ = Task.Run(RunAsync);
+                InBackground(Task.Run(RunAsync));
             }
         };
+    }
+
+    /// <summary>
+    /// What the transmitter does after a publication without its caller waiting for it. Kept, so
+    /// that a transmitter that is stopped waits for it: it reads and writes the stores, and a
+    /// transmitter that was stopped is done with them.
+    /// </summary>
+    private readonly System.Collections.Concurrent.ConcurrentDictionary<Task, bool> _background = new();
+
+    private void InBackground(Task task)
+    {
+        if (task.IsCompleted)
+        {
+            return;
+        }
+        _background[task] = true;
+        // forgotten once it is over; it fails with nothing, see AfterCommit
+        _ = task.ContinueWith(done => _background.TryRemove(done, out _), CancellationToken.None, TaskContinuationOptions.ExecuteSynchronously,
+            TaskScheduler.Default);
+    }
+
+    /// <summary>
+    /// Waits for what was started after publications and is not over yet.
+    /// </summary>
+    private async Task BackgroundIsOverAsync()
+    {
+        while (!_background.IsEmpty)
+        {
+            await Task.WhenAll(_background.Keys).ConfigureAwait(false);
+        }
     }
 
     /// <summary>
