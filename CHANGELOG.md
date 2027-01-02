@@ -562,6 +562,13 @@ prereleases follow the Java development line (`0.7.0-alpha.N` alongside `0.7.0-S
 
 ### Fixed
 
+- Experimental transmitter, on a database: two nodes could hold different entries of one owner,
+  the SETs of one stream, at the same time, when a SET that was put off became due between their
+  reads: each took another oldest SET and neither saw the claim of the other, so the SETs of the
+  stream went out next to each other. A node looks again once its claim is stored and gives back
+  what it took of an owner another node holds an entry of
+  (`SsfTransmitterDbStatements.OutboxSelectBusyOwners`, `OutboxReleaseClaim`), as the Java library
+  does.
 - Experimental transmitter: a look through the outbox took every entry of its batch at once and
   delivered them one after another, so that the last ones waited in the look while their claims
   ran out. The outbox in memory then refused to record a delivery that came after the claim had

@@ -1057,7 +1057,10 @@ are compared exactly under every collation. Tested on SQLite, PostgreSQL, MySQL 
   order whichever node pushes them. The nodes need no lock for that and look through the outbox at
   the same time, each for streams of its own. The price is one claim for each SET: a look is
   handed no more SETs than it can start to push at once (`DeliveryConcurrency`), so that none
-  waits in a look while its claim runs out. A
+  waits in a look while its claim runs out. Two nodes can still take different SETs of one stream
+  at the same moment, when one that was put off becomes due between their reads; a node looks
+  again once its claim is stored and gives back what it took of a stream another node holds a SET
+  of, so that at most one of them pushes, and the stream waits for the next look if both yield. A
   node that dies with a claim leaves the SET, and with it the stream, to the others once the lease
   is over, so a SET may be pushed twice; a receiver knows it by its `jti`. A node whose push took longer than its lease
   finds the SET another node's: an entry carries the claim it was handed out under

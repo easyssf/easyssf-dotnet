@@ -180,8 +180,61 @@ public sealed class DbSsfOutboxStore : ISsfOutboxStore
                 return [];
             }
         }
-        return await _db.QueryAsync(statements.OutboxSelectClaimedBy, reader => Read(reader, 0) with { ClaimToken = token }, [token, until, _issuerKey],
-            cancellationToken).ConfigureAwait(false);
+        IReadOnlyList<SsfOutboxEntry> taken = await _db.QueryAsync(statements.OutboxSelectClaimedBy, reader => Read(reader, 0) with { ClaimToken = token },
+            [token, until, _issuerKey], cancellationToken).ConfigureAwait(false);
+        return await WithoutOwnersClaimedElsewhereAsync(statements, kind, token, taken, clock, cancellationToken).ConfigureAwait(false);
+    }
+
+    /// <summary>
+    /// Gives back what was claimed of an owner another claim has taken an entry of at the same
+    /// time. Two claims can take different entries of one owner when an entry that was put off
+    /// becomes due between their reads: each saw another oldest entry, and neither saw the claim
+    /// of the other. So a claim looks again once its own is stored. Of two claims at least the one
+    /// that was stored later sees the other, and whoever sees another one yields; if both do, the
+    /// owner waits for the next claim, where its oldest due entry is the only one that can be
+    /// taken.
+    /// </summary>
+    private async ValueTask<IReadOnlyList<SsfOutboxEntry>> WithoutOwnersClaimedElsewhereAsync(SsfTransmitterDbStatements statements, string kind, string token,
+            IReadOnlyList<SsfOutboxEntry> claimed, long now, CancellationToken cancellationToken)
+    {
+        if (claimed.Count == 0)
+        {
+            return claimed;
+        }
+        HashSet<string> busy;
+        try
+        {
+            busy = [.. await _db.QueryAsync(statements.OutboxSelectBusyOwners, reader => reader.GetString(0),
+                [kind, Status(SsfOutboxStatus.Pending), _issuerKey, token, now], cancellationToken).ConfigureAwait(false)];
+        }
+        catch (SsfDbException)
+        {
+            // not known who else has claimed: nothing of this claim is delivered, and what it
+            // took is given back for the next look
+            foreach (string owner in claimed.Select(entry => entry.StreamId).Distinct(StringComparer.Ordinal))
+            {
+                await UpdateAsync(statements.OutboxReleaseClaim, [token, _issuerKey, DbSsfKeys.OfText(owner)], cancellationToken).ConfigureAwait(false);
+            }
+            return [];
+        }
+        if (busy.Count == 0)
+        {
+            return claimed;
+        }
+        List<SsfOutboxEntry> kept = [];
+        foreach (SsfOutboxEntry entry in claimed)
+        {
+            string ownerKey = DbSsfKeys.OfText(entry.StreamId);
+            if (busy.Contains(ownerKey))
+            {
+                await UpdateAsync(statements.OutboxReleaseClaim, [token, _issuerKey, ownerKey], cancellationToken).ConfigureAwait(false);
+            }
+            else
+            {
+                kept.Add(entry);
+            }
+        }
+        return kept;
     }
 
     /// <inheritdoc/>

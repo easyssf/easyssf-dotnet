@@ -220,6 +220,24 @@ public class SsfTransmitterDbStatements
     }
 
     /// <summary>
+    /// The owners another node is delivering to: one column, <c>OWNER_KEY</c>. What a node asks
+    /// once its own claim is stored, to give back what it took of an owner another node holds an
+    /// entry of. Only an entry that waits is claimed, and every statement that changes the status
+    /// takes the claim away: saying so lets the database look at the entries that wait alone.
+    /// <para>Parameters: KIND, STATUS of an entry that waits, ISSUER_KEY, the token of the node that asks, now.</para>
+    /// </summary>
+    public virtual string OutboxSelectBusyOwners => "SELECT DISTINCT OWNER_KEY FROM " + OutboxRead
+        + " WHERE KIND = ? AND STATUS = ? AND ISSUER_KEY = " + Key + " AND CLAIM_TOKEN IS NOT NULL AND CLAIM_TOKEN <> ? AND CLAIMED_UNTIL > ?";
+
+    /// <summary>
+    /// Gives back what a node claimed of an owner and does not deliver: nobody's again, due as
+    /// before.
+    /// <para>Parameters: CLAIM_TOKEN, ISSUER_KEY, OWNER_KEY.</para>
+    /// </summary>
+    public virtual string OutboxReleaseClaim => "UPDATE " + OutboxTable + " SET CLAIM_TOKEN = NULL, CLAIMED_UNTIL = NULL WHERE CLAIM_TOKEN = ?"
+        + " AND ISSUER_KEY = " + Key + " AND OWNER_KEY = " + Key;
+
+    /// <summary>
     /// What one claim took, the oldest first: <see cref="OutboxColumns"/>.
     /// <para>Parameters: CLAIM_TOKEN, CLAIMED_UNTIL, ISSUER_KEY.</para>
     /// </summary>

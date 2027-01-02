@@ -68,6 +68,7 @@ public sealed class OutboxQueryPlanTests
         [
             ("heads", sql.OutboxSelectHeads(0), ["SET_PUSH", "PENDING", Now, issuer, Now, Now, Now]),
             ("headsButOfSomeStreams", sql.OutboxSelectHeads(2), ["SET_PUSH", "PENDING", Now, issuer, Now, owner, Pad("owner-8"), Now, Now]),
+            ("busyOwners", sql.OutboxSelectBusyOwners, ["SET_PUSH", "PENDING", issuer, "token-of-this-node", Now]),
             ("heldStreams", sql.OutboxSelectHeldStreams, ["SET_POLL", "HELD", issuer]),
             ("waitingOfStream", sql.OutboxSelectWaiting, [issuer, owner, "PENDING", "HELD"]),
             ("pendingOfStream", sql.OutboxSelectPending, [issuer, owner, "PENDING", Now]),

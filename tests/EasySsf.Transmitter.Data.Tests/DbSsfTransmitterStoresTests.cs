@@ -543,6 +543,45 @@ public sealed class DbSsfTransmitterStoresTests
     }
 
     /// <summary>
+    /// Two looks can take different entries of one owner when an entry that was put off becomes
+    /// due between their reads: each saw another oldest entry, and neither saw the claim of the
+    /// other. A look looks again once its own claim is stored and gives back what it took of an
+    /// owner another look holds an entry of: an owner is with one look at a time, or its entries
+    /// would go out next to each other and out of their order.
+    /// </summary>
+    [Theory]
+    [MemberData(nameof(Databases))]
+    public async Task TwoLooksDoNotHoldEntriesOfOneOwnerWhenAnEarlierEntryBecomesDueBetweenTheirReads(string kind)
+    {
+        await using TestDatabase database = await OpenAsync(kind);
+        Clock clock = new();
+        DbSsfOutboxStore second = new(database.Db, Issuer, timeProvider: clock);
+        SsfTransmitterDbStatements statements = await SsfTransmitterDbStatements.OfAsync(database.Db, DbSsfTransmitterSchema.DefaultTablePrefix);
+        DateTimeOffset at = T0;
+        BeforeStatement db = new(database.Db, statements.OutboxClaim, async () =>
+        {
+            // the first look has found "newer". The retry of "older" is due now, and the other look takes it
+            at = at.AddMilliseconds(2);
+            SsfOutboxEntry taken = Assert.Single(await second.ClaimDueAsync("mail", at, int.MaxValue));
+            Assert.Equal("older", taken.CorrelationId);
+        });
+        DbSsfOutboxStore first = new(db, Issuer, timeProvider: clock);
+        Assert.True(await first.AddAsync(SsfOutboxEntry.Of("mail", "shop", "older", "send", "a", T0.AddMinutes(-1)) with { Attempts = 1, NextAttemptAt = T0.AddMilliseconds(1) }));
+        Assert.True(await first.AddAsync(SsfOutboxEntry.Of("mail", "shop", "newer", "send", "b", T0)));
+
+        IReadOnlyList<SsfOutboxEntry> claimed = await first.ClaimDueAsync("mail", T0, int.MaxValue);
+        Assert.True(db.Ran);
+        Assert.Empty(claimed);
+        // what it gave back is nobody's: once the other look is done with the owner, it is handed out
+        Assert.Empty(await first.ClaimDueAsync("mail", at, int.MaxValue));
+        SsfOutboxEntry older = (await second.FindAsync("shop", "older"))!;
+        Assert.True(await db.UpdateAsync(statements.OutboxUpdate(true),
+            ["mail", "DELIVERED", 2, at.ToUnixTimeMilliseconds(), null, null, null, at.ToUnixTimeMilliseconds(), DbSsfKeys.Of(Issuer, "shop", "older")]) > 0);
+        Assert.Equal("older", older.CorrelationId);
+        Assert.Equal(["newer"], (await first.ClaimDueAsync("mail", at, int.MaxValue)).Select(entry => entry.CorrelationId));
+    }
+
+    /// <summary>
     /// A database that has something run right before a statement, once.
     /// </summary>
     private sealed class BeforeStatement(ISsfDbOperations db, string statement, Func<Task> before) : ISsfDbOperations
