@@ -76,7 +76,7 @@ public sealed class InMemorySsfOutboxStore : ISsfOutboxStore
     public ValueTask<bool> AddAsync(SsfOutboxEntry entry, CancellationToken cancellationToken = default)
     {
         ArgumentNullException.ThrowIfNull(entry);
-        SsfOutboxKinds.Require(entry.Kind, nameof(entry));
+        entry = SsfOutboxKinds.Kept(entry);
         Transaction? transaction = Transaction.Current;
         lock (_lock)
         {
@@ -108,7 +108,7 @@ public sealed class InMemorySsfOutboxStore : ISsfOutboxStore
     public ValueTask<IReadOnlyList<SsfOutboxEntry>> ClaimDueAsync(string kind, DateTimeOffset now, int limit, IReadOnlyCollection<string>? exceptOwners = null,
             CancellationToken cancellationToken = default)
     {
-        SsfOutboxKinds.Require(kind, nameof(kind));
+        kind = SsfOutboxKinds.Of(kind);
         DateTimeOffset clock = _timeProvider.GetUtcNow();
         lock (_lock)
         {
@@ -169,7 +169,7 @@ public sealed class InMemorySsfOutboxStore : ISsfOutboxStore
     {
         ArgumentNullException.ThrowIfNull(entry);
         // as when it was queued: no kind a database may take for another, however the entry was made
-        SsfOutboxKinds.Require(entry.Kind, nameof(entry));
+        entry = SsfOutboxKinds.Kept(entry);
         lock (_lock)
         {
             int index = _entries.FindIndex(e => e.StreamId == entry.StreamId && e.Jti == entry.Jti);
@@ -274,7 +274,7 @@ public sealed class InMemorySsfOutboxStore : ISsfOutboxStore
     /// <inheritdoc/>
     public ValueTask PurgeAsync(string kind, DateTimeOffset deliveredBefore, DateTimeOffset deadBefore, CancellationToken cancellationToken = default)
     {
-        SsfOutboxKinds.Require(kind, nameof(kind));
+        kind = SsfOutboxKinds.Of(kind);
         lock (_lock)
         {
             _entries.RemoveAll(e => e.Kind == kind && ((e.Status == SsfOutboxStatus.Delivered && e.SettledAt < deliveredBefore)
@@ -297,7 +297,7 @@ public sealed class InMemorySsfOutboxStore : ISsfOutboxStore
     public ValueTask<IReadOnlyList<SsfOutboxEntry>> GiveUpWaitingAsync(string kind, DateTimeOffset createdBefore, DateTimeOffset now, string reason,
         CancellationToken cancellationToken = default)
     {
-        SsfOutboxKinds.Require(kind, nameof(kind));
+        kind = SsfOutboxKinds.Of(kind);
         DateTimeOffset clock = _timeProvider.GetUtcNow();
         List<SsfOutboxEntry> givenUp = [];
         lock (_lock)

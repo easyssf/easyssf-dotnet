@@ -245,9 +245,10 @@ dotnet format --verify-no-changes               # formatting per .editorconfig
   the counts) passes over an entry of another kind, in every store, and a path a receiver reaches
   asks for `IsSet`: a receiver is never handed or lets go of an entry of the application.
   `EntryOfTheApplicationIsNoneOfTheSetsOfAStream` holds the stores to that. A handler that throws
-  is an attempt that failed, quoted by its type only. A kind of the application is lower case
-  ASCII (`SsfOutboxKinds.Require`), as a database may compare `KIND` without regard to case: a
-  store asks that of every kind it is given or asked for. An entry a look was handed is that
+  is an attempt that failed, quoted by its type only. A kind is kept in lower case
+  however it is written, and is letters of ASCII, digits and `. _ -` (`SsfOutboxKinds.Of`), as a
+  database may compare `KIND` without regard to case, accents or trailing spaces: everything that
+  takes a kind goes through there, a store for every kind it is given or asked for. An entry a look was handed is that
   look's until it writes it back: a pause, a change of the delivery, a poll and the age limit
   leave it alone, in the store in memory as on a database
   (`EntryALookHoldsIsLeftToThatLookWhenItsStreamIsPausedOrPolled`).

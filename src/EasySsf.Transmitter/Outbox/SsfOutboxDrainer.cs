@@ -197,9 +197,9 @@ public sealed class SsfOutboxDrainer
             TimeProvider? timeProvider = null, ISsfOutboxListener? listener = null, ILogger? logger = null)
     {
         ArgumentNullException.ThrowIfNull(store);
-        SsfOutboxKinds.Require(kind, nameof(kind));
+        kind = SsfOutboxKinds.Of(kind);
         ArgumentNullException.ThrowIfNull(settings);
-        if (handler is not null && handler.Kind != kind)
+        if (handler is not null && SsfOutboxKinds.Of(handler.Kind) != kind)
         {
             throw new ArgumentException("The handler delivers entries of the kind " + handler.Kind + ", not " + kind, nameof(handler));
         }

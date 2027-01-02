@@ -584,9 +584,11 @@ prereleases follow the Java development line (`0.7.0-alpha.N` alongside `0.7.0-S
 - Experimental transmitter: a kind of the application in the outbox could be written in any
   case, and a database that compares without regard to case, MySQL, MariaDB or SQL Server by
   default, handed a look for `MAIL` the entries of `Mail`, and one for `set_push` the SETs. A kind
-  of the application is lower case letters of ASCII, digits, `.`, `_` and `-`
-  (`SsfOutboxKinds.IsApplicationKind`); `SsfOutboxEntry.Of`, `SsfOutboxDrainer` and both stores
-  refuse another.
+  is kept in lower case however it is written, as in easyssf for Java (`SsfOutboxKinds.Of`), and
+  a kind of the SETs as the library has it, so that `APP-MAIL` and `app-mail` are one kind in
+  memory and in every database. A kind of the application is letters of ASCII, digits, `.`, `_`
+  and `-`, as a database may overlook accents and trailing spaces as well;
+  `SsfOutboxEntry.Of`, `SsfOutboxDrainer` and both stores refuse another.
 - Experimental transmitter: a stream that was paused while a SET was pushed to it held that SET
   as well, so that a push the receiver took was recorded nowhere and the SET was pushed again
   when the stream was enabled. What a look holds is left to that look: a push that went well is

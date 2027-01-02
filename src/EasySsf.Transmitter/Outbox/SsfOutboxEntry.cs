@@ -62,16 +62,10 @@ public static class SsfOutboxKinds
     }
 
     /// <summary>
-    /// Whether a name is one for a kind of the application: one to <see cref="MaxLength"/> lower
-    /// case letters of ASCII, digits, <c>.</c>, <c>_</c> and <c>-</c>, and no way of writing one
-    /// of the kinds of the SETs in lower case.
-    /// <para>
-    /// A kind is written in one way only, as a store on a database compares the column it is
-    /// kept in as the database does: MySQL, MariaDB and SQL Server take <c>Mail</c> and
-    /// <c>MAIL</c> for one by default, and some overlook accents and trailing spaces. No two
-    /// names that are taken here differ in what a database may overlook, so a look for one kind
-    /// is never handed the entries of another, on any database.
-    /// </para>
+    /// Whether a name is one for a kind of the application as the outbox keeps it: one to
+    /// <see cref="MaxLength"/> lower case letters of ASCII, digits, <c>.</c>, <c>_</c> and
+    /// <c>-</c>, and no way of writing one of the kinds of the SETs in lower case. What
+    /// <see cref="Of"/> returns for a kind of the application.
     /// </summary>
     public static bool IsApplicationKind(string? kind)
     {
@@ -90,18 +84,62 @@ public static class SsfOutboxKinds
     }
 
     /// <summary>
-    /// Refuses a kind that is neither one of the SETs nor one an application may have
-    /// (<see cref="IsApplicationKind"/>): what a store is asked for, and what it is given.
+    /// A kind as the outbox keeps it. Whether <c>APP-MAIL</c> and <c>app-mail</c> are one kind or
+    /// two is otherwise up to where the outbox is kept: one to a database that compares text
+    /// without regard to case, as MySQL, MariaDB and SQL Server do unless told otherwise, and two
+    /// to one that does not, and in memory. They are one everywhere: a kind of the application is
+    /// kept in lower case, and a kind of the SETs as <see cref="Push"/> and <see cref="Poll"/>
+    /// have it. Everything that takes a kind goes through here, so that a kind may be written
+    /// either way.
+    /// <para>
+    /// A database may overlook more than case, accents and trailing spaces for instance, so a
+    /// kind of the application is letters of ASCII, digits, <c>.</c>, <c>_</c> and <c>-</c>,
+    /// <see cref="MaxLength"/> at most (<see cref="IsApplicationKind"/>): no two kinds that are
+    /// taken differ in what a database may overlook.
+    /// </para>
     /// </summary>
-    /// <exception cref="ArgumentException">for such a kind</exception>
-    public static void Require(string kind, string parameterName)
+    /// <param name="kind">the kind as somebody wrote it</param>
+    /// <returns>the kind as the outbox keeps it</returns>
+    /// <exception cref="ArgumentException">for a kind that is empty, or has another character or more than <see cref="MaxLength"/></exception>
+    public static string Of(string kind)
     {
-        ArgumentException.ThrowIfNullOrWhiteSpace(kind, parameterName);
-        if (!IsSet(kind) && !IsApplicationKind(kind))
+        ArgumentException.ThrowIfNullOrWhiteSpace(kind);
+        return Known(kind) ?? throw new ArgumentException("A kind of the application is letters of ASCII, digits, '.', '_' and '-', " + MaxLength
+            + " at most", nameof(kind));
+    }
+
+    /// <summary>
+    /// An entry as a store keeps it: under its kind as <see cref="Of"/> has it. What a store is
+    /// given to queue or to write back goes through here.
+    /// </summary>
+    /// <exception cref="ArgumentException">for an entry of what is no kind</exception>
+    public static SsfOutboxEntry Kept(SsfOutboxEntry entry)
+    {
+        ArgumentNullException.ThrowIfNull(entry);
+        string kind = Of(entry.Kind);
+        return (kind == entry.Kind) ? entry : entry with { Kind = kind };
+    }
+
+    /// <summary>
+    /// The kind as the outbox keeps it, <see langword="null"/> for what is no kind.
+    /// </summary>
+    internal static string? Known(string kind)
+    {
+        if (kind.Equals(Push, StringComparison.OrdinalIgnoreCase))
         {
-            throw new ArgumentException("A kind of the application is written in lower case letters of ASCII, digits, '.', '_' and '-', " + MaxLength
-                + " at most, and is none of the kinds of the SETs in another case", parameterName);
+            return Push;
         }
+        if (kind.Equals(Poll, StringComparison.OrdinalIgnoreCase))
+        {
+            return Poll;
+        }
+        if (kind.Length > MaxLength)
+        {
+            return null;
+        }
+        // of ASCII only: what is no letter of it stays, and is refused
+        string lower = kind.ToLowerInvariant();
+        return IsApplicationKind(lower) ? lower : null;
     }
 }
 
@@ -145,7 +183,7 @@ public sealed record SsfOutboxEntry(string StreamId, string Jti, string Set, str
     /// <summary>
     /// The kind of the entry, which names who delivers it: <see cref="SsfOutboxKinds.Push"/> or
     /// <see cref="SsfOutboxKinds.Poll"/> for a SET, as <see cref="Pushed"/> says, or the kind of
-    /// an application.
+    /// an application, in lower case however it was written (<see cref="SsfOutboxKinds.Of"/>).
     /// </summary>
     public string Kind
     {
@@ -157,13 +195,16 @@ public sealed record SsfOutboxEntry(string StreamId, string Jti, string Set, str
             {
                 throw new ArgumentException("A kind has " + SsfOutboxKinds.MaxLength + " characters at most", nameof(value));
             }
+            // as the outbox keeps it, however it is written; what is no kind stays as it is, for
+            // an entry that is read from a table, and no store takes it
+            string kind = SsfOutboxKinds.Known(value) ?? value;
             // a SET says how it is delivered with Pushed, so that the two cannot disagree
-            _kind = SsfOutboxKinds.IsSet(value) ? null : value;
-            if (value == SsfOutboxKinds.Push)
+            _kind = SsfOutboxKinds.IsSet(kind) ? null : kind;
+            if (kind == SsfOutboxKinds.Push)
             {
                 Pushed = true;
             }
-            else if (value == SsfOutboxKinds.Poll)
+            else if (kind == SsfOutboxKinds.Poll)
             {
                 Pushed = false;
             }
@@ -210,8 +251,8 @@ public sealed record SsfOutboxEntry(string StreamId, string Jti, string Set, str
     /// An entry of a kind of the application, pending and due at once.
     /// </summary>
     /// <param name="kind">
-    /// the kind, which a handler of the application delivers: none of the kinds of the SETs, and
-    /// written as <see cref="SsfOutboxKinds.IsApplicationKind"/> says
+    /// the kind, which a handler of the application delivers: none of the kinds of the SETs. It
+    /// is kept in lower case, see <see cref="SsfOutboxKinds.Of"/>
     /// </param>
     /// <param name="owner">whose entry it is: the destination, whose entries are delivered in the order they were queued</param>
     /// <param name="correlationId">what tells the entry from the others of its owner; an owner has one entry under it</param>
@@ -222,7 +263,7 @@ public sealed record SsfOutboxEntry(string StreamId, string Jti, string Set, str
     /// <exception cref="ArgumentException">for a kind of the SETs of the transmitter, which are queued by a publication only</exception>
     public static SsfOutboxEntry Of(string kind, string owner, string correlationId, string type, string payload, DateTimeOffset now, string? metadata = null)
     {
-        ArgumentException.ThrowIfNullOrWhiteSpace(kind);
+        kind = SsfOutboxKinds.Of(kind);
         ArgumentException.ThrowIfNullOrWhiteSpace(owner);
         ArgumentException.ThrowIfNullOrWhiteSpace(correlationId);
         ArgumentException.ThrowIfNullOrWhiteSpace(type);
@@ -231,7 +272,6 @@ public sealed record SsfOutboxEntry(string StreamId, string Jti, string Set, str
         {
             throw new ArgumentException("An entry of the application has a kind of its own: " + kind + " is one of the SETs of the transmitter", nameof(kind));
         }
-        SsfOutboxKinds.Require(kind, nameof(kind));
         return new SsfOutboxEntry(owner, correlationId, payload, type, false, 0, SsfOutboxStatus.Pending, 0, now, null, now, null)
         {
             Kind = kind,

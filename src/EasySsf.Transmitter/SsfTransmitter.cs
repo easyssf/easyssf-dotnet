@@ -287,7 +287,8 @@ public sealed class SsfTransmitter : IAsyncDisposable
         foreach (SsfOutboxHandlerRegistration registration in parts.OutboxHandlers ?? [])
         {
             ArgumentNullException.ThrowIfNull(registration);
-            string kind = registration.Handler.Kind;
+            // as the outbox keeps it: two handlers whose kinds differ in case are two for one kind
+            string kind = SsfOutboxKinds.Of(registration.Handler.Kind);
             if (SsfOutboxKinds.IsSet(kind))
             {
                 throw new ArgumentException("A handler of the application delivers entries of a kind of its own: " + kind + " is one of the SETs of the transmitter",
