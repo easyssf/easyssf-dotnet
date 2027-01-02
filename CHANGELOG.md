@@ -562,6 +562,10 @@ prereleases follow the Java development line (`0.7.0-alpha.N` alongside `0.7.0-S
 
 ### Fixed
 
+- Experimental transmitter: the stores refused a kind of the application that a database may take
+  for another when an entry was queued, and took it when an entry was written back
+  (`ISsfOutboxStore.UpdateAsync`), so that an entry could become one of the kind `Mail` after
+  all. Both stores refuse it there as well.
 - Experimental transmitter, on a database: two nodes could hold different entries of one owner,
   the SETs of one stream, at the same time, when a SET that was put off became due between their
   reads: each took another oldest SET and neither saw the claim of the other, so the SETs of the

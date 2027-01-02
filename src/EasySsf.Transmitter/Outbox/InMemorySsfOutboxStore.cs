@@ -168,6 +168,8 @@ public sealed class InMemorySsfOutboxStore : ISsfOutboxStore
     public ValueTask<bool> UpdateAsync(SsfOutboxEntry entry, CancellationToken cancellationToken = default)
     {
         ArgumentNullException.ThrowIfNull(entry);
+        // as when it was queued: no kind a database may take for another, however the entry was made
+        SsfOutboxKinds.Require(entry.Kind, nameof(entry));
         lock (_lock)
         {
             int index = _entries.FindIndex(e => e.StreamId == entry.StreamId && e.Jti == entry.Jti);

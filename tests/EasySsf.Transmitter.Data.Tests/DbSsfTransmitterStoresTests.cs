@@ -195,7 +195,16 @@ public sealed class DbSsfTransmitterStoresTests
             }
             // what is there is nobody else's
             Assert.Equal(SsfOutboxStatus.Pending, (await outbox.FindAsync("shop-a", "mail-1"))!.Status);
-            Assert.Equal(["mail-1"], (await outbox.ClaimDueAsync("mail", T0.AddMinutes(1), 10)).Select(entry => entry.CorrelationId));
+            SsfOutboxEntry mail = Assert.Single(await outbox.ClaimDueAsync("mail", T0.AddMinutes(1), 10));
+            Assert.Equal("mail-1", mail.CorrelationId);
+            // and is not written back as of another kind, by the look that holds it or by anybody
+            foreach (string written in refused)
+            {
+                await Assert.ThrowsAsync<ArgumentException>(async () => await outbox.UpdateAsync(mail with { Kind = written }));
+                await Assert.ThrowsAsync<ArgumentException>(async () => await outbox.UpdateAsync(mail with { Kind = written, ClaimToken = null }));
+            }
+            Assert.Equal("mail", (await outbox.FindAsync("shop-a", "mail-1"))!.Kind);
+            Assert.True(await outbox.UpdateAsync(mail));
             await outbox.RemoveAsync("shop-a", "mail-1");
         }
         foreach (string taken in new[] { "mail", "orders-webhook", "orders.webhook_v2", "a", new string('k', 64) })

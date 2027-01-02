@@ -262,6 +262,8 @@ public sealed class DbSsfOutboxStore : ISsfOutboxStore
     public async ValueTask<bool> UpdateAsync(SsfOutboxEntry entry, CancellationToken cancellationToken = default)
     {
         ArgumentNullException.ThrowIfNull(entry);
+        // as when it was queued: no kind the database may take for another, however the entry was made
+        SsfOutboxKinds.Require(entry.Kind, nameof(entry));
         // what became of it, and it is nobody's any more
         SsfTransmitterDbStatements statements = await StatementsAsync(cancellationToken).ConfigureAwait(false);
         object?[] written =
